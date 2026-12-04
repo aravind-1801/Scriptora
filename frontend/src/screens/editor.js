@@ -21,7 +21,17 @@ let activeBlockId = null;
 let saveDebounceTimer = null;
 let isSaving = false;
 let hasUnsavedChanges = false;
+let modelRevision = 0;
+let pendingSaveRequested = false;
+let blockIdSeq = 0;
+let pageChromeResizeObserver = null;
+let editorResizeHandler = null;
 let sceneNumbersEnabled = true;
+
+export function generateUniqueBlockId(prefix = 'b') {
+  blockIdSeq += 1;
+  return `${prefix}-${Date.now().toString(36)}-${blockIdSeq.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
 let focusModeActive = false;
 let activeLanguage = 'EN';
 let findMatches = [];
@@ -510,11 +520,14 @@ export function renderEditorScreen(scriptId, targetScene = null) {
       <main id="editor-main-scroll" class="flex-1 w-full pb-10 sm:pb-16 overflow-y-auto min-h-0 flex flex-col items-center pt-1 sm:pt-3 bg-[#eceff3]">
         
         <!-- Document 1: Continuous A4 Sheets Container (Unified Screenplay Editing & Selection Surface) -->
-        <div id="screenplay-pages-container" class="w-full max-w-5xl flex flex-col items-center gap-6 sm:gap-8 pt-1 sm:pt-3 pb-8 sm:pb-12 px-0 sm:px-4 outline-none" contenteditable="true" spellcheck="false">
-          <div class="w-full flex items-center justify-center py-20 text-slate-400">
-            <span class="material-symbols-outlined animate-spin text-[28px] mr-2">progress_activity</span>
-            <span>Loading screenplay studio...</span>
+        <div id="screenplay-stage" class="w-full max-w-5xl relative flex flex-col items-center">
+          <div id="screenplay-pages-container" class="w-full max-w-5xl flex flex-col items-center gap-6 sm:gap-8 pt-1 sm:pt-3 pb-8 sm:pb-12 px-0 sm:px-4 outline-none" contenteditable="true" spellcheck="false" data-scene-numbers="${sceneNumbersEnabled ? 'on' : 'off'}">
+            <div class="w-full flex items-center justify-center py-20 text-slate-400">
+              <span class="material-symbols-outlined animate-spin text-[28px] mr-2">progress_activity</span>
+              <span>Loading screenplay studio...</span>
+            </div>
           </div>
+          <div id="screenplay-chrome-overlay" aria-hidden="true"></div>
         </div>
 
         <!-- Document 2: Screenplay Title Page (Parallel document view as in reference) -->
@@ -1116,8 +1129,6 @@ export async function attachEditorEvents(scriptId, navigate) {
     hideAutocomplete();
     const rogueAc = document.getElementById('editor-autocomplete-dropdown');
     if (rogueAc) rogueAc.remove();
-    const rogueBar = document.getElementById('screenplay-multi-selection-bar');
-    if (rogueBar) rogueBar.remove();
 
     if (activeDocumentTab === 'titlepage') {
       closeTitlePageDoc();
@@ -1148,7 +1159,7 @@ export async function attachEditorEvents(scriptId, navigate) {
       e?.preventDefault();
       e?.stopPropagation();
       hideAutocomplete();
-      document.querySelectorAll('#editor-autocomplete-dropdown, #screenplay-multi-selection-bar, .scriptora-popup').forEach(el => {
+      document.querySelectorAll('#editor-autocomplete-dropdown, .scriptora-popup').forEach(el => {
         try { el.remove(); } catch (_) {}
       });
       if (window.scriptoraRouter) {
@@ -1295,7 +1306,23 @@ export async function attachEditorEvents(scriptId, navigate) {
   }
 
   // 5. Global Keyboard Shortcuts (Ctrl+S / Cmd+S, Ctrl+F / Cmd+F)
+  window.removeEventListener('keydown', handleGlobalKeydown);
   window.addEventListener('keydown', handleGlobalKeydown);
+
+  window.__scriptoraEditorCleanup = () => {
+    window.removeEventListener('keydown', handleGlobalKeydown);
+    if (editorResizeHandler) {
+      window.removeEventListener('resize', editorResizeHandler);
+      editorResizeHandler = null;
+    }
+    if (pageChromeResizeObserver) {
+      try { pageChromeResizeObserver.disconnect(); } catch (_) {}
+      pageChromeResizeObserver = null;
+    }
+    if (hasUnsavedChanges) {
+      performSave(false);
+    }
+  };
 
   // 6. Horizontal Toolbar & Three-dot Menu
   setupToolbarAndMenu(scriptId, navigate);
@@ -1323,12 +1350,18 @@ export async function attachEditorEvents(scriptId, navigate) {
 }
 
 function handleGlobalKeydown(e) {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+  const container = document.getElementById('screenplay-pages-container');
+  if (!container) return;
+
+  const activeEl = document.activeElement;
+  const inTextField = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.isContentEditable && !container.contains(activeEl) && activeEl !== container);
+
+  if (!inTextField && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
     e.preventDefault();
     executeUndo();
     return;
   }
-  if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
+  if (!inTextField && (e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
     e.preventDefault();
     executeRedo();
     return;
@@ -1336,21 +1369,22 @@ function handleGlobalKeydown(e) {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
     e.preventDefault();
     performSave(true);
+    return;
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
     e.preventDefault();
     toggleFindReplace(true);
+    return;
   }
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
     e.preventDefault();
     insertPageBreak();
+    return;
   }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
-    const container = document.getElementById('screenplay-pages-container');
-    const activeEl = document.activeElement;
-    if (container && (container === activeEl || container.contains(activeEl) || container.contains(window.getSelection()?.anchorNode))) {
+    if (container === activeEl || container.contains(activeEl) || container.contains(window.getSelection()?.anchorNode)) {
       e.preventDefault();
-      selectAllScreenplayBlocks();
+      selectAllScreenplayText();
     }
   }
 }
@@ -1409,14 +1443,19 @@ function setupToolbarCollapseToggle() {
   // Measure and align header offset on initialization and window resize
   updateEditorHeaderOffset();
   let lastResizeCapacity = getPageCapacityLines();
-  window.addEventListener('resize', () => {
+  if (editorResizeHandler) {
+    window.removeEventListener('resize', editorResizeHandler);
+  }
+  editorResizeHandler = () => {
     updateEditorHeaderOffset();
+    syncPageChromeOverlay();
     const currentCap = getPageCapacityLines();
     if (currentCap !== lastResizeCapacity) {
       lastResizeCapacity = currentCap;
       renderScreenplayPages();
     }
-  });
+  };
+  window.addEventListener('resize', editorResizeHandler);
 
   if (toggleBtn) {
     toggleBtn.onclick = (e) => {
@@ -1499,12 +1538,14 @@ function setupDocumentTabs() {
 export function switchDocumentTab(tab) {
   if (activeDocumentTab === tab) return;
   activeDocumentTab = tab;
+  const screenplayStage = document.getElementById('screenplay-stage');
   const screenplayContainer = document.getElementById('screenplay-pages-container');
   const titlePageContainer = document.getElementById('title-page-container');
   const tabScreenplayBtn = document.getElementById('doc-tab-screenplay');
   const tabTitlePageWrap = document.getElementById('doc-tab-titlepage-wrap');
 
   if (tab === 'titlepage') {
+    if (screenplayStage) screenplayStage.classList.add('hidden');
     if (screenplayContainer) screenplayContainer.classList.add('hidden');
     if (titlePageContainer) {
       titlePageContainer.classList.remove('hidden');
@@ -1527,7 +1568,9 @@ export function switchDocumentTab(tab) {
       titlePageContainer.classList.add('hidden');
       titlePageContainer.classList.remove('flex');
     }
+    if (screenplayStage) screenplayStage.classList.remove('hidden');
     if (screenplayContainer) screenplayContainer.classList.remove('hidden');
+    syncPageChromeOverlay();
     if (tabScreenplayBtn) {
       tabScreenplayBtn.className = 'doc-tab-btn flex items-center gap-1.5 px-3 py-1 font-medium border-b-2 border-blue-600 text-blue-700 bg-white rounded-t-lg transition-all shadow-2xs';
     }
@@ -1713,47 +1756,140 @@ function checkAndApplyDynamicPagination() {
   }
 }
 
+function syncPageChromeOverlay() {
+  const stage = document.getElementById('screenplay-stage');
+  const container = document.getElementById('screenplay-pages-container');
+  const overlay = document.getElementById('screenplay-chrome-overlay');
+  if (!stage || !container || !overlay) return;
+
+  const stageRect = stage.getBoundingClientRect();
+  if (stageRect.width === 0 && stageRect.height === 0) return;
+
+  const scale = currentDocumentZoom || 1;
+  const fragments = [];
+
+  container.querySelectorAll('.screenplay-page-sheet:not(.screenplay-title-page-sheet)').forEach((sheet) => {
+    const pageNum = parseInt(sheet.getAttribute('data-page-num'), 10) || 1;
+    const bottomMargin = sheet.querySelector('.screenplay-page-bottom-margin');
+    if (bottomMargin) {
+      const bmRect = bottomMargin.getBoundingClientRect();
+      const top = (bmRect.top - stageRect.top) / scale;
+      const left = (bmRect.left - stageRect.left) / scale;
+      const width = bmRect.width / scale;
+      const height = bmRect.height / scale;
+
+      fragments.push(`
+        <div class="flex items-center justify-between text-[11px] font-sans" style="position:absolute;top:${top}px;left:${left}px;width:${width}px;height:${height}px;padding-top:12px;pointer-events:none;">
+          <button type="button" class="btn-page-add-before px-2 py-1 rounded hover:bg-slate-100 text-slate-500 hover:text-slate-800 flex items-center gap-1 transition-all cursor-pointer" data-page-num="${pageNum}" title="Add a new page before Page ${pageNum}" style="pointer-events:auto;">
+            <span class="material-symbols-outlined text-[14px]">arrow_upward</span>
+            <span class="hidden sm:inline">Add Page Before</span>
+          </button>
+          <button type="button" class="btn-page-add-after px-2 py-1 rounded hover:bg-slate-100 text-slate-500 hover:text-slate-800 flex items-center gap-1 transition-all cursor-pointer" data-page-num="${pageNum}" title="Insert Page after Page ${pageNum}" style="pointer-events:auto;">
+            <span class="material-symbols-outlined text-[14px]">add</span>
+            <span class="hidden sm:inline">Insert Page</span>
+          </button>
+        </div>
+      `);
+    }
+  });
+
+  container.querySelectorAll('.screenplay-block[data-block-type="pagebreak"]').forEach((pb) => {
+    const bId = pb.getAttribute('data-block-id');
+    const r = pb.getBoundingClientRect();
+    const top = (r.top - stageRect.top) / scale + Math.max(0, (r.height / scale - 24) / 2);
+    const left = (r.right - stageRect.left) / scale - 32;
+    fragments.push(`
+      <button type="button" class="btn-remove-pagebreak p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer" data-block-id="${bId}" title="Remove Page Break" style="position:absolute;top:${top}px;left:${left}px;width:24px;height:24px;display:flex;align-items:center;justify-content:center;pointer-events:auto;">
+        <span class="material-symbols-outlined text-[16px]">close</span>
+      </button>
+    `);
+  });
+
+  container.querySelectorAll('.screenplay-block[data-block-type="image"]').forEach((imgBlock) => {
+    const bId = imgBlock.getAttribute('data-block-id');
+    const sId = imgBlock.getAttribute('data-scene-id');
+    const r = imgBlock.getBoundingClientRect();
+    const top = (r.top - stageRect.top) / scale + 12;
+    const left = (r.right - stageRect.left) / scale - 36;
+    fragments.push(`
+      <button type="button" class="btn-delete-img-block w-6 h-6 rounded-full bg-slate-900/80 hover:bg-red-600 text-white flex items-center justify-center transition-colors shadow-md text-xs font-bold cursor-pointer" data-block-id="${bId}" data-scene-id="${sId}" title="Delete image" style="position:absolute;top:${top}px;left:${left}px;pointer-events:auto;">✕</button>
+    `);
+  });
+
+  overlay.innerHTML = fragments.join('');
+
+  overlay.querySelectorAll('.btn-page-add-before').forEach(btn => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const pageNum = parseInt(btn.getAttribute('data-page-num'), 10) || 1;
+      addPageBefore(pageNum);
+    };
+  });
+  overlay.querySelectorAll('.btn-page-add-after').forEach(btn => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const pageNum = parseInt(btn.getAttribute('data-page-num'), 10) || 1;
+      insertPageAfterPage(pageNum);
+    };
+  });
+  overlay.querySelectorAll('.btn-remove-pagebreak').forEach(btn => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const bId = btn.getAttribute('data-block-id');
+      if (bId) removePageBreak(bId);
+    };
+  });
+  overlay.querySelectorAll('.btn-delete-img-block').forEach(btn => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const bId = btn.getAttribute('data-block-id');
+      const sId = btn.getAttribute('data-scene-id');
+      if (bId && sId) deleteBlock(sId, bId);
+    };
+  });
+}
+
 function renderScreenplayPages() {
   const container = document.getElementById('screenplay-pages-container');
   if (!container || !currentScreenplay) return;
 
   const pages = paginateScreenplayBlocks(currentScreenplay, A4_PAGE_CAPACITY_LINES);
 
-  // Render each continuous A4 sheet
+  // Render each continuous A4 sheet without contenteditable="false" islands inside the text flow
   container.innerHTML = pages.map(page => `
     <div class="screenplay-page-sheet w-full max-w-[794px] min-h-[1123px] bg-white rounded-md sm:rounded-lg shadow-md border border-slate-200/90 flex flex-col font-courier text-[12pt] leading-[1.25] text-slate-900 relative transition-all" data-page-num="${page.pageNumber}">
       
-      <!-- Top Page Header: Page number in top right -->
-      <div contenteditable="false" class="screenplay-page-top-margin w-full flex items-center justify-end h-7 pb-2 select-none text-[12pt] text-slate-600 font-courier shrink-0">
-        <span>${page.pageNumber}.</span>
-      </div>
+      <!-- Top Page Header (Visual spacer; page number rendered via CSS ::after) -->
+      <div class="screenplay-page-top-margin w-full h-7 pb-2 shrink-0" data-page-label="${page.pageNumber}." aria-hidden="true"></div>
 
       <!-- Screenplay Blocks naturally flowing across this A4 page (Full usable vertical area) -->
       <div class="page-blocks-wrapper flex flex-col flex-1 w-full min-h-0 cursor-text">
         ${page.items.map(it => renderBlockHtml(it.block, it.sceneNumber, it.sceneId)).join('')}
       </div>
 
-      <!-- Bottom Page Boundary indicator with Page Controls -->
-      <div contenteditable="false" class="screenplay-page-bottom-margin w-full pt-4 pb-2 mt-auto select-none flex items-center justify-between text-[11px] text-slate-400 font-sans border-t border-dashed border-slate-200 shrink-0">
-        <button type="button" class="btn-page-add-before px-2 py-1 rounded hover:bg-slate-100 text-slate-500 hover:text-slate-800 flex items-center gap-1 transition-all" data-page-num="${page.pageNumber}" title="Add a new page before Page ${page.pageNumber}">
-          <span class="material-symbols-outlined text-[14px]">arrow_upward</span>
-          <span class="hidden sm:inline">Add Page Before</span>
-        </button>
-        <span class="tracking-widest uppercase text-slate-300 font-bold">— PAGE ${page.pageNumber} —</span>
-        <button type="button" class="btn-page-add-after px-2 py-1 rounded hover:bg-slate-100 text-slate-500 hover:text-slate-800 flex items-center gap-1 transition-all" data-page-num="${page.pageNumber}" title="Insert Page after Page ${page.pageNumber}">
-          <span class="material-symbols-outlined text-[14px]">add</span>
-          <span class="hidden sm:inline">Insert Page</span>
-        </button>
-      </div>
+      <!-- Bottom Page Boundary spacer (Page controls live in external #screenplay-chrome-overlay) -->
+      <div class="screenplay-page-bottom-margin w-full pt-4 pb-2 mt-auto border-t border-dashed border-slate-200 shrink-0 h-10" data-page-footer="— PAGE ${page.pageNumber} —" aria-hidden="true"></div>
 
     </div>
   `).join('');
 
-  container.setAttribute('contenteditable', 'true');
+  container.setAttribute('contenteditable', canEditScreenplay ? 'true' : 'false');
   container.setAttribute('spellcheck', 'false');
+  container.setAttribute('data-scene-numbers', sceneNumbersEnabled ? 'on' : 'off');
 
   attachBlockListeners();
   updateTelemetry();
+
+  if (typeof ResizeObserver !== 'undefined' && !pageChromeResizeObserver) {
+    pageChromeResizeObserver = new ResizeObserver(() => {
+      syncPageChromeOverlay();
+    });
+    pageChromeResizeObserver.observe(container);
+  }
+  syncPageChromeOverlay();
+  if (typeof requestAnimationFrame === 'function') {
+    requestAnimationFrame(syncPageChromeOverlay);
+  }
 }
 
 // =========================================================================
@@ -2033,26 +2169,14 @@ function renderBlockHtml(block, sceneNumber, sceneId) {
 
   if (isPageBreak) {
     return `
-      <div id="${block.id}" data-block-id="${block.id}" data-scene-id="${sceneId}" data-block-type="pagebreak" tabindex="0" contenteditable="false" class="screenplay-block my-3 select-none flex items-center justify-between px-3 py-2 text-slate-400 bg-slate-50 border border-dashed border-slate-300 rounded-lg group hover:border-blue-400 hover:bg-blue-50/30 transition-all outline-none focus:ring-1 focus:ring-blue-500">
-        <div contenteditable="false" class="flex items-center gap-2 text-xs font-sans font-semibold tracking-wider uppercase text-slate-500 group-hover:text-blue-600 select-none">
-          <span class="material-symbols-outlined text-[16px] text-blue-500">insert_page_break</span>
-          <span>PAGE BREAK</span>
-        </div>
-        <button type="button" contenteditable="false" class="btn-remove-pagebreak p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors select-none" data-block-id="${block.id}" title="Remove Page Break">
-          <span class="material-symbols-outlined text-[16px]">close</span>
-        </button>
-      </div>
+      <div id="${block.id}" data-block-id="${block.id}" data-scene-id="${sceneId}" data-block-type="pagebreak" class="screenplay-block screenplay-pagebreak-divider my-3 flex items-center justify-center px-3 py-2 text-slate-400 bg-slate-50 border border-dashed border-slate-300 rounded-lg transition-all outline-none"></div>
     `;
   }
 
   if (isScene) {
     const formatted = renderFormattedContent(block.content);
     return `
-      <div id="${block.id}" data-block-id="${block.id}" data-scene-id="${sceneId}" data-block-type="scene" class="screenplay-block flex items-baseline font-bold text-slate-900 first:mt-0 mt-4 mb-2 group w-full">
-        <!-- Scene Number shown in left gutter -->
-        <span contenteditable="false" class="scene-num-indicator -ml-10 w-7 mr-3 shrink-0 font-mono text-slate-400 font-bold select-none text-[12pt] text-right ${sceneNumbersEnabled ? '' : 'hidden'}">${sceneNumber}</span>
-        <div class="screenplay-block-text flex-1 tracking-wider uppercase outline-none focus:bg-blue-50/50 rounded px-1 cursor-text min-h-[1.25em] leading-[1.25]" spellcheck="false">${formatted || '<br>'}</div>
-      </div>
+      <div id="${block.id}" data-block-id="${block.id}" data-scene-id="${sceneId}" data-block-type="scene" data-scene-number="${sceneNumber}" class="screenplay-block screenplay-block-text font-bold text-slate-900 first:mt-0 mt-4 mb-2 tracking-wider uppercase outline-none focus:bg-blue-50/50 rounded px-1 cursor-text min-h-[1.25em] leading-[1.25] w-full" spellcheck="false">${formatted || '<br>'}</div>
     `;
   }
 
@@ -2159,11 +2283,10 @@ function renderBlockHtml(block, sceneNumber, sceneId) {
     const safeCaption = escapeHtml(block.caption || '');
     return `
       <div id="${block.id}" data-block-id="${block.id}" data-scene-id="${sceneId}" data-block-type="image" class="screenplay-block my-4 flex flex-col items-center group relative border border-slate-200 rounded-xl overflow-hidden bg-slate-50 p-2.5 shadow-2xs transition-all">
-        <div contenteditable="false" class="w-full flex items-center justify-center min-h-[180px] max-h-[420px] rounded-lg bg-slate-100 overflow-hidden relative border border-slate-200/60 select-none">
-          <img src="${safeUrl}" alt="${safeCaption || 'Storyboard'}" class="max-h-[400px] w-auto max-w-full object-contain rounded-md shadow-xs bg-white pointer-events-none select-none" onerror="this.onerror=null; this.src='https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=800&auto=format&fit=crop&q=80';" loading="eager" />
+        <div class="w-full flex items-center justify-center min-h-[180px] max-h-[420px] rounded-lg bg-slate-100 overflow-hidden relative border border-slate-200/60">
+          <img src="${safeUrl}" alt="${safeCaption || 'Storyboard'}" class="max-h-[400px] w-auto max-w-full object-contain rounded-md shadow-xs bg-white pointer-events-none" onerror="this.onerror=null; this.src='https://images.unsplash.com/photo-1536440136628-849c177e76a1?w=800&auto=format&fit=crop&q=80';" loading="eager" />
         </div>
         <div class="screenplay-block-text text-[11px] font-sans text-slate-600 italic mt-2 text-center outline-none px-2 py-0.5 rounded focus:bg-white w-full cursor-text" data-placeholder="Add a storyboard caption...">${safeCaption || 'Storyboard visual concept'}</div>
-        <button type="button" contenteditable="false" class="btn-delete-img-block select-none absolute top-4 right-4 w-6 h-6 rounded-full bg-slate-900/80 hover:bg-red-600 text-white flex items-center justify-center transition-colors shadow-md text-xs font-bold" data-block-id="${block.id}" data-scene-id="${sceneId}" title="Delete image">✕</button>
       </div>
     `;
   }
@@ -2319,14 +2442,10 @@ function setCaretCharacterOffsetWithin(element, offset) {
 }
 
 // =========================================================================
-// SCRIPTORA TRUE CHARACTER-LEVEL MULTI-PAGE SCREENPLAY SELECTION ENGINE
+// SCRIPTORA CONTINUOUS DOCUMENT-WIDE SELECTION, CLIPBOARD & INPUT ENGINE
 // =========================================================================
 
-export let currentMultiSelectedBlocks = [];
-let dragAnchorBlock = null;
-let dragStartPos = null;
-let isPointerDragging = false;
-let multiBlockEngineInitialized = false;
+let selectionChangeHandlerRef = null;
 
 export function getBlockEditable(blockEl) {
   if (!blockEl) return null;
@@ -2354,19 +2473,11 @@ export function getLastTextNode(el) {
   return null;
 }
 
-export let isToolbarOpen = false;
-
-export const authoritativeSelection = {
-  active: false,
-  text: '',
-  range: null,
-  startBlockId: null,
-  endBlockId: null,
-  startOffset: 0,
-  endOffset: 0,
-  lastValidRect: null,
-  lastVisibleTimestamp: 0
-};
+export function getBlockPlainText(blockEl) {
+  const ed = getBlockEditable(blockEl);
+  if (!ed) return '';
+  return (ed.innerText !== undefined ? ed.innerText : (ed.textContent || '')).replace(/\u00A0/g, ' ').replace(/\n$/, '');
+}
 
 export function getNodeAndOffsetAtCharacterOffset(element, offset) {
   if (!element) return null;
@@ -2398,108 +2509,6 @@ export function getNodeAndOffsetAtCharacterOffset(element, offset) {
   return result;
 }
 
-export function captureSelectionBookmark(sel) {
-  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
-  const range = sel.getRangeAt(0);
-
-  const container = document.getElementById('screenplay-pages-container');
-  if (!container) return null;
-
-  let startBlock = range.startContainer.nodeType === Node.ELEMENT_NODE
-    ? range.startContainer.closest('.screenplay-block:not([data-block-type="pagebreak"])')
-    : range.startContainer.parentElement?.closest('.screenplay-block:not([data-block-type="pagebreak"])');
-
-  let endBlock = range.endContainer.nodeType === Node.ELEMENT_NODE
-    ? range.endContainer.closest('.screenplay-block:not([data-block-type="pagebreak"])')
-    : range.endContainer.parentElement?.closest('.screenplay-block:not([data-block-type="pagebreak"])');
-
-  const allBlocks = Array.from(container.querySelectorAll('.screenplay-block:not([data-block-type="pagebreak"])'));
-  if (!startBlock) {
-    startBlock = allBlocks.find(b => {
-      try { return range.intersectsNode(b); } catch (_) { return false; }
-    }) || allBlocks[0];
-  }
-  if (!endBlock) {
-    for (let i = allBlocks.length - 1; i >= 0; i--) {
-      try {
-        if (range.intersectsNode(allBlocks[i])) {
-          endBlock = allBlocks[i];
-          break;
-        }
-      } catch (_) {}
-    }
-    if (!endBlock) endBlock = allBlocks[allBlocks.length - 1];
-  }
-
-  if (!startBlock || !endBlock) return null;
-
-  const startEd = getBlockEditable(startBlock);
-  const endEd = getBlockEditable(endBlock);
-  if (!startEd || !endEd) return null;
-
-  const startOffset = getCaretCharacterOffsetWithin(startEd, range.startContainer, range.startOffset);
-  const endOffset = getCaretCharacterOffsetWithin(endEd, range.endContainer, range.endOffset);
-
-  authoritativeSelection.active = true;
-  authoritativeSelection.startBlockId = startBlock.getAttribute('data-block-id');
-  authoritativeSelection.endBlockId = endBlock.getAttribute('data-block-id');
-  authoritativeSelection.startOffset = startOffset;
-  authoritativeSelection.endOffset = endOffset;
-  authoritativeSelection.text = sel.toString();
-  authoritativeSelection.range = range.cloneRange();
-  authoritativeSelection.lastVisibleTimestamp = Date.now();
-
-  return authoritativeSelection;
-}
-
-export function restoreAuthoritativeSelection() {
-  if (!authoritativeSelection.active) return false;
-  const container = document.getElementById('screenplay-pages-container');
-  if (!container) return false;
-
-  const startBlock = document.getElementById(authoritativeSelection.startBlockId);
-  const endBlock = document.getElementById(authoritativeSelection.endBlockId);
-  if (!startBlock || !endBlock) return false;
-
-  const startEd = getBlockEditable(startBlock);
-  const endEd = getBlockEditable(endBlock);
-  if (!startEd || !endEd) return false;
-
-  try {
-    const startPos = getNodeAndOffsetAtCharacterOffset(startEd, authoritativeSelection.startOffset);
-    const endPos = getNodeAndOffsetAtCharacterOffset(endEd, authoritativeSelection.endOffset);
-
-    if (startPos && endPos) {
-      const sel = window.getSelection();
-      sel.removeAllRanges();
-      const range = document.createRange();
-      range.setStart(startPos.node, startPos.offset);
-      range.setEnd(endPos.node, endPos.offset);
-      sel.addRange(range);
-      return true;
-    }
-  } catch (_) {}
-  return false;
-}
-
-export function clearMultiBlockSelection() {
-  currentMultiSelectedBlocks = [];
-  dragAnchorBlock = null;
-  isPointerDragging = false;
-  isToolbarOpen = false;
-  authoritativeSelection.active = false;
-  authoritativeSelection.startBlockId = null;
-  authoritativeSelection.endBlockId = null;
-  authoritativeSelection.startOffset = 0;
-  authoritativeSelection.endOffset = 0;
-  authoritativeSelection.text = '';
-  authoritativeSelection.range = null;
-  authoritativeSelection.lastValidRect = null;
-  authoritativeSelection.lastVisibleTimestamp = 0;
-  const toolbar = document.getElementById('screenplay-multi-selection-bar');
-  if (toolbar) toolbar.classList.add('hidden');
-}
-
 export function selectAllScreenplayText() {
   const container = document.getElementById('screenplay-pages-container');
   if (!container) return;
@@ -2522,119 +2531,143 @@ export function selectAllScreenplayText() {
     const sel = window.getSelection();
     sel.removeAllRanges();
     sel.addRange(range);
-    captureSelectionBookmark(sel);
   } catch (_) {}
-
-  isToolbarOpen = true;
-  const toolbar = document.getElementById('screenplay-multi-selection-bar');
-  if (toolbar) {
-    toolbar.classList.remove('hidden');
-    toolbar.style.position = 'fixed';
-    toolbar.style.top = 'auto';
-    toolbar.style.bottom = '5.5rem';
-    toolbar.style.left = '50%';
-    toolbar.style.transform = 'translateX(-50%)';
-  }
 }
 
-export function deleteCharacterRange(sel) {
-  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
-  const range = sel.getRangeAt(0);
+function resolveRangeEndpointBlock(node, allBlocks, range, fromEnd = false) {
+  if (!node || allBlocks.length === 0) return null;
+  const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+  const direct = el?.closest?.('.screenplay-block:not([data-block-type="pagebreak"])');
+  if (direct && allBlocks.includes(direct)) return direct;
 
-  const container = document.getElementById('screenplay-pages-container');
-  if (!container) {
-    range.deleteContents();
-    return true;
-  }
-
-  const allBlocks = Array.from(container.querySelectorAll('.screenplay-block:not([data-block-type="pagebreak"])'));
-  if (allBlocks.length === 0) {
-    range.deleteContents();
-    return true;
-  }
-
-  let startBlock = range.startContainer.nodeType === Node.ELEMENT_NODE
-    ? range.startContainer.closest('.screenplay-block:not([data-block-type="pagebreak"])')
-    : range.startContainer.parentElement?.closest('.screenplay-block:not([data-block-type="pagebreak"])');
-
-  let endBlock = range.endContainer.nodeType === Node.ELEMENT_NODE
-    ? range.endContainer.closest('.screenplay-block:not([data-block-type="pagebreak"])')
-    : range.endContainer.parentElement?.closest('.screenplay-block:not([data-block-type="pagebreak"])');
-
-  // Fallback for selections spanning across page boundaries or page wrappers
-  if (!startBlock) {
-    startBlock = allBlocks.find(b => {
+  if (!fromEnd) {
+    return allBlocks.find(b => {
       try { return range.intersectsNode(b); } catch (_) { return false; }
     }) || allBlocks[0];
   }
-  if (!endBlock) {
-    for (let i = allBlocks.length - 1; i >= 0; i--) {
-      try {
-        if (range.intersectsNode(allBlocks[i])) {
-          endBlock = allBlocks[i];
-          break;
-        }
-      } catch (_) {}
+  for (let i = allBlocks.length - 1; i >= 0; i--) {
+    try {
+      if (range.intersectsNode(allBlocks[i])) return allBlocks[i];
+    } catch (_) {}
+  }
+  return allBlocks[allBlocks.length - 1];
+}
+
+function getNormalizedSelectionSpan(sel, container) {
+  if (!sel || sel.rangeCount === 0 || !container) return null;
+  const range = sel.getRangeAt(0);
+  const allBlocks = Array.from(container.querySelectorAll('.screenplay-block:not([data-block-type="pagebreak"])'));
+  if (allBlocks.length === 0) return null;
+
+  let startBlock = resolveRangeEndpointBlock(range.startContainer, allBlocks, range, false);
+  let endBlock = resolveRangeEndpointBlock(range.endContainer, allBlocks, range, true);
+  if (!startBlock || !endBlock) return null;
+
+  let idxA = allBlocks.indexOf(startBlock);
+  let idxB = allBlocks.indexOf(endBlock);
+  if (idxA === -1 || idxB === -1) return null;
+
+  let startNode = range.startContainer;
+  let startNodeOffset = range.startOffset;
+  let endNode = range.endContainer;
+  let endNodeOffset = range.endOffset;
+
+  if (idxA > idxB) {
+    [startBlock, endBlock] = [endBlock, startBlock];
+    [idxA, idxB] = [idxB, idxA];
+    [startNode, endNode] = [endNode, startNode];
+    [startNodeOffset, endNodeOffset] = [endNodeOffset, startNodeOffset];
+  }
+
+  const firstEd = getBlockEditable(startBlock);
+  const lastEd = getBlockEditable(endBlock);
+  let firstOffset = firstEd ? getCaretCharacterOffsetWithin(firstEd, startNode, startNodeOffset) : 0;
+  let lastOffset = lastEd ? getCaretCharacterOffsetWithin(lastEd, endNode, endNodeOffset) : 0;
+  if (startBlock === endBlock && firstOffset > lastOffset) {
+    [firstOffset, lastOffset] = [lastOffset, firstOffset];
+  }
+
+  return {
+    range,
+    allBlocks,
+    firstBlock: startBlock,
+    lastBlock: endBlock,
+    firstIdx: idxA,
+    lastIdx: idxB,
+    firstEd,
+    lastEd,
+    firstOffset,
+    lastOffset,
+    isMultiBlock: startBlock !== endBlock
+  };
+}
+
+function findModelBlockLocation(blockId) {
+  if (!currentScreenplay?.scenes || !blockId) return null;
+  for (let sIdx = 0; sIdx < currentScreenplay.scenes.length; sIdx++) {
+    const sc = currentScreenplay.scenes[sIdx];
+    const bIdx = (sc.blocks || []).findIndex(b => b.id === blockId);
+    if (bIdx !== -1) {
+      return { scene: sc, sceneIdx: sIdx, block: sc.blocks[bIdx], blockIdx: bIdx };
     }
-    if (!endBlock) endBlock = allBlocks[allBlocks.length - 1];
   }
+  return null;
+}
 
-  const idxA = allBlocks.indexOf(startBlock);
-  const idxB = allBlocks.indexOf(endBlock);
-
-  if (idxA === -1 || idxB === -1) {
+export function deleteCharacterRange(sel, options = {}) {
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+  const container = document.getElementById('screenplay-pages-container');
+  const range = sel.getRangeAt(0);
+  if (!container) {
     range.deleteContents();
-    return true;
+    return { blockId: activeBlockId, offset: 0 };
   }
 
-  let firstBlock, lastBlock, startNode, startOffsetVal, endNode, endOffsetVal;
-  if (idxA <= idxB) {
-    firstBlock = startBlock;
-    lastBlock = endBlock;
-    startNode = range.startContainer;
-    startOffsetVal = range.startOffset;
-    endNode = range.endContainer;
-    endOffsetVal = range.endOffset;
-  } else {
-    firstBlock = endBlock;
-    lastBlock = startBlock;
-    startNode = range.endContainer;
-    startOffsetVal = range.endOffset;
-    endNode = range.startContainer;
-    endOffsetVal = range.startOffset;
+  const span = getNormalizedSelectionSpan(sel, container);
+  if (!span) {
+    range.deleteContents();
+    return { blockId: activeBlockId, offset: 0 };
   }
 
-  const firstEd = getBlockEditable(firstBlock);
-  const lastEd = getBlockEditable(lastBlock);
+  if (!options.skipUndo) {
+    commitTypingBurst();
+    recordUndoSnapshot();
+  }
+
+  const { firstBlock, lastBlock, firstIdx, lastIdx, firstEd, lastEd, firstOffset, lastOffset, allBlocks } = span;
 
   if (firstBlock === lastBlock) {
-    range.deleteContents();
+    const firstText = getBlockPlainText(firstBlock);
+    const keepBefore = firstText.slice(0, Math.max(0, firstOffset));
+    const keepAfter = firstText.slice(Math.max(0, lastOffset));
+    const mergedPlain = keepBefore + keepAfter;
+    const firstId = firstBlock.getAttribute('data-block-id');
+
     if (firstEd) {
-      updateBlockModel(firstBlock, firstEd.innerHTML);
+      firstEd.textContent = mergedPlain;
+      if (!mergedPlain) firstEd.innerHTML = '<br>';
+      updateBlockModel(firstBlock, escapeHtml(mergedPlain));
+      setCaretCharacterOffsetWithin(firstEd, keepBefore.length);
+    } else {
+      range.deleteContents();
     }
+
+    activeBlockId = firstId;
+    modelRevision++;
     hasUnsavedChanges = true;
     updateSaveStatus('Unsaved');
     if (autoSaveEnabled) scheduleAutosave();
     updateTelemetry();
-    clearMultiBlockSelection();
-    return true;
+    return { blockId: firstId, offset: keepBefore.length };
   }
 
-  // Cross-block character deletion:
-  const firstOffset = getCaretCharacterOffsetWithin(firstEd, startNode, startOffsetVal);
-  const lastOffset = getCaretCharacterOffsetWithin(lastEd, endNode, endOffsetVal);
-
-  const firstText = firstEd ? firstEd.innerText : '';
-  const lastText = lastEd ? lastEd.innerText : '';
-
+  const firstText = getBlockPlainText(firstBlock);
+  const lastText = getBlockPlainText(lastBlock);
   const keepBefore = firstText.slice(0, Math.max(0, firstOffset));
   const keepAfter = lastText.slice(Math.max(0, lastOffset));
 
   const firstId = firstBlock.getAttribute('data-block-id');
   const lastId = lastBlock.getAttribute('data-block-id');
-
-  const firstIdx = Math.min(idxA, idxB);
-  const lastIdx = Math.max(idxA, idxB);
 
   const toDeleteIds = new Set();
   for (let i = firstIdx + 1; i < lastIdx; i++) {
@@ -2649,557 +2682,517 @@ export function deleteCharacterRange(sel) {
     const minD = Math.min(domIdxA, domIdxB);
     const maxD = Math.max(domIdxA, domIdxB);
     for (let i = minD + 1; i < maxD; i++) {
-      toDeleteIds.add(allDOMBlocks[i].getAttribute('data-block-id'));
+      const midId = allDOMBlocks[i].getAttribute('data-block-id');
+      if (midId && midId !== firstId && midId !== lastId) {
+        toDeleteIds.add(midId);
+      }
     }
   }
 
   const firstType = firstBlock.getAttribute('data-block-type');
   const lastType = lastBlock.getAttribute('data-block-type');
-  const shouldMerge = (firstType === lastType) || (firstType === 'action' && lastType === 'dialogue');
+  const shouldMerge = (firstType === lastType) || (firstType === 'action' && lastType === 'dialogue') || !keepAfter;
 
   if (shouldMerge) {
     toDeleteIds.add(lastId);
-    (currentScreenplay.scenes || []).forEach(sc => {
-      if (sc.blocks) {
-        sc.blocks = sc.blocks.filter(b => !toDeleteIds.has(b.id));
-        const b = sc.blocks.find(x => x.id === firstId);
-        if (b) {
-          b.content = keepBefore + keepAfter;
-        }
-      }
-    });
-  } else {
-    (currentScreenplay.scenes || []).forEach(sc => {
-      if (sc.blocks) {
-        sc.blocks = sc.blocks.filter(b => !toDeleteIds.has(b.id));
-        const bFirst = sc.blocks.find(x => x.id === firstId);
-        if (bFirst) bFirst.content = keepBefore;
-        const bLast = sc.blocks.find(x => x.id === lastId);
-        if (bLast) bLast.content = keepAfter;
-      }
-    });
   }
 
+  (currentScreenplay.scenes || []).forEach(sc => {
+    if (!sc.blocks) return;
+    sc.blocks = sc.blocks.filter(b => !toDeleteIds.has(b.id));
+    const bFirst = sc.blocks.find(x => x.id === firstId);
+    if (bFirst) {
+      const nextContent = shouldMerge ? (keepBefore + keepAfter) : keepBefore;
+      bFirst.content = escapeHtml(nextContent);
+      if (bFirst.type === 'scene') {
+        const parsed = parseSceneHeading(nextContent);
+        bFirst.intExt = parsed.intExt;
+        bFirst.location = parsed.location;
+        bFirst.time = parsed.time;
+        sc.slugline = nextContent;
+        sc.location = parsed.location;
+        sc.time = parsed.time;
+      }
+    }
+    if (!shouldMerge) {
+      const bLast = sc.blocks.find(x => x.id === lastId);
+      if (bLast) {
+        bLast.content = escapeHtml(keepAfter);
+      }
+    }
+  });
+
+  // Remove scenes left completely empty when multiple scenes exist
+  if (currentScreenplay.scenes.length > 1) {
+    const surviving = currentScreenplay.scenes.filter(sc => Array.isArray(sc.blocks) && sc.blocks.length > 0);
+    if (surviving.length > 0) {
+      currentScreenplay.scenes = surviving;
+      currentScreenplay.scenes.forEach((sc, idx) => { sc.number = idx + 1; });
+    }
+  }
+  if (currentScreenplay.scenes.length === 1 && (!currentScreenplay.scenes[0].blocks || currentScreenplay.scenes[0].blocks.length === 0)) {
+    const fallbackId = generateUniqueBlockId();
+    currentScreenplay.scenes[0].blocks = [{ id: fallbackId, type: 'action', content: '' }];
+  }
+
+  modelRevision++;
   hasUnsavedChanges = true;
   updateSaveStatus('Unsaved');
   if (autoSaveEnabled) scheduleAutosave();
 
-  clearMultiBlockSelection();
   renderScreenplayPages();
+  populateNavigators();
+  updateTelemetry();
 
-  setTimeout(() => {
-    const targetBlock = document.getElementById(firstId);
-    if (targetBlock) {
-      const ed = getBlockEditable(targetBlock);
-      if (ed) {
-        setCaretCharacterOffsetWithin(ed, keepBefore.length);
+  const targetEl = document.getElementById(firstId) || document.querySelector('.screenplay-block:not([data-block-type="pagebreak"])');
+  const resolvedId = targetEl?.getAttribute('data-block-id') || firstId;
+  if (targetEl) {
+    const ed = getBlockEditable(targetEl);
+    if (ed) {
+      activeBlockId = resolvedId;
+      ed.focus({ preventScroll: true });
+      setCaretCharacterOffsetWithin(ed, keepBefore.length);
+      highlightElementButton(targetEl.getAttribute('data-block-type') || 'action');
+    }
+  }
+
+  return { blockId: resolvedId, offset: keepBefore.length };
+}
+
+export function extractPlainTextFromClipboardHtml(html) {
+  if (!html || typeof html !== 'string') return '';
+  try {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const body = doc.body;
+    if (!body) return '';
+
+    const BLOCK_TAGS = new Set([
+      'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DIV', 'DL', 'DT', 'DD',
+      'FIELDSET', 'FIGCAPTION', 'FIGURE', 'FOOTER', 'FORM', 'H1', 'H2', 'H3',
+      'H4', 'H5', 'H6', 'HEADER', 'HGROUP', 'HR', 'LI', 'MAIN', 'NAV', 'OL',
+      'P', 'PRE', 'SECTION', 'TABLE', 'TR', 'UL'
+    ]);
+
+    const parts = [];
+    const walk = (node) => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        parts.push(node.nodeValue || '');
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE) return;
+      const tag = node.tagName;
+      if (tag === 'STYLE' || tag === 'SCRIPT' || tag === 'META' || tag === 'LINK') return;
+      if (tag === 'BR') {
+        parts.push('\n');
+        return;
+      }
+      const isBlock = BLOCK_TAGS.has(tag);
+      if (isBlock && parts.length > 0 && !parts[parts.length - 1].endsWith('\n')) {
+        parts.push('\n');
+      }
+      for (const child of node.childNodes) {
+        walk(child);
+      }
+      if (isBlock && parts.length > 0 && !parts[parts.length - 1].endsWith('\n')) {
+        parts.push('\n');
+      }
+    };
+
+    walk(body);
+    return parts.join('').replace(/\u00A0/g, ' ').replace(/\r\n?/g, '\n');
+  } catch (_) {
+    return html.replace(/<br\s*\/?>/gi, '\n').replace(/<\/(p|div|li|h[1-6]|tr)>/gi, '\n').replace(/<[^>]+>/g, '');
+  }
+}
+
+function classifyPastedLine(line, prevType, hasNextLine, defaultType, hadBlankLineBefore) {
+  const trimmed = line.trim();
+  if (!trimmed) return defaultType || 'action';
+
+  // Scene Heading
+  if (/^(INT\.|EXT\.|INT\.\/EXT\.|INT\/EXT\.|I\/E\.?|EST\.)(\s|$|-)/i.test(trimmed)) {
+    return 'scene';
+  }
+
+  // Transition
+  if (
+    /^(FADE IN:|FADE OUT\.?|FADE TO BLACK\.?|CUT TO BLACK\.?|SMASH CUT TO:|MATCH CUT TO:|DISSOLVE TO:|WIPE TO:|CUT TO:|BACK TO:|IRIS IN:|IRIS OUT\.?)$/i.test(trimmed) ||
+    (/^[A-Z0-9\s.'-]+TO:$/.test(trimmed) && trimmed.length <= 42)
+  ) {
+    return 'transition';
+  }
+
+  // Parenthetical
+  if (/^\([^)]{1,140}\)$/.test(trimmed)) {
+    return 'parenthetical';
+  }
+
+  // Camera Shot
+  if (/^(ANGLE ON|CLOSE ON|CLOSE UP|WIDE SHOT|EXTREME CLOSE UP|INSERT|POV|BACK TO SCENE|TWO SHOT|MONTAGE|SERIES OF SHOTS)\b/i.test(trimmed) && trimmed === trimmed.toUpperCase()) {
+    return 'shot';
+  }
+
+  // Character Cue (uppercase short line followed by dialogue/parenthetical)
+  const strippedCue = trimmed.replace(/\s*\((V\.O\.|O\.S\.|O\.C\.|CONT'D|CONTINUING|PRE-LAP|FILTER|ON PHONE|ON TV|SUBTITLED)\)\s*/gi, '').trim();
+  const hasLetter = /[A-Z]/.test(strippedCue);
+  const looksLikeCue =
+    hasNextLine &&
+    prevType !== 'character' &&
+    prevType !== 'parenthetical' &&
+    hasLetter &&
+    strippedCue.length >= 1 &&
+    strippedCue.length <= 45 &&
+    trimmed === trimmed.toUpperCase() &&
+    !/[.!?:]$/.test(strippedCue);
+
+  if (looksLikeCue) {
+    return 'character';
+  }
+
+  if (prevType === 'character' || prevType === 'parenthetical') {
+    return 'dialogue';
+  }
+
+  if (prevType === 'dialogue' && !hadBlankLineBefore) {
+    return 'dialogue';
+  }
+
+  if (defaultType && defaultType !== 'scene' && defaultType !== 'character' && defaultType !== 'transition') {
+    return hadBlankLineBefore ? 'action' : defaultType;
+  }
+
+  return 'action';
+}
+
+export function parsePastedTextToBlocks(rawText, rawHtml = '', defaultType = 'action') {
+  let sourceText = typeof rawText === 'string' ? rawText : '';
+  const hasNewlineInPlain = /[\r\n]/.test(sourceText);
+  if ((!sourceText || (!hasNewlineInPlain && /<(p|div|li|br|h[1-6])\b/i.test(rawHtml || ''))) && rawHtml) {
+    const htmlText = extractPlainTextFromClipboardHtml(rawHtml);
+    if (htmlText && htmlText.length >= sourceText.length) {
+      sourceText = htmlText;
+    }
+  }
+
+  const normalized = sourceText.replace(/\u00A0/g, ' ').replace(/\r\n?/g, '\n');
+  if (!normalized) return [];
+
+  const rawLines = normalized.split('\n');
+  const entries = [];
+  let pendingBlank = false;
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i].replace(/\s+$/g, '');
+    if (line.trim().length === 0) {
+      pendingBlank = true;
+      continue;
+    }
+    entries.push({ text: line.trim(), hadBlankBefore: pendingBlank });
+    pendingBlank = false;
+  }
+
+  if (entries.length === 0 && !normalized.includes('\n')) {
+    return [{ type: defaultType || 'action', text: normalized }];
+  }
+
+  if (entries.length === 1 && !normalized.includes('\n')) {
+    return [{ type: defaultType || 'action', text: rawLines[0] }];
+  }
+
+  const blocks = [];
+  let prevType = defaultType;
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    const hasNext = i + 1 < entries.length;
+    const type = classifyPastedLine(entry.text, prevType, hasNext, defaultType, entry.hadBlankBefore);
+    blocks.push({ type, text: entry.text });
+    prevType = type;
+  }
+  return blocks;
+}
+
+export function applyPastedContent(rawText, rawHtml = '', options = {}) {
+  if (!currentScreenplay) return false;
+  const container = document.getElementById('screenplay-pages-container');
+  const sel = window.getSelection();
+
+  let firstId = null;
+  let lastId = null;
+  let firstOffset = 0;
+  let lastOffset = 0;
+  let firstType = 'action';
+  let lastType = 'action';
+  let firstText = '';
+  let lastText = '';
+  const toDeleteIds = new Set();
+
+  if (container && sel && sel.rangeCount > 0) {
+    const span = getNormalizedSelectionSpan(sel, container);
+    if (span) {
+      firstId = span.firstBlock.getAttribute('data-block-id');
+      lastId = span.lastBlock.getAttribute('data-block-id');
+      firstOffset = span.firstOffset;
+      lastOffset = span.lastOffset;
+      firstType = span.firstBlock.getAttribute('data-block-type') || 'action';
+      lastType = span.lastBlock.getAttribute('data-block-type') || firstType;
+      firstText = getBlockPlainText(span.firstBlock);
+      lastText = span.firstBlock === span.lastBlock ? firstText : getBlockPlainText(span.lastBlock);
+
+      for (let i = span.firstIdx + 1; i < span.lastIdx; i++) {
+        toDeleteIds.add(span.allBlocks[i].getAttribute('data-block-id'));
+      }
+      const allDOMBlocks = Array.from(container.querySelectorAll('.screenplay-block'));
+      const domA = allDOMBlocks.indexOf(span.firstBlock);
+      const domB = allDOMBlocks.indexOf(span.lastBlock);
+      if (domA !== -1 && domB !== -1) {
+        const minD = Math.min(domA, domB);
+        const maxD = Math.max(domA, domB);
+        for (let i = minD + 1; i < maxD; i++) {
+          const midId = allDOMBlocks[i].getAttribute('data-block-id');
+          if (midId && midId !== firstId && midId !== lastId) {
+            toDeleteIds.add(midId);
+          }
+        }
+      }
+      if (lastId && lastId !== firstId) {
+        toDeleteIds.add(lastId);
       }
     }
-  }, 40);
+  }
 
+  if (!firstId && activeBlockId) {
+    const loc = findModelBlockLocation(activeBlockId);
+    if (loc) {
+      firstId = loc.block.id;
+      lastId = firstId;
+      firstType = loc.block.type || 'action';
+      lastType = firstType;
+      const el = document.getElementById(firstId);
+      firstText = el ? getBlockPlainText(el) : (loc.block.content || '').replace(/<[^>]+>/g, '');
+      lastText = firstText;
+      firstOffset = firstText.length;
+      lastOffset = firstText.length;
+    }
+  }
+
+  if (!firstId) {
+    const fallbackScene = currentScreenplay.scenes?.[0];
+    const fallbackBlock = fallbackScene?.blocks?.[0];
+    if (!fallbackBlock) return false;
+    firstId = fallbackBlock.id;
+    lastId = firstId;
+    firstType = fallbackBlock.type || 'action';
+    lastType = firstType;
+    const el = document.getElementById(firstId);
+    firstText = el ? getBlockPlainText(el) : (fallbackBlock.content || '').replace(/<[^>]+>/g, '');
+    lastText = firstText;
+    firstOffset = firstText.length;
+    lastOffset = firstText.length;
+  }
+
+  const parsedBlocks = options.preserveSingleBlock
+    ? [{ type: firstType, text: String(rawText || '') }]
+    : parsePastedTextToBlocks(rawText, rawHtml, firstType);
+
+  if (!parsedBlocks || parsedBlocks.length === 0) return false;
+
+  commitTypingBurst();
+  recordUndoSnapshot();
+
+  const keepBefore = firstText.slice(0, Math.max(0, firstOffset));
+  const keepAfter = lastText.slice(Math.max(0, lastOffset));
+
+  // Fast path: single-line inline paste within one block
+  if (parsedBlocks.length === 1 && firstId === lastId && parsedBlocks[0].type !== 'scene') {
+    const mergedPlain = keepBefore + parsedBlocks[0].text + keepAfter;
+    const targetEl = document.getElementById(firstId);
+    const ed = targetEl ? getBlockEditable(targetEl) : null;
+    const caretTarget = keepBefore.length + parsedBlocks[0].text.length;
+
+    if (ed) {
+      ed.textContent = mergedPlain;
+      if (!mergedPlain) ed.innerHTML = '<br>';
+      updateBlockModel(targetEl, escapeHtml(mergedPlain));
+      setCaretCharacterOffsetWithin(ed, caretTarget);
+    } else {
+      const loc = findModelBlockLocation(firstId);
+      if (loc) loc.block.content = escapeHtml(mergedPlain);
+    }
+
+    activeBlockId = firstId;
+    modelRevision++;
+    hasUnsavedChanges = true;
+    updateSaveStatus('Unsaved');
+    if (autoSaveEnabled) scheduleAutosave();
+    scheduleTelemetryUpdate();
+    scheduleDynamicPaginationCheck();
+    return true;
+  }
+
+  // Atomic multi-block / multi-page paste into currentScreenplay.scenes
+  (currentScreenplay.scenes || []).forEach(sc => {
+    if (sc.blocks) {
+      sc.blocks = sc.blocks.filter(b => !toDeleteIds.has(b.id));
+    }
+  });
+  if (currentScreenplay.scenes.length > 1) {
+    const surviving = currentScreenplay.scenes.filter(sc => Array.isArray(sc.blocks) && sc.blocks.length > 0);
+    if (surviving.length > 0) {
+      currentScreenplay.scenes = surviving;
+    }
+  }
+
+  const anchorLoc = findModelBlockLocation(firstId);
+  if (!anchorLoc) return false;
+
+  const anchorScene = anchorLoc.scene;
+  const anchorBlock = anchorLoc.block;
+  const trailingExistingBlocks = anchorScene.blocks.slice(anchorLoc.blockIdx + 1);
+  const headExistingBlocks = anchorScene.blocks.slice(0, anchorLoc.blockIdx);
+
+  const builtModelBlocks = parsedBlocks.map(item => ({
+    id: generateUniqueBlockId(),
+    type: item.type || 'action',
+    content: escapeHtml(item.text)
+  }));
+
+  let caretBlockId = null;
+  let caretOffset = 0;
+
+  if (keepBefore.trim().length === 0) {
+    builtModelBlocks[0].id = anchorBlock.id;
+    caretBlockId = builtModelBlocks[builtModelBlocks.length - 1].id;
+    caretOffset = parsedBlocks[parsedBlocks.length - 1].text.length;
+  } else {
+    anchorBlock.content = escapeHtml(keepBefore.replace(/\s+$/, ''));
+    headExistingBlocks.push(anchorBlock);
+    caretBlockId = builtModelBlocks[builtModelBlocks.length - 1].id;
+    caretOffset = parsedBlocks[parsedBlocks.length - 1].text.length;
+  }
+
+  if (keepAfter.length > 0) {
+    const lastInserted = builtModelBlocks[builtModelBlocks.length - 1];
+    const lastPlain = parsedBlocks[parsedBlocks.length - 1].text;
+    if (lastInserted.type === 'scene' || lastInserted.type === 'transition' || lastInserted.type === 'character') {
+      builtModelBlocks.push({
+        id: generateUniqueBlockId(),
+        type: lastType === 'scene' ? 'action' : (lastType || 'action'),
+        content: escapeHtml(keepAfter.trimStart())
+      });
+    } else {
+      lastInserted.content = escapeHtml(lastPlain + keepAfter);
+    }
+  }
+
+  const combinedSequence = [...headExistingBlocks, ...builtModelBlocks, ...trailingExistingBlocks];
+  const splitScenes = [];
+  let workingBlocks = [];
+  combinedSequence.forEach((blk, idx) => {
+    if (blk.type === 'scene' && idx > 0 && workingBlocks.length > 0) {
+      splitScenes.push(workingBlocks);
+      workingBlocks = [blk];
+    } else {
+      workingBlocks.push(blk);
+    }
+  });
+  if (workingBlocks.length > 0) {
+    splitScenes.push(workingBlocks);
+  }
+
+  const updateSceneSlugMeta = (sc) => {
+    const firstSceneBlk = sc.blocks.find(b => b.type === 'scene');
+    if (firstSceneBlk) {
+      const plain = (firstSceneBlk.content || '').replace(/<[^>]+>/g, '');
+      const parsed = parseSceneHeading(plain);
+      firstSceneBlk.intExt = parsed.intExt;
+      firstSceneBlk.location = parsed.location;
+      firstSceneBlk.time = parsed.time;
+      sc.slugline = plain;
+      sc.location = parsed.location;
+      sc.time = parsed.time;
+    }
+  };
+
+  anchorScene.blocks = splitScenes[0] || [];
+  updateSceneSlugMeta(anchorScene);
+
+  if (splitScenes.length > 1) {
+    const newScenes = splitScenes.slice(1).map(grp => {
+      const sc = {
+        id: generateUniqueBlockId('scene'),
+        number: 1,
+        actId: anchorScene.actId || currentScreenplay.acts?.[0]?.id || 'act-1',
+        slugline: '',
+        blocks: grp
+      };
+      updateSceneSlugMeta(sc);
+      return sc;
+    });
+    currentScreenplay.scenes.splice(anchorLoc.sceneIdx + 1, 0, ...newScenes);
+  }
+
+  currentScreenplay.scenes.forEach((sc, idx) => { sc.number = idx + 1; });
+
+  modelRevision++;
+  hasUnsavedChanges = true;
+  updateSaveStatus('Unsaved');
+  if (autoSaveEnabled) scheduleAutosave();
+
+  renderScreenplayPages();
+  populateNavigators();
   updateTelemetry();
+
+  if (caretBlockId) {
+    const targetEl = document.getElementById(caretBlockId);
+    if (targetEl) {
+      const ed = getBlockEditable(targetEl);
+      if (ed) {
+        activeBlockId = caretBlockId;
+        ed.focus({ preventScroll: true });
+        setCaretCharacterOffsetWithin(ed, caretOffset);
+        highlightElementButton(targetEl.getAttribute('data-block-type') || 'action');
+        try { targetEl.scrollIntoView({ behavior: 'auto', block: 'nearest' }); } catch (_) {}
+      }
+    }
+  }
+
   return true;
 }
 
-export async function copySelectedText(isCut = false) {
-  const sel = window.getSelection();
-  if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
-
-  let textToCopy = sel.toString();
-  if (!textToCopy) return;
-
-  // Clean out any page indicators or numbers copied across page boundaries
-  textToCopy = textToCopy
-    .replace(/—\s*PAGE\s*\d+\s*—/gi, '')
-    .replace(/^\s*\d+\.\s*$/gm, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-
-  if (!textToCopy) return;
-
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(textToCopy);
-    } else {
-      document.execCommand('copy');
-    }
-  } catch (_) {
-    document.execCommand('copy');
-  }
-
-  if (isCut) {
-    deleteCharacterRange(sel);
-    showToast('Cut');
-  } else {
-    showToast('Copied to clipboard');
-  }
-}
-
-export async function pasteIntoSelection() {
-  try {
-    let pasteText = '';
-    if (navigator.clipboard?.readText) {
-      try {
-        pasteText = await navigator.clipboard.readText();
-      } catch (err) {
-        console.warn('Clipboard read error:', err);
-      }
-    }
-
-    if (!pasteText) {
-      const ok = document.execCommand('paste');
-      if (ok) showToast('Pasted');
-      else showToast('Clipboard is empty or access denied');
-      return;
-    }
-
-    const sel = window.getSelection();
-    if (sel && !sel.isCollapsed) {
-      deleteCharacterRange(sel);
-      setTimeout(() => {
-        document.execCommand('insertText', false, pasteText);
-        showToast('Pasted');
-      }, 40);
-      return;
-    }
-
-    document.execCommand('insertText', false, pasteText);
-    showToast('Pasted');
-  } catch (err) {
-    console.error('Paste error:', err);
-    showToast('Unable to paste');
-  }
-}
-
 export function setupMultiBlockSelectionEngine() {
-  const container = document.getElementById('screenplay-pages-container');
-  const scrollContainer = document.getElementById('editor-main-scroll');
-  if (!container || !scrollContainer) return;
-
-  // 1. Create floating selection toolbar matching SCRIPTORA dropboxes
-  let bar = document.getElementById('screenplay-multi-selection-bar');
-  if (!bar) {
-    bar = document.createElement('div');
-    bar.id = 'screenplay-multi-selection-bar';
-    bar.className = 'hidden fixed z-50 bg-white text-black px-1.5 py-1 rounded-xl shadow-xl shadow-slate-300/40 border border-slate-200/90 flex items-center gap-0.5 text-xs select-none animate-in fade-in zoom-in-95 duration-100 font-mono';
-    bar.innerHTML = `
-      <button id="btn-multi-cut" type="button" class="p-2 rounded-lg text-black hover:text-black hover:bg-slate-100 active:bg-slate-200 transition-colors cursor-pointer flex items-center justify-center" title="Cut">
-        <span class="material-symbols-outlined text-[18px] text-black" style="color: #000000 !important;">content_cut</span>
-      </button>
-      <button id="btn-multi-copy" type="button" class="p-2 rounded-lg text-black hover:text-black hover:bg-slate-100 active:bg-slate-200 transition-colors cursor-pointer flex items-center justify-center" title="Copy">
-        <span class="material-symbols-outlined text-[18px] text-black" style="color: #000000 !important;">content_copy</span>
-      </button>
-      <button id="btn-multi-paste" type="button" class="p-2 rounded-lg text-black hover:text-black hover:bg-slate-100 active:bg-slate-200 transition-colors cursor-pointer flex items-center justify-center" title="Paste">
-        <span class="material-symbols-outlined text-[18px] text-black" style="color: #000000 !important;">content_paste</span>
-      </button>
-      <div class="h-4 w-px bg-slate-200 mx-0.5 my-auto"></div>
-      <button id="btn-multi-delete" type="button" class="p-2 rounded-lg text-black hover:text-black hover:bg-slate-100 active:bg-slate-200 transition-colors cursor-pointer flex items-center justify-center" title="Delete">
-        <span class="material-symbols-outlined text-[18px] text-black" style="color: #000000 !important;">delete</span>
-      </button>
-      <div class="h-4 w-px bg-slate-200 mx-0.5 my-auto"></div>
-      <button id="btn-multi-select-all" type="button" class="p-2 rounded-lg text-black hover:text-black hover:bg-slate-100 active:bg-slate-200 transition-colors cursor-pointer flex items-center justify-center" title="Select All">
-        <span class="material-symbols-outlined text-[18px] text-black" style="color: #000000 !important;">select_all</span>
-      </button>
-      <button id="btn-multi-close" type="button" class="text-black hover:text-black hover:bg-slate-100 active:bg-slate-200 p-2 ml-0.5 cursor-pointer rounded-lg flex items-center justify-center transition-colors" title="Close">
-        <span class="material-symbols-outlined text-[18px] text-black" style="color: #000000 !important;">close</span>
-      </button>
-    `;
-    document.body.appendChild(bar);
-
-    // Prevent button clicks from blurring selection before handler executes
-    bar.addEventListener('pointerdown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-    });
-    bar.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-    });
-    bar.addEventListener('touchstart', (e) => {
-      e.stopPropagation();
-    });
-    bar.addEventListener('click', (e) => {
-      e.stopPropagation();
-    });
-
-    bar.querySelector('#btn-multi-copy').onclick = async (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      restoreAuthoritativeSelection();
-      await copySelectedText(false);
-      clearMultiBlockSelection();
-    };
-
-    bar.querySelector('#btn-multi-cut').onclick = async (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      restoreAuthoritativeSelection();
-      await copySelectedText(true);
-      clearMultiBlockSelection();
-    };
-
-    bar.querySelector('#btn-multi-paste').onclick = async (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      restoreAuthoritativeSelection();
-      await pasteIntoSelection();
-      clearMultiBlockSelection();
-    };
-
-    bar.querySelector('#btn-multi-delete').onclick = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      restoreAuthoritativeSelection();
-      const sel = window.getSelection();
-      if (sel && !sel.isCollapsed) {
-        deleteCharacterRange(sel);
-      }
-      clearMultiBlockSelection();
-    };
-
-    bar.querySelector('#btn-multi-select-all').onclick = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      selectAllScreenplayText();
-    };
-
-    bar.querySelector('#btn-multi-close').onclick = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      window.getSelection()?.removeAllRanges();
-      clearMultiBlockSelection();
-    };
-  }
-
-  function isSelectionInsideEditor(sel, container) {
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return false;
-    try {
-      const range = sel.getRangeAt(0);
-      if (!range) return false;
-
-      // Direct node containment check
-      if (container.contains(sel.anchorNode) || container.contains(sel.focusNode)) return true;
-
-      // Range intersection with pages container
-      if (range.intersectsNode && range.intersectsNode(container)) return true;
-
-      // Common ancestor check across editor scroll bounds
-      const common = range.commonAncestorContainer;
-      const commonEl = common.nodeType === Node.ELEMENT_NODE ? common : common.parentElement;
-      const sc = document.getElementById('editor-main-scroll');
-      if (commonEl && (container.contains(commonEl) || commonEl.contains(container) || (sc && sc.contains(commonEl)))) {
-        return true;
-      }
-    } catch (_) {}
-    return false;
-  }
-
-  function positionToolbar(toolbar) {
-    let range = null;
-    const sel = window.getSelection();
-    if (sel && !sel.isCollapsed && sel.rangeCount > 0) {
-      range = sel.getRangeAt(0);
-    } else if (authoritativeSelection.active && authoritativeSelection.range) {
-      range = authoritativeSelection.range;
-    }
-    if (!range) return;
-
-    try {
-      const clientRects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
-      const boundingBox = range.getBoundingClientRect();
-
-      // Compute visible viewport bounds (considering mobile visualViewport)
-      const vTop = window.visualViewport ? window.visualViewport.offsetTop : 0;
-      const vLeft = window.visualViewport ? window.visualViewport.offsetLeft : 0;
-      const vWidth = window.visualViewport ? window.visualViewport.width : window.innerWidth;
-      const vHeight = window.visualViewport ? window.visualViewport.height : window.innerHeight;
-      const vBottom = vTop + vHeight;
-
-      const headerOffset = 64; // stationary top header height
-      const minTop = vTop + headerOffset + 8;
-      const barHeight = toolbar.offsetHeight || 42;
-      const barWidth = toolbar.offsetWidth || 230;
-      const bottomNavClearance = 56; // stationary mobile bottom navigation clearance
-      const maxTop = Math.max(minTop, vBottom - barHeight - bottomNavClearance);
-
-      // Filter rects visible on screen
-      const visibleRects = clientRects.filter(r => r.bottom >= minTop - 20 && r.top <= maxTop + barHeight + 20);
-
-      let top = null;
-      let left = null;
-
-      if (visibleRects.length > 0) {
-        // Multi-line or single-line with visible segments
-        const firstVisible = visibleRects[0];
-        const lastVisible = visibleRects[visibleRects.length - 1];
-
-        const aboveTop = firstVisible.top - barHeight - 12;
-        const belowTop = lastVisible.bottom + 28;
-
-        if (aboveTop >= minTop) {
-          top = aboveTop;
-          left = (firstVisible.left + firstVisible.right) / 2;
-        } else if (belowTop <= maxTop) {
-          top = belowTop;
-          left = (lastVisible.left + lastVisible.right) / 2;
-        } else {
-          // Visible selection spans across the entire viewport: keep anchored in safe top zone
-          top = minTop;
-          left = (firstVisible.left + firstVisible.right) / 2;
-        }
-      } else if (boundingBox && (boundingBox.width > 0 || boundingBox.height > 0)) {
-        // Selection rect exists across lines/pages
-        const aboveTop = boundingBox.top - barHeight - 12;
-        const belowTop = boundingBox.bottom + 28;
-        if (aboveTop >= minTop && aboveTop <= maxTop) {
-          top = aboveTop;
-        } else if (belowTop >= minTop && belowTop <= maxTop) {
-          top = belowTop;
-        } else {
-          top = minTop;
-        }
-        left = boundingBox.left + boundingBox.width / 2;
-      } else {
-        // Fallback: safe center
-        top = minTop;
-        left = vLeft + vWidth / 2;
-      }
-
-      // Constrain horizontally and vertically within visible viewport
-      const minLeft = vLeft + barWidth / 2 + 8;
-      const maxLeft = vLeft + vWidth - barWidth / 2 - 8;
-      left = Math.max(minLeft, Math.min(maxLeft, left || (vLeft + vWidth / 2)));
-      top = Math.max(minTop, Math.min(maxTop, top));
-
-      toolbar.style.position = 'fixed';
-      toolbar.style.top = `${Math.round(top)}px`;
-      toolbar.style.left = `${Math.round(left)}px`;
-      toolbar.style.bottom = 'auto';
-      toolbar.style.transform = 'translateX(-50%)';
-    } catch (_) {
-      toolbar.style.position = 'fixed';
-      toolbar.style.top = '72px';
-      toolbar.style.left = '50%';
-      toolbar.style.bottom = 'auto';
-      toolbar.style.transform = 'translateX(-50%)';
-    }
-  }
-
-  let selectionDebounceId = null;
-  function updateToolbarFromSelection() {
-    if (selectionDebounceId) cancelAnimationFrame(selectionDebounceId);
-    selectionDebounceId = requestAnimationFrame(() => {
-      const pagesContainer = document.getElementById('screenplay-pages-container');
-      const toolbar = document.getElementById('screenplay-multi-selection-bar');
-      if (!toolbar || !pagesContainer) return;
-
-      const sel = window.getSelection();
-
-      // If browser reports an active non-collapsed selection inside the editor:
-      if (sel && !sel.isCollapsed && sel.rangeCount > 0 && sel.toString().length > 0) {
-        const isInside = isSelectionInsideEditor(sel, pagesContainer);
-        if (isInside) {
-          captureSelectionBookmark(sel);
-          positionToolbar(toolbar);
-          toolbar.classList.remove('hidden');
-          isToolbarOpen = true;
-          return;
-        } else {
-          // Active selection is outside editor
-          if (isToolbarOpen) {
-            clearMultiBlockSelection();
-          }
-          return;
-        }
-      }
-
-      // If pointer is currently dragging or selecting, never dismiss mid-gesture
-      if (isPointerDragging) return;
-
-      // When selection is collapsed or empty, dismiss toolbar immediately
-      if (isToolbarOpen) {
-        clearMultiBlockSelection();
-      }
-    });
-  }
-
-  // Edge scrolling helper during drag
-  let scrollAnimId = null;
-  let scrollSpeed = 0;
-
-  function stepScroll() {
-    if (scrollSpeed !== 0 && isPointerDragging) {
-      scrollContainer.scrollTop += scrollSpeed;
-      scrollAnimId = requestAnimationFrame(stepScroll);
-    } else {
-      scrollAnimId = null;
-    }
-  }
-
-  function handlePointerEdgeScroll(clientY) {
-    const rect = scrollContainer.getBoundingClientRect();
-    const topZone = rect.top + 70;
-    const bottomZone = rect.bottom - 90;
-
-    if (clientY < topZone) {
-      const intensity = Math.min(1, Math.max(0, (topZone - clientY) / 70));
-      scrollSpeed = -Math.round(4 + intensity * 18);
-      if (!scrollAnimId) scrollAnimId = requestAnimationFrame(stepScroll);
-    } else if (clientY > bottomZone) {
-      const intensity = Math.min(1, Math.max(0, (clientY - bottomZone) / 90));
-      scrollSpeed = Math.round(4 + intensity * 18);
-      if (!scrollAnimId) scrollAnimId = requestAnimationFrame(stepScroll);
-    } else {
-      scrollSpeed = 0;
-    }
-  }
-
-  const handlePointerStart = (e) => {
-    if (e.target.closest('#screenplay-multi-selection-bar') || e.target.closest('button')) return;
-    isPointerDragging = true;
-  };
-
-  // Attach per-container listeners
-  if (!container.__scriptoraSelectionAttached) {
-    container.__scriptoraSelectionAttached = true;
-    container.addEventListener('dragstart', (e) => {
-      e.preventDefault();
-      return false;
-    });
-    container.addEventListener('dragover', (e) => {
-      e.preventDefault();
-    });
-    container.addEventListener('drop', (e) => {
-      e.preventDefault();
-      return false;
-    });
-    container.addEventListener('pointerdown', handlePointerStart);
-    container.addEventListener('keyup', (e) => {
-      if (e.shiftKey || (e.ctrlKey && e.key.toLowerCase() === 'a')) {
-        updateToolbarFromSelection();
-      }
-    });
-    container.addEventListener('cut', (e) => {
-      const sel = window.getSelection();
-      if (sel && !sel.isCollapsed && sel.toString().length > 0) {
-        e.preventDefault();
-        copySelectedText(true);
-        clearMultiBlockSelection();
-      }
-    });
-  }
-
-  // Position sync during editor scroll
-  const onEditorScroll = () => {
-    const toolbar = document.getElementById('screenplay-multi-selection-bar');
-    if (toolbar && isToolbarOpen && !toolbar.classList.contains('hidden')) {
-      positionToolbar(toolbar);
-    }
-  };
-
-  // Attach per-scrollContainer listeners
-  if (!scrollContainer.__scriptoraScrollAttached) {
-    scrollContainer.__scriptoraScrollAttached = true;
-    scrollContainer.addEventListener('pointerdown', handlePointerStart);
-    scrollContainer.addEventListener('scroll', onEditorScroll, { passive: true });
-  }
-
-  // Attach global window & document listeners once
-  if (!window.__scriptoraDocSelectionAttached) {
-    window.__scriptoraDocSelectionAttached = true;
-
-    window.addEventListener('pointermove', (e) => {
-      if (isPointerDragging) {
-        handlePointerEdgeScroll(e.clientY);
-      }
-    });
-
-    const handleDragEnd = () => {
-      if (isPointerDragging) {
-        isPointerDragging = false;
-        scrollSpeed = 0;
-        if (scrollAnimId) {
-          cancelAnimationFrame(scrollAnimId);
-          scrollAnimId = null;
-        }
-        updateToolbarFromSelection();
-      }
-    };
-
-    window.addEventListener('pointerup', handleDragEnd);
-    window.addEventListener('pointercancel', handleDragEnd);
-    window.addEventListener('touchend', handleDragEnd);
-
-    // Persistent selection tracking: updates position and remains visible while selection exists
-    document.addEventListener('selectionchange', updateToolbarFromSelection);
-
-    window.addEventListener('scroll', onEditorScroll, { capture: true, passive: true });
-
-    if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', onEditorScroll);
-      window.visualViewport.addEventListener('scroll', onEditorScroll);
-    }
-
-    // Dismiss toolbar on Back navigation, Escape key
-    window.addEventListener('popstate', () => {
-      window.getSelection()?.removeAllRanges();
-      clearMultiBlockSelection();
-    });
-    window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && isToolbarOpen) {
-        window.getSelection()?.removeAllRanges();
-        clearMultiBlockSelection();
-      }
-    });
-
-    // Explicit dismissal handling on taps outside the toolbar
-    const handleOutsideTap = (e) => {
-      if (!isToolbarOpen) return;
-
-      const targetEl = e.target instanceof Element ? e.target : e.target?.parentElement;
-      if (!targetEl) {
-        window.getSelection()?.removeAllRanges();
-        clearMultiBlockSelection();
-        return;
-      }
-
-      // Rule 2: Toolbar is the only protected interaction area
-      if (targetEl.closest('#screenplay-multi-selection-bar')) return;
-
-      const pagesContainer = document.getElementById('screenplay-pages-container');
-      const isInsideEditor = pagesContainer && pagesContainer.contains(targetEl);
-
-      if (!isInsideEditor) {
-        // Rule 5: Tap outside editor entirely -> immediately clear selection & dismiss toolbar
-        window.getSelection()?.removeAllRanges();
-        clearMultiBlockSelection();
-      } else {
-        // Rule 3 & 4: Tap inside editor -> let browser/editor place new cursor position,
-        // and dismiss the toolbar immediately once caret is placed
-        requestAnimationFrame(() => {
-          if (isPointerDragging) return;
-          const sel = window.getSelection();
-          if (!sel || sel.isCollapsed || sel.rangeCount === 0 || sel.toString().length === 0) {
-            clearMultiBlockSelection();
-          }
-        });
-      }
-    };
-
-    window.addEventListener('pointerdown', handleOutsideTap, { capture: true });
-    window.addEventListener('mousedown', handleOutsideTap, { capture: true });
-    document.addEventListener('pointerdown', handleOutsideTap, { capture: true });
-    document.addEventListener('mousedown', handleOutsideTap, { capture: true });
-    document.addEventListener('touchstart', handleOutsideTap, { capture: true, passive: true });
-  }
+  // Native OS/browser document-wide selection is enabled directly on #screenplay-pages-container.
 }
 
 export function attachContainerListeners() {
   const container = document.getElementById('screenplay-pages-container');
-  if (!container || container.__scriptoraContainerListenersAttached) return;
+  if (!container) return;
+
+  if (!selectionChangeHandlerRef) {
+    selectionChangeHandlerRef = () => {
+      const activeContainer = document.getElementById('screenplay-pages-container');
+      if (!activeContainer) return;
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return;
+      const node = sel.anchorNode;
+      if (!node) return;
+      const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+      if (!el || !activeContainer.contains(el)) return;
+
+      const block = el.closest('.screenplay-block:not([data-block-type="pagebreak"])');
+      if (block) {
+        const bId = block.getAttribute('data-block-id');
+        if (bId) {
+          activeBlockId = bId;
+          highlightElementButton(block.getAttribute('data-block-type') || 'action');
+          syncElementBarWithCursor();
+        }
+      }
+    };
+    document.addEventListener('selectionchange', selectionChangeHandlerRef);
+  }
+
+  if (container.__scriptoraContainerListenersAttached) return;
   container.__scriptoraContainerListenersAttached = true;
 
-  // 1. Click / pointerdown to update active block & focus
   const syncActiveBlockFromSelection = () => {
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) return;
@@ -3210,34 +3203,23 @@ export function attachContainerListeners() {
     const block = el.closest('.screenplay-block');
     if (block) {
       const bId = block.getAttribute('data-block-id');
-      if (bId && bId !== activeBlockId) {
+      if (bId) {
         activeBlockId = bId;
         const type = block.getAttribute('data-block-type') || 'action';
         highlightElementButton(type);
+        syncElementBarWithCursor();
       }
     }
   };
 
   container.addEventListener('click', (e) => {
-    // If user clicked inside the selection toolbar, let toolbar button handle it
-    if (e.target.closest('#screenplay-multi-selection-bar')) return;
-
     const sel = window.getSelection();
     const hasTextSelection = sel && !sel.isCollapsed && sel.rangeCount > 0 && sel.toString().length > 0;
-
-    // If an active text selection with text exists (e.g. user just completed a drag selection),
-    // preserve it completely and never collapse
     if (hasTextSelection) {
       syncActiveBlockFromSelection();
       return;
     }
 
-    // Dismiss open selection toolbar on any click that does not have text selected
-    if (isToolbarOpen || authoritativeSelection.active) {
-      clearMultiBlockSelection();
-    }
-
-    // If clicked on empty space of a page sheet or wrapper, place cursor into nearest block
     if (e.target.classList.contains('screenplay-page-sheet') || e.target.classList.contains('page-blocks-wrapper')) {
       const page = e.target.closest('.screenplay-page-sheet');
       const blocks = page ? Array.from(page.querySelectorAll('.screenplay-block:not([data-block-type="pagebreak"])')) : [];
@@ -3261,10 +3243,84 @@ export function attachContainerListeners() {
         }
       }
     }
+
+    const clickedBlock = e.target.closest?.('.screenplay-block');
+    if (clickedBlock) {
+      const type = clickedBlock.getAttribute('data-block-type') || 'action';
+      const ed = getBlockEditable(clickedBlock);
+      if (type === 'transition' && ed && isBlockContentEmpty(ed)) {
+        triggerAutocomplete(clickedBlock, ed);
+      }
+    }
     syncActiveBlockFromSelection();
   });
 
-  // 2. Keydown handler on container: forwards to handleBlockKeydown if in a block
+  container.addEventListener('focusin', (e) => {
+    const block = e.target?.closest?.('.screenplay-block');
+    if (block) {
+      activeBlockId = block.getAttribute('data-block-id');
+      const type = block.getAttribute('data-block-type') || 'action';
+      highlightElementButton(type);
+      const ed = getBlockEditable(block);
+      if (type === 'transition' && ed && isBlockContentEmpty(ed)) {
+        triggerAutocomplete(block, ed);
+      } else if (type !== 'transition') {
+        hideAutocomplete();
+      }
+    }
+  });
+
+  container.addEventListener('focusout', (e) => {
+    const sel = window.getSelection();
+    const hasActiveSelection = sel && !sel.isCollapsed && sel.rangeCount > 0 && sel.toString().length > 0;
+    const prevBlock = e.target?.closest?.('.screenplay-block');
+
+    if (!hasActiveSelection && prevBlock) {
+      const type = prevBlock.getAttribute('data-block-type') || 'action';
+      const ed = getBlockEditable(prevBlock);
+      if (ed) {
+        if (type === 'character') {
+          commitCharacterToMemory(cleanScreenplayContent(ed.innerText));
+        } else if (type === 'scene') {
+          const parsed = parseSceneHeading(cleanScreenplayContent(ed.innerText));
+          if (parsed.location) commitLocationToMemory(parsed.location);
+        }
+      }
+    }
+
+    setTimeout(() => {
+      const activeEl = document.activeElement;
+      if (!activeEl || (!activeEl.closest('#editor-autocomplete-dropdown') && !activeEl.closest('#screenplay-pages-container'))) {
+        hideAutocomplete();
+      }
+    }, 150);
+  });
+
+  container.addEventListener('paste', (e) => {
+    e.preventDefault();
+    const clipboardData = e.clipboardData || window.clipboardData;
+    const plain = clipboardData?.getData('text/plain') || '';
+    const html = clipboardData?.getData('text/html') || '';
+    if (!plain && !html) return;
+    applyPastedContent(plain, html);
+  });
+
+  container.addEventListener('cut', (e) => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
+    const selectedText = sel.toString();
+    if (!selectedText) return;
+    if (e.clipboardData) {
+      e.preventDefault();
+      e.clipboardData.setData('text/plain', selectedText);
+      deleteCharacterRange(sel);
+    }
+  });
+
+  container.addEventListener('drop', (e) => {
+    e.preventDefault();
+  });
+
   container.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
       e.preventDefault();
@@ -3279,57 +3335,47 @@ export function attachContainerListeners() {
 
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) return;
-    const node = sel.anchorNode;
-    if (!node) return;
-    const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
-    if (!el || !container.contains(el)) return;
-    const block = el.closest('.screenplay-block');
+
+    const span = getNormalizedSelectionSpan(sel, container);
+    const block = span?.firstBlock || (() => {
+      const node = sel.anchorNode;
+      const el = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+      return el?.closest?.('.screenplay-block');
+    })();
     if (!block) return;
+
+    const type = block.getAttribute('data-block-type');
+    if (type === 'pagebreak' && (e.key === 'Backspace' || e.key === 'Delete')) {
+      e.preventDefault();
+      const bId = block.getAttribute('data-block-id');
+      if (bId) removePageBreak(bId);
+      return;
+    }
+
     const editable = getBlockEditable(block);
     if (!editable) return;
 
-    // Active character range deletion on Backspace/Delete or typing
-    if (sel && !sel.isCollapsed) {
+    if (sel && !sel.isCollapsed && span?.isMultiBlock) {
       if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         deleteCharacterRange(sel);
-        clearMultiBlockSelection();
         return;
       }
       if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
-        deleteCharacterRange(sel);
-        clearMultiBlockSelection();
-        setTimeout(() => {
-          const activeEl = document.getElementById(activeBlockId);
-          if (activeEl) {
-            const ed = getBlockEditable(activeEl);
-            if (ed) {
-              handleBlockKeydown(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }), activeEl, ed);
-            }
+        const res = deleteCharacterRange(sel);
+        const activeEl = res?.blockId ? document.getElementById(res.blockId) : document.getElementById(activeBlockId);
+        if (activeEl) {
+          const ed = getBlockEditable(activeEl);
+          if (ed) {
+            handleBlockKeydown(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }), activeEl, ed);
           }
-        }, 40);
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
-        e.preventDefault();
-        copySelectedText(false);
-        return;
-      }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') {
-        e.preventDefault();
-        copySelectedText(true);
-        clearMultiBlockSelection();
+        }
         return;
       }
       if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
-        const char = e.key;
-        deleteCharacterRange(sel);
-        clearMultiBlockSelection();
-        setTimeout(() => {
-          document.execCommand('insertText', false, char);
-        }, 30);
+        applyPastedContent(e.key, '', { preserveSingleBlock: true });
         return;
       }
     }
@@ -3337,10 +3383,38 @@ export function attachContainerListeners() {
     handleBlockKeydown(e, block, editable);
   });
 
-  // Delegated beforeinput on container to intercept mobile virtual keyboard Enter & special inputs
+  // Delegated beforeinput on container to intercept mobile virtual keyboard Enter, multi-block deletion & special inputs
   container.addEventListener('beforeinput', (e) => {
+    if (e.defaultPrevented) return;
+    if (e.inputType === 'insertFromPaste' || e.inputType === 'deleteByCut') return;
+
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) return;
+
+    const span = getNormalizedSelectionSpan(sel, container);
+    if (span && !sel.isCollapsed && span.isMultiBlock) {
+      if (e.inputType === 'deleteContentBackward' || e.inputType === 'deleteContentForward') {
+        e.preventDefault();
+        deleteCharacterRange(sel);
+        return;
+      }
+      if (e.inputType === 'insertText' && typeof e.data === 'string') {
+        e.preventDefault();
+        applyPastedContent(e.data, '', { preserveSingleBlock: true });
+        return;
+      }
+      if (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak') {
+        e.preventDefault();
+        const res = deleteCharacterRange(sel);
+        const targetBlock = res?.blockId ? document.getElementById(res.blockId) : null;
+        if (targetBlock) {
+          const ed = getBlockEditable(targetBlock);
+          if (ed) handleBlockKeydown(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }), targetBlock, ed);
+        }
+        return;
+      }
+    }
+
     const node = sel.anchorNode;
     if (!node) return;
     const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
@@ -3412,14 +3486,12 @@ export function attachContainerListeners() {
     scheduleDynamicPaginationCheck();
   });
 
-  // 3. Input handler on container: updates the active block's model with immediate auto-capitalization
   container.addEventListener('input', (e) => {
     recordTypingUndoSnapshot();
     hasUnsavedChanges = true;
     updateSaveStatus('Unsaved');
     if (autoSaveEnabled) scheduleAutosave();
 
-    // IME Composition Protection: Never mutate innerText or DOM while virtual keyboard is composing
     if (e.isComposing || isImeComposing) {
       const sel = window.getSelection();
       if (sel && sel.rangeCount > 0) {
@@ -3428,9 +3500,7 @@ export function attachContainerListeners() {
         const block = el?.closest('.screenplay-block');
         if (block) {
           const ed = getBlockEditable(block);
-          if (ed) {
-            updateBlockModel(block, ed.innerHTML);
-          }
+          if (ed) updateBlockModel(block, ed.innerHTML);
         }
       }
       return;
@@ -3449,7 +3519,6 @@ export function attachContainerListeners() {
 
     const type = block.getAttribute('data-block-type') || 'action';
 
-    // Mobile & virtual keyboard spacebar navigation fallback on empty block
     if (isBlockContentEmpty(editable) && (e.data === ' ' || editable.innerText === ' ' || editable.innerHTML === '&nbsp;' || editable.innerHTML === ' ')) {
       if (handleSpaceNavigation(block, editable)) {
         editable.innerHTML = '<br>';
@@ -3457,7 +3526,6 @@ export function attachContainerListeners() {
       }
     }
 
-    // Auto-detect opening parenthesis on dialogue or action line: transform directly to parenthetical
     if (type === 'dialogue' || type === 'action') {
       const trimmedText = (editable.innerText || '').trim();
       if (trimmedText === '(' || (e.data === '(' && isBlockContentEmpty(editable))) {
@@ -3477,7 +3545,6 @@ export function attachContainerListeners() {
       }
     }
 
-    // Auto-capitalize first letter immediately visible to user
     if (type === 'scene' || type === 'character' || type === 'transition' || type === 'shot') {
       const originalText = editable.innerText;
       const upperText = originalText.toUpperCase();
@@ -3490,7 +3557,6 @@ export function attachContainerListeners() {
       const hasRichTags = !!editable.querySelector('b, i, u, s, strong, em, strike, del');
       if (!hasRichTags) {
         const originalText = editable.innerText;
-        // Only auto-capitalize initial letter or after sentence punctuation during typing to preserve instantaneous 60fps typing
         if (originalText.length === 1 && originalText !== originalText.toUpperCase()) {
           editable.innerText = originalText.toUpperCase();
           setCaretCharacterOffsetWithin(editable, 1);
@@ -3517,143 +3583,7 @@ export function attachContainerListeners() {
   });
 }
 
-function attachSingleBlockListeners(block) {
-  const editable = getBlockEditable(block);
-  if (!editable) return;
-
-  editable.onfocus = () => {
-    activeBlockId = block.getAttribute('data-block-id');
-    const type = block.getAttribute('data-block-type') || 'action';
-    highlightElementButton(type);
-    if (type === 'transition' && isBlockContentEmpty(editable)) {
-      triggerAutocomplete(block, editable);
-    } else if (type !== 'transition') {
-      hideAutocomplete();
-    }
-  };
-
-  editable.addEventListener('blur', () => {
-    setTimeout(() => {
-      const activeEl = document.activeElement;
-      if (!activeEl || (!activeEl.closest('#editor-autocomplete-dropdown') && !activeEl.closest('.screenplay-block'))) {
-        hideAutocomplete();
-      }
-    }, 150);
-  });
-
-  editable.addEventListener('click', () => {
-    const type = block.getAttribute('data-block-type') || 'action';
-    if (type === 'transition' && isBlockContentEmpty(editable)) {
-      triggerAutocomplete(block, editable);
-    }
-  });
-
-  editable.addEventListener('beforeinput', (e) => {
-    // 1. Mobile Virtual Keyboard Enter / Line Break key -> handle screenplay transition
-    if (e.inputType === 'insertParagraph' || e.inputType === 'insertLineBreak') {
-      e.preventDefault();
-      handleBlockKeydown(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }), block, editable);
-      return;
-    }
-
-    // 2. Space on empty block navigation
-    if (e.data === ' ' || (e.inputType === 'insertText' && e.data === ' ')) {
-      if (isBlockContentEmpty(editable)) {
-        if (handleSpaceNavigation(block, editable)) {
-          e.preventDefault();
-          return;
-        }
-      }
-    }
-
-    // 3. Auto-detect "(" on empty dialogue or action block -> parenthetical
-    const bType = block.getAttribute('data-block-type') || 'action';
-    if ((bType === 'dialogue' || bType === 'action') && isBlockContentEmpty(editable)) {
-      if (e.data === '(' || (e.inputType === 'insertText' && e.data === '(')) {
-        e.preventDefault();
-        convertBlockType(block, 'parenthetical');
-        const updatedBlock = document.getElementById(block.getAttribute('data-block-id'));
-        if (updatedBlock) {
-          const ed = getBlockEditable(updatedBlock);
-          if (ed) {
-            ed.innerText = '()';
-            updateBlockModel(updatedBlock, '()');
-            setCaretCharacterOffsetWithin(ed, 1);
-            highlightElementButton('parenthetical');
-            triggerAutocomplete(updatedBlock, ed);
-          }
-        }
-        return;
-      }
-    }
-  });
-
-  editable.onblur = () => {
-    const sel = window.getSelection();
-    const isPartOfActiveSelection = sel && !sel.isCollapsed && sel.rangeCount > 0 &&
-      (editable.contains(sel.anchorNode) || editable.contains(sel.focusNode) || isPointerDragging || isToolbarOpen);
-
-    const type = block.getAttribute('data-block-type') || 'action';
-    const hasRichTags = !!editable.querySelector('b, i, u, s, strong, em, strike, del');
-
-    // Preserve DOM text nodes untouched when block is part of an active selection or drag to prevent premature collapse
-    if (!isPartOfActiveSelection) {
-      if ((type === 'action' || type === 'dialogue') && !hasRichTags) {
-        const originalText = editable.innerText;
-        const formattedText = capitalizeSentenceStarters(originalText);
-        if (formattedText !== originalText) {
-          editable.innerText = formattedText;
-        }
-      }
-      const cleaned = cleanScreenplayContent(editable.innerHTML);
-      if (editable.innerHTML !== cleaned) {
-        editable.innerHTML = cleaned;
-      }
-    }
-
-    const cleaned = cleanScreenplayContent(editable.innerHTML);
-    updateBlockModel(block, cleaned);
-
-    // Commit ONLY completed entities upon blur (Prompt 23: 4-8)
-    if (type === 'character') {
-      commitCharacterToMemory(cleanScreenplayContent(editable.innerText));
-    } else if (type === 'scene') {
-      const parsed = parseSceneHeading(cleanScreenplayContent(editable.innerText));
-      if (parsed.location) commitLocationToMemory(parsed.location);
-    }
-  };
-
-  editable.onpaste = () => {
-    const type = block.getAttribute('data-block-type') || 'action';
-    setTimeout(() => {
-      const hasRichTags = !!editable.querySelector('b, i, u, s, strong, em, strike, del');
-      if ((type === 'action' || type === 'dialogue') && !hasRichTags) {
-        const originalText = editable.innerText;
-        const formattedText = capitalizeSentenceStarters(originalText);
-        if (formattedText !== originalText) {
-          const caretOffset = getCaretCharacterOffsetWithin(editable);
-          editable.innerText = formattedText;
-          setCaretCharacterOffsetWithin(editable, caretOffset);
-        }
-      }
-      const cleaned = cleanScreenplayContent(editable.innerHTML);
-      if (editable.innerHTML !== cleaned) {
-        editable.innerHTML = cleaned;
-      }
-      updateBlockModel(block, cleaned);
-    }, 0);
-  };
-
-  editable.onkeydown = (e) => {
-    handleBlockKeydown(e, block, editable);
-  };
-}
-
 function attachBlockListeners() {
-  const blocks = document.querySelectorAll('.screenplay-block');
-  blocks.forEach(attachSingleBlockListeners);
-
-  // Attach delete buttons on image blocks if present
   document.querySelectorAll('.btn-delete-img-block').forEach(btn => {
     btn.onclick = (e) => {
       e.stopPropagation();
@@ -3663,7 +3593,6 @@ function attachBlockListeners() {
     };
   });
 
-  // Attach remove buttons on page breaks
   document.querySelectorAll('.btn-remove-pagebreak').forEach(btn => {
     btn.onclick = (e) => {
       e.stopPropagation();
@@ -3672,18 +3601,6 @@ function attachBlockListeners() {
     };
   });
 
-  // Attach keyboard delete on page break blocks
-  document.querySelectorAll('[data-block-type="pagebreak"]').forEach(pbEl => {
-    pbEl.onkeydown = (e) => {
-      if (e.key === 'Backspace' || e.key === 'Delete') {
-        e.preventDefault();
-        const bId = pbEl.getAttribute('data-block-id');
-        if (bId) removePageBreak(bId);
-      }
-    };
-  });
-
-  // Attach page sheet boundary add controls
   document.querySelectorAll('.btn-page-add-before').forEach(btn => {
     btn.onclick = (e) => {
       e.stopPropagation();
@@ -3701,7 +3618,6 @@ function attachBlockListeners() {
   });
 
   attachContainerListeners();
-  setupMultiBlockSelectionEngine();
 }
 
 // Scene Heading Structured Parser (Section 8)
@@ -3778,6 +3694,7 @@ function updateBlockModel(blockEl, text) {
     } else {
       b.content = cleanedText;
     }
+    modelRevision++;
 
     // Structured metadata for scene heading (Does NOT push keystrokes to memory!)
     if (b.type === 'scene') {
@@ -3817,8 +3734,9 @@ function deleteBlock(sceneId, blockId) {
     }
   } else if (scene.blocks.length === 0) {
     // Keep at least one empty block
-    scene.blocks.push({ id: `b-${Date.now().toString().slice(-6)}`, type: 'action', content: '' });
+    scene.blocks.push({ id: generateUniqueBlockId(), type: 'action', content: '' });
   }
+  modelRevision++;
 
   const el = document.getElementById(blockId);
   if (el) el.remove();
@@ -3951,44 +3869,31 @@ function handleBlockKeydown(e, blockEl, editableEl) {
   // Active character-level selection handling across single/multiple lines & pages
   const selKey = window.getSelection();
   if (selKey && !selKey.isCollapsed && selKey.toString().length > 0) {
-    if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.metaKey) {
-      e.preventDefault();
-      deleteCharacterRange(selKey);
-      return;
-    }
-    if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-      e.preventDefault();
-      deleteCharacterRange(selKey);
-      clearMultiBlockSelection();
-      setTimeout(() => {
-        const activeEl = document.getElementById(activeBlockId);
+    const container = document.getElementById('screenplay-pages-container');
+    const span = getNormalizedSelectionSpan(selKey, container);
+    if (span?.isMultiBlock) {
+      if ((e.key === 'Backspace' || e.key === 'Delete') && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        deleteCharacterRange(selKey);
+        return;
+      }
+      if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        const res = deleteCharacterRange(selKey);
+        const activeEl = res?.blockId ? document.getElementById(res.blockId) : document.getElementById(activeBlockId);
         if (activeEl) {
           const ed = getBlockEditable(activeEl);
           if (ed) {
             handleBlockKeydown(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }), activeEl, ed);
           }
         }
-      }, 40);
-      return;
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
-      e.preventDefault();
-      copySelectedText(false);
-      return;
-    }
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x') {
-      e.preventDefault();
-      copySelectedText(true);
-      return;
-    }
-    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      e.preventDefault();
-      const char = e.key;
-      deleteCharacterRange(selKey);
-      setTimeout(() => {
-        document.execCommand('insertText', false, char);
-      }, 30);
-      return;
+        return;
+      }
+      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        applyPastedContent(e.key, '', { preserveSingleBlock: true });
+        return;
+      }
     }
   }
 
@@ -4367,12 +4272,13 @@ function insertNewBlockAfter(sceneId, targetBlockId, newType, initialContent) {
   commitTypingBurst();
   recordUndoSnapshot();
 
-  const newBlockId = `b-${Date.now().toString().slice(-6)}`;
+  const newBlockId = generateUniqueBlockId();
   const newBlock = {
     id: newBlockId,
     type: newType,
     content: initialContent || ''
   };
+  modelRevision++;
 
   if (targetIdx !== -1) {
     scene.blocks.splice(targetIdx + 1, 0, newBlock);
@@ -4389,7 +4295,6 @@ function insertNewBlockAfter(sceneId, targetBlockId, newType, initialContent) {
     tempDiv.innerHTML = renderBlockHtml(newBlock, scene.number, scene.id);
     const newEl = tempDiv.firstElementChild;
     targetEl.insertAdjacentElement('afterend', newEl);
-    attachSingleBlockListeners(newEl);
     updateTelemetry();
 
     // Focus the new line immediately with 60fps smooth cursor placement
@@ -4454,8 +4359,9 @@ function insertNewBlockAfter(sceneId, targetBlockId, newType, initialContent) {
 function createNewSceneAfter(sceneId, fromBlockId = null) {
   const sceneIdx = currentScreenplay.scenes.findIndex(s => s.id === sceneId);
   const nextSceneNum = currentScreenplay.scenes.length + 1;
-  const newSceneId = `scene-${Date.now().toString().slice(-5)}`;
-  const newHeadingBlockId = `b-${Date.now().toString().slice(-6)}`;
+  const newSceneId = generateUniqueBlockId('scene');
+  const newHeadingBlockId = generateUniqueBlockId();
+  modelRevision++;
 
   let trailingBlocks = [];
   if (fromBlockId && sceneIdx !== -1) {
@@ -4619,8 +4525,8 @@ function convertBlockType(blockEl, newType) {
     temp.innerHTML = newHtml;
     const newBlockEl = temp.firstElementChild;
     blockEl.replaceWith(newBlockEl);
-    attachSingleBlockListeners(newBlockEl);
   }
+  modelRevision++;
 
   setTimeout(() => {
     const el = document.getElementById(blockId);
@@ -5214,16 +5120,22 @@ function navigateAutocomplete(dir) {
 // REAL SAVE & DEBOUNCED AUTOSAVE (Section 1, 2, 3)
 // =========================================================================
 async function performSave(isManual = false) {
-  if (isSaving || !currentScreenplay) return;
+  if (!currentScreenplay) return { success: false };
+  if (isSaving) {
+    pendingSaveRequested = true;
+    return { success: false, queued: true };
+  }
   if (!canEditScreenplay) {
     isSaving = false;
     updateSaveStatus('Read-only');
     if (isManual) {
       showToast(`Viewing as ${currentUserRole || 'Viewer'} (Read-only mode)`, 'error');
     }
-    return;
+    return { success: false };
   }
   isSaving = true;
+  pendingSaveRequested = false;
+  const saveStartRevision = modelRevision;
   updateSaveStatus('Saving...');
 
   // Ensure all action and dialogue blocks have sentence capitalization before save, and all blocks are cleaned
@@ -5246,19 +5158,40 @@ async function performSave(isManual = false) {
     });
   }
 
+  let saveResult = { success: false };
   try {
-    await api.saveScreenplay(currentScreenplay.id, currentScreenplay);
-    hasUnsavedChanges = false;
-    isSaving = false;
-    updateSaveStatus('Saved');
-    if (isManual) {
-      showToast('Saved');
+    const res = await api.saveScreenplay(currentScreenplay.id, currentScreenplay);
+    const syncedCleanly = modelRevision === saveStartRevision;
+    if (res?.offlineQueued) {
+      updateSaveStatus('Saved offline');
+      if (isManual) showToast('Saved locally — will sync when back online');
+      saveResult = { success: true, offlineQueued: true };
+    } else if (syncedCleanly) {
+      hasUnsavedChanges = false;
+      updateSaveStatus('Saved');
+      if (isManual) showToast('Saved');
+      saveResult = { success: true };
+    } else {
+      hasUnsavedChanges = true;
+      updateSaveStatus('Unsaved');
+      pendingSaveRequested = true;
+      saveResult = { success: true, stale: true };
     }
   } catch (err) {
-    isSaving = false;
+    hasUnsavedChanges = true;
     updateSaveStatus('Save failed');
-    showToast("Couldn't save changes · Tap retry");
+    if (isManual) {
+      showToast(err?.message || "Couldn't save changes · Tap retry", 'error');
+    }
+    saveResult = { success: false, error: err };
+  } finally {
+    isSaving = false;
+    if (pendingSaveRequested && canEditScreenplay) {
+      pendingSaveRequested = false;
+      performSave(false);
+    }
   }
+  return saveResult;
 }
 
 function scheduleAutosave() {
@@ -5266,9 +5199,10 @@ function scheduleAutosave() {
   clearTimeout(saveDebounceTimer);
   saveDebounceTimer = setTimeout(async () => {
     if (hasUnsavedChanges && autoSaveEnabled) {
-      await performSave(false);
-      updateSaveStatus('Autosaved just now');
-      showToast('Autosaved just now');
+      const res = await performSave(false);
+      if (res?.success && !res?.offlineQueued && !hasUnsavedChanges) {
+        updateSaveStatus('Autosaved just now');
+      }
     }
   }, 1500);
 }
@@ -5632,7 +5566,6 @@ export function getRedoStackDepth() {
 
 export function executeUndo() {
   if (!canEditScreenplay) return;
-  if (isToolbarOpen) clearMultiBlockSelection();
   commitTypingBurst();
 
   if (undoStack.length === 0) {
@@ -5650,12 +5583,12 @@ export function executeUndo() {
   }
 
   const previousSnapshot = undoStack.pop();
+  modelRevision++;
   applyUndoRedoSnapshot(previousSnapshot);
 }
 
 export function executeRedo() {
   if (!canEditScreenplay) return;
-  if (isToolbarOpen) clearMultiBlockSelection();
   commitTypingBurst();
 
   if (redoStack.length === 0) {
@@ -5673,6 +5606,7 @@ export function executeRedo() {
   }
 
   const nextSnapshot = redoStack.pop();
+  modelRevision++;
   applyUndoRedoSnapshot(nextSnapshot);
 }
 
@@ -5870,16 +5804,19 @@ export function syncElementBarWithCursor() {
 
 let currentDocumentZoom = 1.0;
 export function setupDocumentZoomControls() {
+  const stage = document.getElementById('screenplay-stage');
   const container = document.getElementById('screenplay-pages-container');
   const scrollContainer = document.getElementById('editor-main-scroll');
   const lbl = document.getElementById('label-zoom-level');
-  if (!container || !lbl) return;
+  if ((!stage && !container) || !lbl) return;
 
   const applyZoom = (zoom) => {
     currentDocumentZoom = Math.min(1.75, Math.max(0.5, Math.round(zoom * 100) / 100));
-    container.style.transform = currentDocumentZoom === 1.0 ? '' : `scale(${currentDocumentZoom})`;
-    container.style.transformOrigin = 'top center';
+    const targetEl = stage || container;
+    targetEl.style.transform = currentDocumentZoom === 1.0 ? '' : `scale(${currentDocumentZoom})`;
+    targetEl.style.transformOrigin = 'top center';
     lbl.textContent = `${Math.round(currentDocumentZoom * 100)}%`;
+    syncPageChromeOverlay();
   };
 
   document.getElementById('btn-zoom-in')?.addEventListener('click', (e) => {
@@ -6072,9 +6009,10 @@ function setupToolbarAndMenu(scriptId, navigate) {
     sceneNumbersEnabled = !sceneNumbersEnabled;
     if (sceneNumText) sceneNumText.textContent = `Scene #s: ${sceneNumbersEnabled ? 'On' : 'Off'}`;
     if (menuSceneNumState) menuSceneNumState.textContent = sceneNumbersEnabled ? 'Enabled' : 'Disabled';
-    document.querySelectorAll('.scene-num-indicator').forEach(el => {
-      el.classList.toggle('hidden', !sceneNumbersEnabled);
-    });
+    const pagesContainer = document.getElementById('screenplay-pages-container');
+    if (pagesContainer) {
+      pagesContainer.setAttribute('data-scene-numbers', sceneNumbersEnabled ? 'on' : 'off');
+    }
     showToast(`Scene numbers ${sceneNumbersEnabled ? 'enabled (left side)' : 'hidden'}`);
   }
 
@@ -6563,12 +6501,13 @@ function setupModals(scriptId) {
       }
 
       const imgBlock = {
-        id: `b-${Date.now().toString().slice(-6)}`,
+        id: generateUniqueBlockId(),
         type: 'image',
         url: finalUrl,
         content: finalUrl,
         caption: caption || ''
       };
+      modelRevision++;
 
       const targetBlockId = savedActiveBlockBeforeImage || activeBlockId;
       let targetScene = null;
@@ -6705,7 +6644,10 @@ function setupModals(scriptId) {
       const fontSize = document.getElementById('prefFontSize')?.value;
 
       sceneNumbersEnabled = sceneNums;
-      document.querySelectorAll('.scene-num-indicator').forEach(el => el.classList.toggle('hidden', !sceneNums));
+      const pagesContainer = document.getElementById('screenplay-pages-container');
+      if (pagesContainer) {
+        pagesContainer.setAttribute('data-scene-numbers', sceneNumbersEnabled ? 'on' : 'off');
+      }
       
       const sheet = document.querySelector('.screenplay-page-sheet');
       if (sheet) {
@@ -6853,7 +6795,7 @@ function generateScreenplayPdfBlob(screenplay, targetPageNumbers, options = {}) 
         blocks: Array.from(sheet.querySelectorAll('.screenplay-block')).map(bEl => ({
           type: bEl.getAttribute('data-block-type'),
           text: (getBlockEditable(bEl)?.innerText || bEl.innerText || '').trim(),
-          sceneNumber: bEl.querySelector('.scene-num-indicator')?.innerText?.trim() || '',
+          sceneNumber: bEl.getAttribute('data-scene-number')?.trim() || '',
           caption: getBlockEditable(bEl)?.innerText?.trim() || 'Storyboard Image'
         }))
       }))
@@ -7234,7 +7176,7 @@ function generateScreenplayPdfBlob(screenplay, targetPageNumbers, options = {}) 
             if (bType === 'scene') {
               const editable = getBlockEditable(bEl);
               content = editable ? editable.innerText.trim() : bEl.innerText.trim();
-              const sNum = optSceneNum ? (bEl.querySelector('.scene-num-indicator')?.innerText?.trim() || '') : '';
+              const sNum = optSceneNum ? (bEl.getAttribute('data-scene-number')?.trim() || '') : '';
               if (content) {
                 sheetBody += `\n\n${sNum ? sNum + '. ' : ''}${content}\n\n`;
                 hasContent = true;

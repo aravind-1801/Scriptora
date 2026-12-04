@@ -146,7 +146,8 @@ export const server = http.createServer(async (req, res) => {
       }
     }
     if (pathname === '/auth/logout' && method === 'POST') {
-      return sendJson(res, 200, authService.signOut());
+      const result = await authService.signOut(req.headers['authorization']);
+      return sendJson(res, 200, result);
     }
     if ((pathname === '/auth/delete-account' && method === 'POST') || (pathname === '/auth/account' && method === 'DELETE')) {
       const currentUser = await getAuthUser(req, true);
@@ -155,10 +156,14 @@ export const server = http.createServer(async (req, res) => {
       }
       const body = await readBody(req);
       try {
-        const result = authService.deleteAccount(body.confirmation || body.confirmPhrase, currentUser);
+        const result = await authService.deleteAccount(
+          body.confirmation || body.confirmPhrase,
+          currentUser,
+          req.headers['authorization']
+        );
         return sendJson(res, 200, result);
       } catch (err) {
-        return sendError(res, err, 400);
+        return sendError(res, err, err.status || 400);
       }
     }
 

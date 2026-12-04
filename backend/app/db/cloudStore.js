@@ -198,11 +198,15 @@ async function deleteSupabaseObjects(paths) {
   if (!baseUrl || !process.env.SUPABASE_SERVICE_ROLE_KEY || !paths.length) return;
   await ensureStateBucket();
 
-  await fetch(`${baseUrl}/storage/v1/object/${STATE_BUCKET}`, {
+  const res = await fetch(`${baseUrl}/storage/v1/object/${STATE_BUCKET}`, {
     method: 'DELETE',
     headers: getSupabaseHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({ prefixes: paths })
-  }).catch(() => {});
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Supabase shard delete failed (${res.status}): ${errText}`);
+  }
 }
 
 export async function saveShard(kind, id, payload, ownerId = null) {
@@ -275,7 +279,8 @@ export async function loadAllShards() {
     scripts: [],
     storyboards: [],
     notifications: [],
-    userkeys: []
+    userkeys: [],
+    revoked: []
   };
 
   if (mode === 'memory') return result;
@@ -306,7 +311,7 @@ export async function loadAllShards() {
 
   if (mode === 'supabase-storage') {
     const prefix = getDbPrefix();
-    const kinds = ['users', 'scripts', 'storyboards', 'notifications', 'userkeys'];
+    const kinds = ['users', 'scripts', 'storyboards', 'notifications', 'userkeys', 'revoked'];
     const listings = await Promise.all(kinds.map(k => listSupabaseFolder(`${prefix}/${k}`)));
 
     const fetchPromises = [];
@@ -337,7 +342,7 @@ export async function cleanupPrefixForTests(prefix) {
     return;
   }
   if (mode === 'supabase-storage') {
-    const kinds = ['users', 'scripts', 'storyboards', 'notifications', 'userkeys'];
+    const kinds = ['users', 'scripts', 'storyboards', 'notifications', 'userkeys', 'revoked'];
     const listings = await Promise.all(kinds.map(k => listSupabaseFolder(`${prefix}/${k}`)));
     const allPaths = listings.flat();
     if (allPaths.length > 0) {

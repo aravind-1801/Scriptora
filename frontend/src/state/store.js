@@ -136,9 +136,27 @@ class Store {
 
     try {
       const user = await api.getCurrentUser();
-      const scripts = await api.getScripts();
-      const unreadCount = await api.getUnreadNotificationCount();
-      const settings = await api.getSettings();
+      if (!user || !user.id) {
+        this.setState({
+          authStatus: 'unauthenticated',
+          authError: null,
+          currentUser: null,
+          scripts: [],
+          selectedScriptId: null,
+          activeScript: null,
+          screenplay: null,
+          unreadNotifications: 0,
+          settings: null
+        });
+        return;
+      }
+
+      await api.flushPendingCloudSync().catch(() => {});
+      const [scripts, unreadCount, settings] = await Promise.all([
+        api.getScripts(),
+        api.getUnreadNotificationCount(),
+        api.getSettings()
+      ]);
 
       let selectedId = localStorage.getItem(api.getUserStorageKey('selected_script'));
       const currentDraft = (scripts && scripts.length > 0) ? scripts.find(s => s.isCurrentDraft) : null;

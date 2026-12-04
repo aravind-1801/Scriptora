@@ -2,6 +2,7 @@ import { store } from './state/store.js';
 import { router } from './router.js';
 import { showToast } from './components/toast.js';
 import { isLocalMode } from './services/dataMode.js';
+import * as api from './services/api.js';
 
 function renderFatalStorageError(err) {
   const root = document.getElementById('app') || document.body;
@@ -40,13 +41,14 @@ async function bootstrap() {
     router.init('#app');
 
     // 3. Listen for online/offline events without triggering cloud sync in local mode
-    window.addEventListener('online', () => {
+    window.addEventListener('online', async () => {
       if (isLocalMode()) {
         showToast('Online. Local workspace stays stored on this device; AI frame generation is ready.');
       } else {
         showToast('Back online. Synchronizing changes...');
-        store.refreshScripts();
-        store.refreshNotifications();
+        await api.flushPendingCloudSync().catch(() => {});
+        await store.refreshScripts();
+        await store.refreshNotifications();
       }
     });
 

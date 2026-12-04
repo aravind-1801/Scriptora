@@ -1,4 +1,5 @@
 import * as api from '../services/api.js';
+import { signInWithGoogleFirebase } from '../services/firebase.js';
 import { isLocalMode } from '../services/dataMode.js';
 import { store } from '../state/store.js';
 import { showToast } from '../components/toast.js';
@@ -138,13 +139,13 @@ export function renderAuthScreen() {
                 <label class="text-[11px] font-semibold text-slate-600">Mobile Number</label>
                 <div class="relative flex items-center">
                   <span class="material-symbols-outlined absolute left-3 text-slate-400 text-[18px]">phone_iphone</span>
-                  <input id="otp-phone" class="w-full h-10 pl-9 pr-3 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900" placeholder="+1 (555) 000-0000" value="+1 (555) 019-2831" required type="tel">
+                  <input id="otp-phone" class="w-full h-10 pl-9 pr-3 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900" placeholder="+1 (555) 000-0000" required type="tel">
                 </div>
               </div>
 
               <div class="flex flex-col gap-1" id="otp-code-container">
                 <label class="text-[11px] font-semibold text-slate-600">6-Digit Code</label>
-                <input id="otp-code" class="w-full h-10 px-3 text-center tracking-widest font-mono text-base font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900" placeholder="842910" maxlength="6" value="842910" type="text">
+                <input id="otp-code" class="w-full h-10 px-3 text-center tracking-widest font-mono text-base font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900" placeholder="Enter 6-digit code" maxlength="6" type="text">
               </div>
 
               <button class="mt-2 w-full h-11 bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-medium text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-xs transition-all" type="submit">
@@ -222,7 +223,7 @@ export function attachAuthEvents(navigate) {
 
   // Google Login Integration with Google Identity Services (GIS)
   const googleBtn = document.getElementById('btn-google-login');
-  const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || '756924881120-0qngpm230nq3k8bb61ttt1de7jv28fui.apps.googleusercontent.com';
+  const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || '971249636867-5h1i1k296tgf5gnocri3mg0uskr7j3ra.apps.googleusercontent.com';
   let googleTokenClient = null;
 
   async function completeAuthenticatedSession(user, message) {
@@ -264,6 +265,7 @@ export function attachAuthEvents(navigate) {
             if (response && response.credential) {
               const decoded = decodeGoogleJwt(response.credential) || {};
               await handleGoogleAuthSuccess({
+                idToken: response.credential,
                 token: response.credential,
                 email: decoded.email,
                 name: decoded.name,
@@ -296,7 +298,7 @@ export function attachAuthEvents(navigate) {
                 });
                 const info = await res.json();
                 await handleGoogleAuthSuccess({
-                  token: tokenResponse.access_token,
+                  accessToken: tokenResponse.access_token,
                   email: info.email,
                   name: info.name,
                   displayName: info.name,
@@ -307,7 +309,7 @@ export function attachAuthEvents(navigate) {
               } catch (e) {
                 console.warn('Google userinfo fetch note:', e);
                 await handleGoogleAuthSuccess({
-                  token: tokenResponse.access_token,
+                  accessToken: tokenResponse.access_token,
                   provider: 'google'
                 });
               }
@@ -343,7 +345,6 @@ export function attachAuthEvents(navigate) {
           window.google.accounts.id.prompt((notification) => {
             if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
               console.log('GIS prompt not displayed:', notification.getNotDisplayedReason());
-              showToast('Google Sign-In prompt unavailable. Please use email & password.');
             }
           });
           return;
@@ -352,7 +353,26 @@ export function attachAuthEvents(navigate) {
         }
       }
 
-      showToast('Google Sign-In is initializing. Please use email & password or try again.');
+      try {
+        const fbUser = await signInWithGoogleFirebase();
+        const idToken = await fbUser?.getIdToken?.();
+        if (idToken) {
+          await handleGoogleAuthSuccess({
+            idToken,
+            firebaseToken: idToken,
+            email: fbUser.email,
+            name: fbUser.displayName,
+            displayName: fbUser.displayName,
+            picture: fbUser.photoURL,
+            provider: 'google'
+          });
+          return;
+        }
+      } catch (fbErr) {
+        console.warn('Firebase Google sign-in fallback note:', fbErr?.message || fbErr);
+      }
+
+      showToast('Google Sign-In unavailable right now. Please sign in with email & password.', 'info');
     };
   }
 

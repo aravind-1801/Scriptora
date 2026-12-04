@@ -21,6 +21,7 @@ import {
 } from './promptBuilder.js';
 import { getDataMode, isLocalMode, isCloudMode } from './dataMode.js';
 import { getInstallationIdSync } from './localDatabase.js';
+import { signOutFirebase } from './firebase.js';
 import * as localRepo from './localRepository.js';
 
 export {
@@ -67,6 +68,26 @@ function getAuthToken() {
   return localStorage.getItem('scriptora_auth_token') || localStorage.getItem('scriptora_token') || null;
 }
 
+function generateLocalAccountId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `local_user_${crypto.randomUUID()}`;
+  }
+  return `local_user_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function decodeJwtPayloadClientSide(token) {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const json = atob(base64);
+    return JSON.parse(json);
+  } catch (_) {
+    return null;
+  }
+}
+
 async function request(endpoint, options = {}) {
   if (isLocalMode()) {
     const localErr = new Error('Cloud backend requests are disabled in Local Workspace mode.');
@@ -95,10 +116,14 @@ async function request(endpoint, options = {}) {
       const err = new Error(errorData.error || `HTTP error ${res.status}`);
       err.status = res.status;
 
-      if (res.status === 401 && !cleanEndpoint.startsWith('/auth/')) {
+      if (res.status === 401) {
         clearLocalUserData();
-        if (typeof window !== 'undefined' && window.location && !window.location.hash.includes('/auth')) {
-          window.location.hash = '#/auth';
+        if (!cleanEndpoint.startsWith('/auth/') && typeof window !== 'undefined') {
+          if (window.scriptoraRouter?.navigate) {
+            window.scriptoraRouter.navigate('/auth', true);
+          } else if (window.location && !window.location.pathname.endsWith('/auth')) {
+            window.location.hash = '#/auth';
+          }
         }
       }
       throw err;
@@ -121,24 +146,40 @@ export async function getCurrentUser() {
     const profile = await localRepo.getProfile();
     return localRepo.isLocalSignedOutSync() ? null : profile;
   }
+  const token = getAuthToken();
+  if (!token) {
+    clearLocalUserData();
+    return null;
+  }
   try {
     const data = await request('/auth/me');
     if (data && 'user' in data) {
-      if (data.user) {
+      if (data.user && data.user.id) {
         localStorage.setItem('scriptora_user', JSON.stringify(data.user));
         return data.user;
       } else {
-        localStorage.removeItem('scriptora_user');
+        clearLocalUserData();
         return null;
       }
     }
-    return data?.user || null;
-  } catch {
+    clearLocalUserData();
+    return null;
+  } catch (err) {
+    if (err?.status === 401 || err?.status === 403 || !shouldFallbackToOfflineCache(err)) {
+      clearLocalUserData();
+      return null;
+    }
+    const payload = decodeJwtPayloadClientSide(token);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!payload || !payload.sub || !payload.exp || payload.exp <= nowSec) {
+      clearLocalUserData();
+      return null;
+    }
     const saved = localStorage.getItem('scriptora_user');
     if (saved) {
       try {
         const u = JSON.parse(saved);
-        if (u && (u.displayName || u.email || u.id)) return u;
+        if (u && u.id === payload.sub) return u;
       } catch {}
     }
     return null;
@@ -165,9 +206,11 @@ export async function login(credentials) {
     const email = String(credentials?.email || '').trim().toLowerCase();
     const existing = (await localRepo.getProfile()) || {};
     const name = existing.name || (email ? email.split('@')[0] : 'Local Writer');
+    const instId = localRepo.getInstallationId() || getInstallationIdSync();
     const localUser = {
       ...existing,
-      id: existing.id || localRepo.getInstallationId() || getInstallationIdSync(),
+      id: (existing.id && existing.id !== instId) ? existing.id : generateLocalAccountId(),
+      deviceInstallationId: instId,
       name,
       displayName: existing.displayName || name,
       email: email || existing.email || '',
@@ -196,9 +239,11 @@ export async function googleLogin(payload = {}) {
   if (isLocalMode()) {
     const existing = (await localRepo.getProfile()) || {};
     const name = payload.name || payload.displayName || existing.name || 'Local Writer';
+    const instId = localRepo.getInstallationId() || getInstallationIdSync();
     const localUser = {
       ...existing,
-      id: existing.id || localRepo.getInstallationId() || getInstallationIdSync(),
+      id: (existing.id && existing.id !== instId) ? existing.id : generateLocalAccountId(),
+      deviceInstallationId: instId,
       name,
       displayName: name,
       email: payload.email || existing.email || '',
@@ -228,8 +273,10 @@ export async function googleLogin(payload = {}) {
 export async function register(data) {
   if (isLocalMode()) {
     const name = String(data?.name || data?.displayName || 'Local Writer').trim();
+    const instId = localRepo.getInstallationId() || getInstallationIdSync();
     const localUser = {
-      id: localRepo.getInstallationId() || getInstallationIdSync(),
+      id: generateLocalAccountId(),
+      deviceInstallationId: instId,
       name,
       displayName: name,
       email: String(data?.email || '').trim().toLowerCase(),
@@ -257,9 +304,11 @@ export async function register(data) {
 export async function verifyOtp(phone) {
   if (isLocalMode()) {
     const existing = (await localRepo.getProfile()) || {};
+    const instId = localRepo.getInstallationId() || getInstallationIdSync();
     const localUser = {
       ...existing,
-      id: existing.id || localRepo.getInstallationId() || getInstallationIdSync(),
+      id: (existing.id && existing.id !== instId) ? existing.id : generateLocalAccountId(),
+      deviceInstallationId: instId,
       name: existing.name || 'Local Writer',
       displayName: existing.displayName || existing.name || 'Local Writer',
       phone: typeof phone === 'object' ? phone.phone : phone,
@@ -352,10 +401,16 @@ export async function signOut() {
     return { success: true, mode: 'local', workspacePreserved: true, signedOut: true };
   }
   try {
-    await request('/auth/logout', { method: 'POST' });
+    if (getAuthToken()) {
+      await request('/auth/logout', { method: 'POST' });
+    }
   } catch (err) {
     console.warn('Server logout notice:', err.message);
   }
+  await signOutFirebase().catch(() => {});
+  try {
+    window.google?.accounts?.id?.disableAutoSelect?.();
+  } catch (_) {}
   clearLocalUserData();
   return { success: true };
 }
@@ -381,8 +436,82 @@ export async function deleteAccount(confirmation) {
     method: 'POST',
     body: JSON.stringify({ confirmation: cleanConfirmation })
   });
+  await signOutFirebase().catch(() => {});
+  try {
+    window.google?.accounts?.id?.disableAutoSelect?.();
+  } catch (_) {}
   clearLocalUserData();
   return res;
+}
+
+export async function getLocalImportCandidateCount() {
+  if (isLocalMode()) return 0;
+  try {
+    await localRepo.initLocalRepository();
+    const localScripts = await localRepo.getScripts();
+    if (!Array.isArray(localScripts) || localScripts.length === 0) return 0;
+    const importedMap = (() => {
+      try {
+        return JSON.parse(localStorage.getItem(getUserStorageKey('imported_local_ids')) || '{}');
+      } catch {
+        return {};
+      }
+    })();
+    return localScripts.filter(s => s && s.id && !importedMap[s.id]).length;
+  } catch {
+    return 0;
+  }
+}
+
+export async function importLocalDeviceScriptsToCloud() {
+  if (isLocalMode()) return { imported: 0 };
+  if (!getAuthToken()) {
+    throw new Error('Sign in required before importing local device scripts.');
+  }
+  await localRepo.initLocalRepository();
+  const localScripts = await localRepo.getScripts();
+  if (!Array.isArray(localScripts) || localScripts.length === 0) {
+    return { imported: 0 };
+  }
+  const importKey = getUserStorageKey('imported_local_ids');
+  let importedMap = {};
+  try {
+    importedMap = JSON.parse(localStorage.getItem(importKey) || '{}');
+  } catch {
+    importedMap = {};
+  }
+
+  let importedCount = 0;
+  for (const s of localScripts) {
+    if (!s || !s.id || importedMap[s.id]) continue;
+    const createdRes = await request('/scripts', {
+      method: 'POST',
+      body: JSON.stringify({
+        title: s.title || 'Imported Script',
+        genre: s.genre || 'Drama',
+        format: s.format || 'Feature Film'
+      })
+    });
+    const newCloudScript = createdRes?.script || createdRes;
+    if (newCloudScript?.id) {
+      const localScreenplay = await localRepo.getScreenplay(s.id);
+      if (localScreenplay) {
+        const cloned = {
+          ...localScreenplay,
+          id: newCloudScript.id,
+          title: newCloudScript.title || s.title
+        };
+        await request(`/screenplay/${newCloudScript.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({ screenplay: cloned })
+        });
+      }
+      importedMap[s.id] = newCloudScript.id;
+      importedCount++;
+    }
+  }
+  localStorage.setItem(importKey, JSON.stringify(importedMap));
+  return { imported: importedCount };
 }
 
 // 2. SCRIPTS API
@@ -797,13 +926,84 @@ export async function saveScreenplay(scriptId, screenplay) {
   }
 
   try {
-    return await request(`/screenplay/${scriptId}`, {
+    const res = await request(`/screenplay/${scriptId}`, {
       method: 'PUT',
       body: JSON.stringify({ screenplay })
     });
-  } catch {
-    return { success: true };
+    clearQueuedScreenplaySync(scriptId);
+    return res;
+  } catch (err) {
+    if (!shouldFallbackToOfflineCache(err)) {
+      throw err;
+    }
+    queuePendingScreenplaySync(scriptId, screenplay);
+    return { success: true, offlineQueued: true };
   }
+}
+
+function queuePendingScreenplaySync(scriptId, screenplay) {
+  if (typeof localStorage === 'undefined' || !scriptId || !screenplay) return;
+  try {
+    const queueKey = getUserStorageKey('pending_sync');
+    const existing = JSON.parse(localStorage.getItem(queueKey) || '{}');
+    existing[scriptId] = {
+      scriptId,
+      screenplay,
+      updatedAt: Date.now()
+    };
+    localStorage.setItem(queueKey, JSON.stringify(existing));
+  } catch (err) {
+    console.warn('Failed queueing offline save:', err);
+  }
+}
+
+function clearQueuedScreenplaySync(scriptId) {
+  if (typeof localStorage === 'undefined' || !scriptId) return;
+  try {
+    const queueKey = getUserStorageKey('pending_sync');
+    const existing = JSON.parse(localStorage.getItem(queueKey) || '{}');
+    if (existing[scriptId]) {
+      delete existing[scriptId];
+      localStorage.setItem(queueKey, JSON.stringify(existing));
+    }
+  } catch {}
+}
+
+export async function flushPendingCloudSync() {
+  if (isLocalMode() || typeof localStorage === 'undefined' || !getAuthToken()) {
+    return { synced: 0, remaining: 0 };
+  }
+  const queueKey = getUserStorageKey('pending_sync');
+  let queue = {};
+  try {
+    queue = JSON.parse(localStorage.getItem(queueKey) || '{}');
+  } catch {
+    queue = {};
+  }
+  const entries = Object.values(queue || {});
+  if (entries.length === 0) return { synced: 0, remaining: 0 };
+
+  let synced = 0;
+  for (const item of entries) {
+    if (!item?.scriptId || !item?.screenplay) continue;
+    try {
+      await request(`/screenplay/${item.scriptId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ screenplay: item.screenplay })
+      });
+      delete queue[item.scriptId];
+      synced++;
+    } catch (err) {
+      if (!shouldFallbackToOfflineCache(err)) {
+        // Drop entries that failed due to permanent authorization errors
+        if (err?.status === 401 || err?.status === 403 || err?.status === 404) {
+          delete queue[item.scriptId];
+        }
+      }
+    }
+  }
+  localStorage.setItem(queueKey, JSON.stringify(queue));
+  return { synced, remaining: Object.keys(queue).length };
 }
 
 // 4. VERSIONS API

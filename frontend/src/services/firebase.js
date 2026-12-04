@@ -52,4 +52,14 @@ export async function signInWithGoogleFirebase() {
   return result.user;
 }
 
+export async function signOutFirebase() {
+  if (!auth) return;
+  try {
+    const { signOut } = await import('firebase/auth');
+    await signOut(auth);
+  } catch (err) {
+    console.info('Firebase signOut skipped:', err?.message || err);
+  }
+}
+
 export { firebaseConfig, isFirebaseConfigured };

@@ -62,6 +62,7 @@ function buildEmptyDbState() {
     securityActivity: {},
     e2ee: {},
     userKeys: {},
+    revokedTokens: {},
     notifications: [],
     notificationsByUser: {},
     projects: [],
@@ -267,6 +268,21 @@ export function persistUserKeyState(email, keyRecord) {
   });
 }
 
+export function persistRevokedTokensState() {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const pruned = {};
+  for (const [jti, exp] of Object.entries(db.revokedTokens || {})) {
+    if (typeof exp === 'number' && exp > nowSec) {
+      pruned[jti] = exp;
+    }
+  }
+  db.revokedTokens = pruned;
+  return saveShard('revoked', 'tokens', { tokens: pruned }, null).catch(err => {
+    console.warn('[DB] Failed persisting revoked tokens:', err.message);
+    return false;
+  });
+}
+
 export function hydrateScriptPayload(payload) {
   if (!payload || !payload.script || !payload.script.id) return;
   const scriptId = payload.script.id;
@@ -367,6 +383,16 @@ export async function hydrateCloudDb({ force = false } = {}) {
         }
       }
 
+      const nowSec = Math.floor(Date.now() / 1000);
+      for (const item of shards.revoked || []) {
+        const map = item.data?.tokens || {};
+        for (const [jti, exp] of Object.entries(map)) {
+          if (typeof exp === 'number' && exp > nowSec) {
+            db.revokedTokens[jti] = exp;
+          }
+        }
+      }
+
       hydrated = true;
       console.log(`[CloudStore:${mode}] Hydrated ${db.users.length} users, ${db.scripts.length} scripts, ${db.storyboards.length} storyboards.`);
     } catch (err) {
@@ -386,4 +412,4 @@ export async function ensureDbReady() {
   }
 }
 
-export { flushCloudWrites, getPersistenceMode, deleteShard };
+export { flushCloudWrites, getPersistenceMode, deleteShard, saveShard };

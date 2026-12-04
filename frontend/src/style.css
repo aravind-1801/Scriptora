@@ -27,13 +27,6 @@
   line-height: 1;
 }
 
-/* Screenplay Selection Action Toolbar — Pure Black Uniformity */
-#screenplay-multi-selection-bar button,
-#screenplay-multi-selection-bar span.material-symbols-outlined {
-  color: #000000 !important;
-}
-
-
 /* Screenplay Paper Monospace */
 .font-courier {
   font-family: 'Courier Prime', Courier, monospace;
@@ -274,7 +267,7 @@ body.scriptora-modal-open {
     aspect-ratio: auto !important;
     height: auto !important;
     max-height: none !important;
-    padding: 28px 14px 36px 18px !important;
+    padding: 28px 14px 36px 28px !important;
     margin: 0 auto !important;
     overflow-x: hidden !important;
     overflow-y: visible !important;
@@ -314,12 +307,78 @@ body.scriptora-modal-open {
     margin-left: 10% !important;
     max-width: 100% !important;
   }
-  .scene-num-indicator {
-    margin-left: -24px !important;
+  .screenplay-block[data-block-type="scene"]::before {
+    left: -24px !important;
     width: 20px !important;
-    margin-right: 4px !important;
     font-size: 10pt !important;
   }
+}
+
+/* Scene numbers rendered via CSS pseudo-element (excluded from DOM selection & copy) */
+.screenplay-block[data-block-type="scene"] {
+  position: relative;
+}
+
+#screenplay-pages-container:not([data-scene-numbers="off"]) .screenplay-block[data-block-type="scene"][data-scene-number]::before {
+  content: attr(data-scene-number);
+  position: absolute;
+  left: -40px;
+  top: 0;
+  width: 28px;
+  text-align: right;
+  font-family: 'Courier Prime', Courier, monospace;
+  font-size: 12pt;
+  font-weight: 700;
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+.screenplay-page-top-margin,
+.screenplay-page-bottom-margin {
+  pointer-events: none;
+  position: relative;
+}
+
+.screenplay-page-top-margin::after {
+  content: attr(data-page-label);
+  position: absolute;
+  right: 0;
+  top: 0;
+  font-family: 'Courier Prime', Courier, monospace;
+  font-size: 12pt;
+  color: #475569;
+  pointer-events: none;
+}
+
+.screenplay-page-bottom-margin::after {
+  content: attr(data-page-footer);
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 8px;
+  font-family: 'Inter', sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: #cbd5e1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.screenplay-block[data-block-type="pagebreak"] {
+  min-height: 36px;
+  position: relative;
+}
+
+.screenplay-block[data-block-type="pagebreak"]::before {
+  content: "PAGE BREAK";
+  font-family: 'Inter', sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: #64748b;
+  pointer-events: none;
 }
 
 /* Professional Screenplay Element Indentation Rules */
@@ -352,20 +411,37 @@ body.scriptora-modal-open {
   text-align: right !important;
 }
 
-/* WriterDuet-Inspired Continuous Multi-Page Screenplay Selection */
+/* Continuous Multi-Page Screenplay Selection Surface */
+#screenplay-stage {
+  position: relative;
+  width: 100%;
+  max-width: 1024px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+#screenplay-chrome-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+
+#screenplay-chrome-overlay button {
+  pointer-events: auto;
+}
+
 #screenplay-pages-container {
   outline: none !important;
   user-select: text;
   -webkit-user-select: text;
-  -webkit-user-drag: none;
-  user-drag: none;
+  -webkit-touch-callout: default;
 }
 
 .screenplay-page-sheet {
   user-select: text;
   -webkit-user-select: text;
-  -webkit-user-drag: none;
-  user-drag: none;
 }
 
 .page-blocks-wrapper {
@@ -376,8 +452,6 @@ body.scriptora-modal-open {
   flex-direction: column !important;
   user-select: text;
   -webkit-user-select: text;
-  -webkit-user-drag: none;
-  user-drag: none;
 }
 
 .screenplay-block,
@@ -385,8 +459,6 @@ body.scriptora-modal-open {
   min-height: 1.25em;
   user-select: text;
   -webkit-user-select: text;
-  -webkit-user-drag: none;
-  user-drag: none;
 }
 
 .screenplay-block-text:focus,

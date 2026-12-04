@@ -46,7 +46,7 @@ function getDraftSceneSnippet(draft) {
 
 export function renderWorkspaceScreen() {
   // Purge any rogue dropdowns or floating overlays from the editor
-  document.querySelectorAll('#editor-autocomplete-dropdown, #screenplay-multi-selection-bar, .scriptora-popup, [data-scriptora-popup]').forEach(el => {
+  document.querySelectorAll('#editor-autocomplete-dropdown, .scriptora-popup, [data-scriptora-popup]').forEach(el => {
     try { el.remove(); } catch (_) {}
   });
 
@@ -264,7 +264,7 @@ export function renderWorkspaceScreen() {
 
 export function attachWorkspaceEvents(navigate) {
   // Ensure no rogue editor popups or autocompletes persist on the workspace screen
-  document.querySelectorAll('#editor-autocomplete-dropdown, #screenplay-multi-selection-bar, .scriptora-popup').forEach(el => {
+  document.querySelectorAll('#editor-autocomplete-dropdown, .scriptora-popup').forEach(el => {
     try { el.remove(); } catch (_) {}
   });
 

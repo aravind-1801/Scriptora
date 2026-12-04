@@ -14,7 +14,8 @@ import {
   createDefaultSettings,
   persistUserState,
   persistScriptState,
-  deleteScriptCloudState,
+  persistRevokedTokensState,
+  getPersistenceMode,
   deleteShard
 } from '../models/db.js';
 import { hashIdentifier } from '../db/cloudStore.js';
@@ -64,6 +65,7 @@ export function signSessionJwt(user, expiresInSec = TOKEN_TTL_SECONDS) {
     uid: user.id,
     email: user.email || '',
     name: user.name || user.displayName || 'Writer',
+    jti: crypto.randomUUID(),
     iss: 'scriptora-api',
     iat: nowSec,
     exp: nowSec + expiresInSec
@@ -78,11 +80,10 @@ export function signSessionJwt(user, expiresInSec = TOKEN_TTL_SECONDS) {
   return `${signingInput}.${signature}`;
 }
 
-export function verifySessionJwt(token) {
+function decodeSignedJwtPayload(token) {
   if (!token || typeof token !== 'string') return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
-
   try {
     const header = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
     if (header.alg !== 'HS256') return null;
@@ -98,32 +99,34 @@ export function verifySessionJwt(token) {
       return null;
     }
 
-    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    return JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
+export function verifySessionJwt(token) {
+  const payload = decodeSignedJwtPayload(token);
+  if (!payload) return null;
+
+  try {
     const nowSec = Math.floor(Date.now() / 1000);
 
     if (payload.iss !== 'scriptora-api') return null;
     if (!payload.sub || typeof payload.sub !== 'string') return null;
     if (!payload.exp || payload.exp <= nowSec) return null;
     if (payload.iat && payload.iat > nowSec + 300) return null;
+    if (payload.jti && db.revokedTokens && db.revokedTokens[payload.jti]) {
+      return null;
+    }
 
-    // Look up persisted user so deleted accounts cannot keep using old JWTs
+    // Always require a persisted, non-deleted user record
     const existing = db.users.find(u => u.id === payload.sub);
     if (existing) {
       return sanitizeUser(existing);
     }
 
-    // If strict mode and user record does not exist, reject orphan token
-    if (isStrictAuth()) {
-      return null;
-    }
-
-    return {
-      id: payload.sub,
-      uid: payload.sub,
-      email: (payload.email || '').toLowerCase(),
-      name: payload.name || 'Writer',
-      displayName: payload.name || 'Writer'
-    };
+    return null;
   } catch {
     return null;
   }
@@ -288,10 +291,11 @@ async function verifyGoogleToken(credentials) {
     } catch {}
   }
 
-  if (credentials.accessToken) {
+  const accessToken = credentials.accessToken || credentials.access_token;
+  if (accessToken) {
     try {
       const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-        headers: { Authorization: `Bearer ${credentials.accessToken}` }
+        headers: { Authorization: `Bearer ${accessToken}` }
       });
       if (res.ok) {
         const info = await res.json();
@@ -505,14 +509,30 @@ export async function verifyOtp(payloadOrPhone) {
   return { ...sanitizeUser(user), token };
 }
 
-export function signOut() {
+function revokeTokenFromHeader(authHeaderOrToken) {
+  if (!authHeaderOrToken || typeof authHeaderOrToken !== 'string') return false;
+  const rawToken = authHeaderOrToken.startsWith('Bearer ')
+    ? authHeaderOrToken.slice(7).trim()
+    : authHeaderOrToken.trim();
+  const payload = decodeSignedJwtPayload(rawToken);
+  if (!payload || !payload.jti) return false;
+  if (!db.revokedTokens) db.revokedTokens = {};
+  db.revokedTokens[payload.jti] = payload.exp || (Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS);
+  return true;
+}
+
+export async function signOut(authHeaderOrToken = '') {
+  const revoked = revokeTokenFromHeader(authHeaderOrToken);
+  if (revoked) {
+    await persistRevokedTokensState();
+  }
   if (process.env.NODE_ENV === 'test') {
     db.currentUser = null;
   }
-  return { success: true };
+  return { success: true, revoked };
 }
 
-export function deleteAccount(confirmationText, currentUser = null) {
+export async function deleteAccount(confirmationText, currentUser = null, authHeaderOrToken = '') {
   const targetUser = currentUser || (!isStrictAuth() && process.env.NODE_ENV === 'test' ? db.currentUser : null);
   if (!targetUser || !targetUser.id) {
     const err = new Error('Authentication required to delete account.');
@@ -529,10 +549,12 @@ export function deleteAccount(confirmationText, currentUser = null) {
 
   const deletingEmail = (targetUser.email || '').toLowerCase();
   const deletingId = String(targetUser.id);
+  const persistenceMode = getPersistenceMode();
 
-  // Preserve shared scripts with remaining collaborators; delete sole-owned scripts
+  // Compute ownership transfers and sole-owned script deletions first
   const scriptsToKeep = [];
   const scriptsToDelete = [];
+  const ownershipTransfers = [];
 
   for (const script of (db.scripts || [])) {
     const isOwned = (script.ownerId && String(script.ownerId) === deletingId) ||
@@ -548,16 +570,48 @@ export function deleteAccount(confirmationText, currentUser = null) {
     );
 
     if (remainingCollabs.length > 0) {
-      if (!remainingCollabs.some(c => c.role === 'Owner')) {
-        remainingCollabs[0].role = 'Owner';
+      const updatedCollabs = remainingCollabs.map(c => ({ ...c }));
+      if (!updatedCollabs.some(c => c.role === 'Owner')) {
+        updatedCollabs[0].role = 'Owner';
       }
-      script.ownerId = remainingCollabs[0].id;
-      script.ownerEmail = remainingCollabs[0].email || '';
-      db.collaborators[script.id] = remainingCollabs;
+      ownershipTransfers.push({ script, updatedCollabs });
       scriptsToKeep.push(script);
-      persistScriptState(script.id);
     } else {
       scriptsToDelete.push(script.id);
+    }
+  }
+
+  // Delete cloud shards strictly before reporting success when cloud persistence is active
+  if (persistenceMode !== 'memory') {
+    for (const { script, updatedCollabs } of ownershipTransfers) {
+      script.ownerId = updatedCollabs[0].id;
+      script.ownerEmail = updatedCollabs[0].email || '';
+      db.collaborators[script.id] = updatedCollabs;
+      const persisted = await persistScriptState(script.id);
+      if (!persisted) {
+        const err = new Error('Failed to transfer shared script ownership in cloud storage.');
+        err.status = 502;
+        throw err;
+      }
+    }
+
+    for (const scriptId of scriptsToDelete) {
+      await Promise.all([
+        deleteShard('scripts', scriptId),
+        deleteShard('storyboards', scriptId)
+      ]);
+    }
+
+    await Promise.all([
+      deleteShard('users', deletingId),
+      deleteShard('notifications', deletingId),
+      deletingEmail ? deleteShard('userkeys', hashIdentifier(deletingEmail)) : Promise.resolve(true)
+    ]);
+  } else {
+    for (const { script, updatedCollabs } of ownershipTransfers) {
+      script.ownerId = updatedCollabs[0].id;
+      script.ownerEmail = updatedCollabs[0].email || '';
+      db.collaborators[script.id] = updatedCollabs;
     }
   }
 
@@ -574,7 +628,6 @@ export function deleteAccount(confirmationText, currentUser = null) {
     if (Array.isArray(db.storyboards)) {
       db.storyboards = db.storyboards.filter(sb => sb.scriptId !== scriptId);
     }
-    deleteScriptCloudState(scriptId);
   }
 
   if (Array.isArray(db.productionCallSheets)) {
@@ -585,12 +638,17 @@ export function deleteAccount(confirmationText, currentUser = null) {
     }
   }
 
-  // Delete user record, user settings, and personal notifications
+  // Delete user record, user settings, public key & personal notifications
   db.users = db.users.filter(u => u.id !== deletingId && (u.email || '').toLowerCase() !== deletingEmail);
   delete db.userSettings[deletingId];
   delete db.notificationsByUser[deletingId];
-  deleteShard('users', deletingId).catch(() => {});
-  deleteShard('notifications', deletingId).catch(() => {});
+  if (deletingEmail && db.userKeys) {
+    delete db.userKeys[deletingEmail];
+  }
+
+  if (revokeTokenFromHeader(authHeaderOrToken)) {
+    await persistRevokedTokensState();
+  }
 
   if (process.env.NODE_ENV === 'test') {
     db.currentUser = null;

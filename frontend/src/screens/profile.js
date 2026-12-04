@@ -315,6 +315,12 @@ export function renderProfileScreen(fromParam = null, scriptParam = null) {
 
         <!-- Account Actions: Sign Out & Delete Account -->
         <div class="flex flex-col gap-2 pt-2">
+          ${!isLocalMode() ? `
+            <button class="hidden w-full border border-blue-200 bg-blue-50/70 hover:bg-blue-50 p-3 rounded-xl flex items-center justify-center gap-2 text-blue-700 transition-colors shadow-xs text-xs sm:text-sm font-semibold cursor-pointer active:scale-98" id="btn-import-local-device-scripts" type="button">
+              <span class="material-symbols-outlined text-[18px]">cloud_upload</span>
+              <span id="import-local-scripts-label">Import Local Device Scripts to Cloud</span>
+            </button>
+          ` : ''}
           <button class="w-full border border-slate-200 bg-white hover:bg-slate-50 p-3 rounded-xl flex items-center justify-center gap-2 text-slate-700 transition-colors shadow-xs text-xs sm:text-sm font-semibold cursor-pointer active:scale-98" id="btn-trigger-signout" type="button">
             <span class="material-symbols-outlined text-[18px]">logout</span>
             <span>Sign Out</span>
@@ -1537,7 +1543,7 @@ export function attachProfileEvents(navigate, fromParam = null, scriptParam = nu
       actionIcon.textContent = 'logout';
       actionIconBox.className = 'w-10 h-10 rounded-full bg-slate-100 text-slate-700 flex items-center justify-center';
       actionConfirm.className = 'flex-1 h-10 px-4 rounded-xl bg-slate-800 text-white text-xs font-semibold hover:bg-slate-900 cursor-pointer transition-colors flex items-center justify-center gap-1.5';
-      actionConfirm.textContent = isLocalMode() ? 'Keep Local & Reload' : 'Sign Out';
+      actionConfirm.textContent = 'Sign Out';
       if (actionInputWrap) actionInputWrap.classList.add('hidden');
     } else {
       actionTitle.textContent = isLocalMode() ? 'Clear Local Account & Workspace' : 'Delete Account';
@@ -1561,6 +1567,31 @@ export function attachProfileEvents(navigate, fromParam = null, scriptParam = nu
     if (actionConfirm) actionConfirm.disabled = false;
     if (actionCancel) actionCancel.disabled = false;
     closeModal(actionModal);
+  }
+
+  const btnImportLocal = document.getElementById('btn-import-local-device-scripts');
+  if (btnImportLocal && !isLocalMode()) {
+    api.getLocalImportCandidateCount().then((count) => {
+      if (count > 0) {
+        const lbl = document.getElementById('import-local-scripts-label');
+        if (lbl) lbl.textContent = `Import ${count} Local Device Script${count === 1 ? '' : 's'} to Cloud`;
+        btnImportLocal.classList.remove('hidden');
+      }
+    }).catch(() => {});
+
+    btnImportLocal.onclick = async () => {
+      btnImportLocal.disabled = true;
+      try {
+        const res = await api.importLocalDeviceScriptsToCloud();
+        await store.refreshScripts();
+        btnImportLocal.classList.add('hidden');
+        showToast(res.imported > 0 ? `Imported ${res.imported} local script(s) to your cloud account` : 'No new local scripts to import');
+      } catch (err) {
+        showToast(err?.message || 'Failed importing local scripts', 'error');
+      } finally {
+        btnImportLocal.disabled = false;
+      }
+    };
   }
 
   const btnSignout = document.getElementById('btn-trigger-signout');

@@ -344,7 +344,7 @@ class Router {
 
   navigate(path, replace = false) {
     unlockBodyScroll();
-    document.querySelectorAll('#editor-autocomplete-dropdown, #screenplay-multi-selection-bar, .scriptora-popup').forEach(el => {
+    document.querySelectorAll('#editor-autocomplete-dropdown, .scriptora-popup').forEach(el => {
       try { el.remove(); } catch (_) {}
     });
     // Record current scroll position
@@ -407,7 +407,10 @@ class Router {
     } else {
       document.body.classList.remove('editor-mode');
       document.documentElement.classList.remove('editor-mode');
-      document.querySelectorAll('#editor-autocomplete-dropdown, #screenplay-multi-selection-bar, .scriptora-popup, [data-scriptora-popup]').forEach(el => {
+      if (typeof window.__scriptoraEditorCleanup === 'function') {
+        try { window.__scriptoraEditorCleanup(); } catch (_) {}
+      }
+      document.querySelectorAll('#editor-autocomplete-dropdown, .scriptora-popup, [data-scriptora-popup]').forEach(el => {
         try { el.remove(); } catch (_) {}
       });
     }
@@ -416,7 +419,9 @@ class Router {
     // Preserve existing authenticated/active sessions, while sending genuinely new visitors to /auth first.
     const localMode = isLocalMode();
     const isResolved = store.state.authStatus !== 'initializing';
-    const isAuth = isResolved && (localMode ? hasLocalAuthenticatedSessionSync() : !!store.state.currentUser);
+    const isAuth = isResolved && (localMode
+      ? hasLocalAuthenticatedSessionSync()
+      : (store.state.authStatus === 'authenticated' && Boolean(store.state.currentUser?.id)));
     const publicPaths = ['/welcome', '/auth'];
 
     if (!isAuth && !publicPaths.includes(path)) {
@@ -714,7 +719,7 @@ class Router {
       unlockBodyScroll();
 
       // Clean up any rogue floating editor overlays attached anywhere in DOM
-      document.querySelectorAll('#editor-autocomplete-dropdown, #screenplay-multi-selection-bar, .scriptora-popup, [data-scriptora-popup]').forEach(el => {
+      document.querySelectorAll('#editor-autocomplete-dropdown, .scriptora-popup, [data-scriptora-popup]').forEach(el => {
         try { el.remove(); } catch (_) {}
       });
 

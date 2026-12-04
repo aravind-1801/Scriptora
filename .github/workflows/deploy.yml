@@ -43,8 +43,19 @@ jobs:
         run: npm --prefix frontend run build
         env:
           BASE_URL: ${{ steps.pages.outputs.base_path || '/Scriptora/' }}
-          VITE_DATA_MODE: local
+          VITE_DATA_MODE: ${{ vars.VITE_DATA_MODE || 'cloud' }}
           VITE_API_URL: ${{ vars.VITE_API_URL || secrets.VITE_API_URL || 'https://scriptora-vbxx.onrender.com/api' }}
+          VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID || '971249636867-5h1i1k296tgf5gnocri3mg0uskr7j3ra.apps.googleusercontent.com' }}
+          VITE_GOOGLE_PROJECT_ID: ${{ vars.VITE_GOOGLE_PROJECT_ID || 'scriptora-1801' }}
+          VITE_FIREBASE_API_KEY: ${{ vars.VITE_FIREBASE_API_KEY || '' }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ vars.VITE_FIREBASE_AUTH_DOMAIN || 'scriptora-1801.firebaseapp.com' }}
+          VITE_FIREBASE_PROJECT_ID: ${{ vars.VITE_FIREBASE_PROJECT_ID || 'scriptora-1801' }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ vars.VITE_FIREBASE_MESSAGING_SENDER_ID || '971249636867' }}
+          VITE_FIREBASE_APP_ID: ${{ vars.VITE_FIREBASE_APP_ID || '1:971249636867:web:2a11f1738592a3020b6036' }}
+          VITE_FIREBASE_MEASUREMENT_ID: ${{ vars.VITE_FIREBASE_MEASUREMENT_ID || 'G-8PM7S7F91C' }}
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || '' }}
+          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY || '' }}
+          VITE_SUPABASE_BUCKET: ${{ vars.VITE_SUPABASE_BUCKET || 'storyboards' }}
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v3
