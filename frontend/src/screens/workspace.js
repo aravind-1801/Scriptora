@@ -23,16 +23,11 @@ function getDraftSceneSnippet(draft) {
         const sceneNum = sceneMatch ? (parseInt(sceneMatch[1], 10) || 1) : 1;
         const targetScene = sp.scenes.find(s => s.number === sceneNum) || sp.scenes[0];
         if (targetScene && Array.isArray(targetScene.blocks)) {
-          const slug = (targetScene.slugline || targetScene.blocks.find(b => b.type === 'scene')?.content || '').trim();
-          const contentBlock = targetScene.blocks.find(b => b.content && b.content.trim().length > 0 && b.type !== 'scene') ||
-                               targetScene.blocks.find(b => b.content && b.content.trim().length > 0);
-          const text = contentBlock?.content?.trim() || '';
-          if (slug && text) {
-            return `"${slug} — ${text.slice(0, 95)}..."`;
-          }
-          if (slug) {
-            return `"${slug}"`;
-          }
+          const contentBlock = targetScene.blocks.find(b => {
+            if (b.type === 'scene') return false;
+            return Boolean((b.content && b.content.trim()) || (b.dia1 && b.dia1.trim()) || (b.char1 && b.char1.trim()));
+          });
+          const text = (contentBlock?.content || contentBlock?.dia1 || contentBlock?.char1 || '').trim();
           if (text) {
             return `"${text.slice(0, 110)}..."`;
           }
@@ -110,7 +105,7 @@ export function renderWorkspaceScreen() {
             </div>
 
             <button type="button" id="btn-continue-writing" data-script-id="${currentDraft.id}" data-scene="${sceneNum}" class="w-full bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-medium text-xs py-2.5 px-4 rounded-xl flex items-center justify-center gap-1.5 mt-3 shadow-xs transition-all">
-              <span>Continue Writing (${sceneLabel})</span>
+              <span>Continue Writing</span>
               <span class="material-symbols-outlined text-[16px]">arrow_forward</span>
             </button>
           </div>

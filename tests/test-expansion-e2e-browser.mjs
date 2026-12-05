@@ -194,9 +194,9 @@ async function runTests() {
       document.getElementById('reg-password').value = 'BeaconPass1!';
       document.getElementById('form-register').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     })()`);
-    await waitFor(cdp, `localStorage.getItem('scriptora_auth_token') && !window.location.hash.includes('/auth')`, 12000);
+    await waitFor(cdp, `localStorage.getItem('scriptora_auth_token') && (window.location.pathname.includes('/welcome') || window.location.pathname.includes('/workspace'))`, 12000);
     await cdp.evaluate(`window.scriptoraRouter.navigate('/workspace')`);
-    await waitFor(cdp, `document.getElementById('btn-import-pdf-card')`, 10000);
+    await waitFor(cdp, `window.location.pathname.includes('/workspace') && document.getElementById('btn-import-pdf-card')`, 10000);
 
     console.log('2. Importing Screenplay PDF via Workspace UI Modal & verifying Editor blocks...');
     const pdfB64 = await generateTestScreenplayPdfBase64();
@@ -268,10 +268,21 @@ async function runTests() {
     console.log('3. Soft-deleting imported script & restoring via Workspace Recycle Bin UI...');
     await cdp.evaluate(`window.scriptoraRouter.navigate('/workspace')`);
     await waitFor(cdp, `document.querySelectorAll('.script-item-row').length === 1`, 10000);
-    const continueBtnText = await cdp.evaluate(`document.getElementById('btn-continue-writing')?.innerText || ''`);
+    const draftCardCheck = await cdp.evaluate(`(() => {
+      const btn = document.getElementById('btn-continue-writing');
+      const card = btn?.closest('.bg-white');
+      return {
+        btnText: btn?.innerText?.trim() || '',
+        cardText: card?.innerText || ''
+      };
+    })()`);
     assert(
-      continueBtnText.includes('Continue Writing (Scene 1)') && !continueBtnText.includes('LIGHTHOUSE'),
-      `Workspace Continue Writing label must show Scene N instead of slugline, got: ${continueBtnText}`
+      draftCardCheck.btnText.includes('Continue Writing') && !draftCardCheck.btnText.includes('(') && !draftCardCheck.btnText.includes('LIGHTHOUSE'),
+      `Continue Writing button should be clean without parenthetical scene/slugline, got: ${draftCardCheck.btnText}`
+    );
+    assert(
+      draftCardCheck.cardText.includes('Scene 1') && !draftCardCheck.cardText.includes('INT. LIGHTHOUSE GALLERY'),
+      `Current draft card must show Scene 1 cleanly without slugline prefix, got: ${draftCardCheck.cardText}`
     );
     await cdp.evaluate(`(() => {
       document.querySelector('.script-more-btn').click();
