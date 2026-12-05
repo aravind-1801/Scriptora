@@ -7,6 +7,13 @@ import * as localRepo from '../services/localRepository.js';
 import { exportWorkspaceBackupPayload, validateWorkspaceBackup, restoreWorkspaceBackupPayload } from '../services/localBackup.js';
 import { showToast } from '../components/toast.js';
 import { openModal, closeModal } from '../utils/popupPosition.js';
+import {
+  signInWithGoogleFirebase,
+  sendFirebasePhoneOtp,
+  confirmFirebasePhoneOtp,
+  clearPhoneRecaptcha,
+  normalizePhoneToE164
+} from '../services/firebase.js';
 
 export function renderProfileScreen(fromParam = null, scriptParam = null) {
   const urlParams = new URLSearchParams(window.location.search || '');
@@ -248,33 +255,78 @@ export function renderProfileScreen(fromParam = null, scriptParam = null) {
           </div>
         </div>
 
-        <!-- Account Information Section -->
+        <!-- Account Information & Account Connections Section -->
         <div class="flex flex-col">
-          <div class="text-xs font-bold text-slate-500 tracking-wider uppercase mb-2 px-1 font-heading">Account Information</div>
+          <div class="flex items-center justify-between mb-2 px-1">
+            <span class="text-xs font-bold text-slate-500 tracking-wider uppercase font-heading">Account Connections</span>
+            <span class="text-[10px] font-mono text-slate-400 truncate max-w-[140px]" title="Canonical SCRIPTORA Account ID">${user.id || ''}</span>
+          </div>
           <div class="flex flex-col gap-2">
-            <!-- Email -->
-            <button class="w-full border border-slate-200/80 bg-white hover:bg-slate-50 p-3.5 rounded-xl flex items-center justify-between text-left transition-colors shadow-xs group" type="button" id="trigger-modal-email">
+            <!-- Email & Password Connection -->
+            <button class="w-full border border-slate-200/80 bg-white hover:bg-slate-50 p-3.5 rounded-xl flex items-center justify-between text-left transition-colors shadow-xs group cursor-pointer" type="button" id="trigger-modal-email">
               <div class="flex items-center min-w-0">
                 <div class="w-9 h-9 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0 mr-3 border border-blue-100">
                   <span class="material-symbols-outlined text-[18px]">alternate_email</span>
                 </div>
                 <div class="flex flex-col min-w-0">
-                  <span class="text-xs sm:text-sm font-semibold text-slate-800 leading-tight">Email</span>
-                  <span class="text-xs text-slate-500 truncate mt-0.5" id="profile-display-email">${user.email}</span>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-xs sm:text-sm font-semibold text-slate-800 leading-tight">Email</span>
+                    <span class="inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold ${user.email ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}">${user.email ? 'Connected' : 'Not set'}</span>
+                  </div>
+                  <span class="text-xs text-slate-500 truncate mt-0.5" id="profile-display-email">${user.email || 'Add email for recovery & login'}</span>
                 </div>
               </div>
               <span class="material-symbols-outlined text-slate-300 group-hover:text-slate-600 text-[20px] shrink-0">chevron_right</span>
             </button>
 
+            <!-- Google Sign-In Connection -->
+            ${!isLocalMode() ? `
+              <button class="w-full border border-slate-200/80 bg-white hover:bg-slate-50 p-3.5 rounded-xl flex items-center justify-between text-left transition-colors shadow-xs group cursor-pointer" type="button" id="btn-link-google-account">
+                <div class="flex items-center min-w-0">
+                  <div class="w-9 h-9 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center shrink-0 mr-3">
+                    <span class="material-symbols-outlined text-[18px] text-slate-700">account_circle</span>
+                  </div>
+                  <div class="flex flex-col min-w-0">
+                    <div class="flex items-center gap-1.5">
+                      <span class="text-xs sm:text-sm font-semibold text-slate-800 leading-tight">Google Account</span>
+                      <span id="conn-google-badge" class="inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold ${(user.authProviders || []).includes('google') ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700'}">${(user.authProviders || []).includes('google') ? 'Connected' : 'Link Google'}</span>
+                    </div>
+                    <span class="text-xs text-slate-500 truncate mt-0.5">${(user.authProviders || []).includes('google') ? 'Sign in directly with Google' : 'Connect Google to this permanent account'}</span>
+                  </div>
+                </div>
+                <span class="material-symbols-outlined text-slate-300 group-hover:text-slate-600 text-[20px] shrink-0">chevron_right</span>
+              </button>
+
+              <!-- Phone OTP Connection -->
+              <button class="w-full border border-slate-200/80 bg-white hover:bg-slate-50 p-3.5 rounded-xl flex items-center justify-between text-left transition-colors shadow-xs group cursor-pointer" type="button" id="btn-link-phone-account">
+                <div class="flex items-center min-w-0">
+                  <div class="w-9 h-9 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0 mr-3 border border-blue-100">
+                    <span class="material-symbols-outlined text-[18px]">sms</span>
+                  </div>
+                  <div class="flex flex-col min-w-0">
+                    <div class="flex items-center gap-1.5">
+                      <span class="text-xs sm:text-sm font-semibold text-slate-800 leading-tight">Mobile OTP</span>
+                      <span id="conn-phone-badge" class="inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold ${user.phone && user.phoneVerified ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700'}">${user.phone && user.phoneVerified ? 'Verified' : 'Link Phone'}</span>
+                    </div>
+                    <span id="profile-display-phone" class="text-xs text-slate-500 truncate mt-0.5">${user.phone || 'Connect your mobile number via SMS OTP'}</span>
+                  </div>
+                </div>
+                <span class="material-symbols-outlined text-slate-300 group-hover:text-slate-600 text-[20px] shrink-0">chevron_right</span>
+              </button>
+            ` : ''}
+
             <!-- Password -->
-            <button class="w-full border border-slate-200/80 bg-white hover:bg-slate-50 p-3.5 rounded-xl flex items-center justify-between text-left transition-colors shadow-xs group" type="button" id="trigger-modal-password">
+            <button class="w-full border border-slate-200/80 bg-white hover:bg-slate-50 p-3.5 rounded-xl flex items-center justify-between text-left transition-colors shadow-xs group cursor-pointer" type="button" id="trigger-modal-password">
               <div class="flex items-center min-w-0">
                 <div class="w-9 h-9 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0 mr-3 border border-blue-100">
                   <span class="material-symbols-outlined text-[18px]">lock</span>
                 </div>
                 <div class="flex flex-col min-w-0">
-                  <span class="text-xs sm:text-sm font-semibold text-slate-800 leading-tight">Password</span>
-                  <span class="text-xs text-slate-500 tracking-widest mt-0.5">••••••••••••</span>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-xs sm:text-sm font-semibold text-slate-800 leading-tight">Password</span>
+                    <span class="inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold ${user.hasPassword ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'}">${user.hasPassword ? 'Set' : 'Add'}</span>
+                  </div>
+                  <span class="text-xs text-slate-500 tracking-widest mt-0.5">${user.hasPassword ? '••••••••••••' : 'Set password for email login'}</span>
                 </div>
               </div>
               <span class="material-symbols-outlined text-slate-300 group-hover:text-slate-600 text-[20px] shrink-0">chevron_right</span>
@@ -365,6 +417,56 @@ export function renderProfileScreen(fromParam = null, scriptParam = null) {
         </div>
       </div>
 
+      <!-- Link Mobile Number Modal (Firebase Phone OTP) -->
+      <div id="modal-link-phone" class="scriptora-modal-overlay fixed inset-0 z-[100] flex bg-slate-900/50 backdrop-blur-xs hidden">
+        <div class="scriptora-modal-card bg-white w-full max-w-sm rounded-2xl p-5 shadow-xl border border-slate-100 flex flex-col gap-3.5">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
+            <h2 class="text-sm font-bold text-slate-900">Link Mobile Number</h2>
+            <button type="button" id="close-link-phone-modal" class="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"><span class="material-symbols-outlined text-[18px]">close</span></button>
+          </div>
+          <p class="text-xs text-slate-500">Connect a verified phone number so you can sign in with SMS OTP while keeping your workspace intact.</p>
+
+          <form id="form-link-phone-request" class="flex flex-col gap-3">
+            <div class="flex items-center gap-2">
+              <select id="link-phone-cc" class="h-10 px-2 text-xs bg-slate-50 border border-slate-200 rounded-xl font-mono text-slate-900 shrink-0">
+                <option value="+91" selected>IN +91</option>
+                <option value="+1">US +1</option>
+                <option value="+44">UK +44</option>
+                <option value="+61">AU +61</option>
+                <option value="+65">SG +65</option>
+                <option value="+971">AE +971</option>
+                <option value="other">Other +</option>
+              </select>
+              <input id="link-phone-input" type="tel" class="w-full h-10 px-3 text-xs bg-slate-50 border border-slate-200 rounded-xl text-slate-900" placeholder="98765 43210" required />
+            </div>
+            <div id="profile-recaptcha-container" class="flex justify-center min-h-[20px]"></div>
+            <button type="submit" id="btn-link-phone-send" class="w-full h-10 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">Send OTP</button>
+          </form>
+
+          <form id="form-link-phone-verify" class="hidden flex flex-col gap-3">
+            <span id="link-phone-sent-label" class="text-xs font-mono text-blue-700 bg-blue-50 rounded-lg px-2.5 py-1.5"></span>
+            <input id="link-phone-otp-code" type="text" maxlength="6" inputmode="numeric" class="w-full h-10 px-3 text-center tracking-widest font-mono text-base font-bold bg-slate-50 border border-slate-200 rounded-xl text-slate-900" placeholder="Enter 6-digit OTP" required />
+            <button type="submit" id="btn-link-phone-confirm" class="w-full h-10 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">Verify & Link Phone</button>
+          </form>
+          <p id="link-phone-error" class="hidden text-[11px] text-rose-600 font-medium"></p>
+        </div>
+      </div>
+
+      <!-- Link Email/Password Modal (for Google-only / Phone-only users) -->
+      <div id="modal-link-password" class="scriptora-modal-overlay fixed inset-0 z-[100] flex bg-slate-900/50 backdrop-blur-xs hidden">
+        <div class="scriptora-modal-card bg-white w-full max-w-sm rounded-2xl p-5 shadow-xl border border-slate-100 flex flex-col gap-3">
+          <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
+            <h2 class="text-sm font-bold text-slate-900">Set Email & Password Login</h2>
+            <button type="button" id="close-link-password-modal" class="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"><span class="material-symbols-outlined text-[18px]">close</span></button>
+          </div>
+          <form id="form-link-password" class="flex flex-col gap-2.5">
+            <input type="email" id="link-pw-email" value="${user.email || ''}" placeholder="name@studio.com" class="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg text-slate-900" required />
+            <input type="password" id="link-pw-password" placeholder="Min. 6 characters" class="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg text-slate-900" required />
+            <button type="submit" class="w-full h-10 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">Save Login Credentials</button>
+          </form>
+        </div>
+      </div>
+
       <!-- Edit Profile Modal -->
       <div id="modal-edit-profile" class="scriptora-modal-overlay fixed inset-0 z-[100] flex bg-slate-900/50 backdrop-blur-xs hidden">
         <div class="scriptora-modal-card bg-white w-full max-w-sm rounded-2xl p-5 shadow-xl border border-slate-100 flex flex-col gap-3.5">
@@ -412,7 +514,7 @@ export function renderProfileScreen(fromParam = null, scriptParam = null) {
             </div>
             <div class="flex flex-col gap-1">
               <label class="text-[11px] font-semibold text-slate-600">Email Address</label>
-              <input type="email" id="prof-input-email" value="${user.email}" class="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600" required>
+              <input type="email" id="prof-input-email" value="${user.email || ''}" class="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600">
             </div>
             <div class="flex flex-col gap-1">
               <label class="text-[11px] font-semibold text-slate-600">Fallback Avatar Color</label>
@@ -1405,12 +1507,14 @@ export function attachProfileEvents(navigate, fromParam = null, scriptParam = nu
       const parts = name.split(/\s+/);
       const initials = (parts[0]?.[0] || 'A') + (parts[1]?.[0] || '');
 
+      const currentUser = store.state.currentUser || user;
+      const resolvedEmail = isLocalMode() ? email : (email || currentUser.email || null);
       const updatedUser = {
-        ...(store.state.currentUser || user),
+        ...currentUser,
         name,
         displayName: name,
         headline,
-        email,
+        email: resolvedEmail,
         initials: initials.toUpperCase(),
         avatarColor: selectedAvatarColor
       };
@@ -1426,7 +1530,7 @@ export function attachProfileEvents(navigate, fromParam = null, scriptParam = nu
 
       if (nameEl) nameEl.textContent = name;
       if (headEl) headEl.textContent = headline;
-      if (mailEl) mailEl.textContent = email;
+      if (mailEl) mailEl.textContent = resolvedEmail || currentUser.phone || 'Not linked';
       if (avatarCircle && !updatedUser.avatarUrl) {
         avatarCircle.innerHTML = `<span id="user-avatar-initials">${initials.toUpperCase()}</span>`;
         avatarCircle.className = `w-20 h-20 rounded-full ${selectedAvatarColor} text-white font-bold text-2xl flex items-center justify-center shadow-md overflow-hidden transition-transform active:scale-95 border-2 border-white ring-2 ring-slate-100`;
@@ -1450,7 +1554,19 @@ export function attachProfileEvents(navigate, fromParam = null, scriptParam = nu
     }
   }
 
-  if (triggerPw) triggerPw.onclick = () => toggleSecurity(true);
+  if (triggerPw) {
+    triggerPw.onclick = () => {
+      const currentUser = store.state.currentUser || user;
+      if (!isLocalMode() && !currentUser.hasPassword) {
+        const pwLinkModal = document.getElementById('modal-link-password');
+        if (pwLinkModal) {
+          openModal(pwLinkModal);
+          return;
+        }
+      }
+      toggleSecurity(true);
+    };
+  }
   document.querySelectorAll('.close-security-modal').forEach(b => b.onclick = () => toggleSecurity(false));
 
   // Toggle password visibility
@@ -1472,7 +1588,7 @@ export function attachProfileEvents(navigate, fromParam = null, scriptParam = nu
   });
 
   if (formUpdatePw) {
-    formUpdatePw.onsubmit = (e) => {
+    formUpdatePw.onsubmit = async (e) => {
       e.preventDefault();
       const currentPw = document.getElementById('pw-input-current')?.value;
       const newPw = document.getElementById('pw-input-new')?.value;
@@ -1493,6 +1609,19 @@ export function attachProfileEvents(navigate, fromParam = null, scriptParam = nu
           errEl.classList.remove('hidden');
         }
         return;
+      }
+
+      if (!isLocalMode()) {
+        try {
+          const data = await api.changePassword({ currentPassword: currentPw, newPassword: newPw });
+          if (data?.user) store.setState({ currentUser: data.user });
+        } catch (err) {
+          if (errEl) {
+            errEl.textContent = err?.message || 'Unable to update password.';
+            errEl.classList.remove('hidden');
+          }
+          return;
+        }
       }
 
       if (errEl) errEl.classList.add('hidden');
@@ -1590,6 +1719,127 @@ export function attachProfileEvents(navigate, fromParam = null, scriptParam = nu
         showToast(err?.message || 'Failed importing local scripts', 'error');
       } finally {
         btnImportLocal.disabled = false;
+      }
+    };
+  }
+
+  // Account Connections Wiring (Google Linking, Phone OTP Linking, Password Linking)
+  const btnLinkGoogle = document.getElementById('btn-link-google-account');
+  if (btnLinkGoogle && !isLocalMode()) {
+    btnLinkGoogle.onclick = async () => {
+      try {
+        showToast('Connecting Google identity...');
+        const res = await signInWithGoogleFirebase({ preferPopup: true });
+        if (res?.redirected) return;
+        if (res?.idToken) {
+          const data = await api.linkGoogleAccount({ idToken: res.idToken, firebaseToken: res.idToken });
+          if (data?.user) {
+            store.setState({ currentUser: data.user });
+          }
+          showToast('Google account linked permanently to your SCRIPTORA ID');
+          navigate('/profile', true);
+        }
+      } catch (err) {
+        showToast(err?.message || 'Unable to link Google account', 'error');
+      }
+    };
+  }
+
+  const linkPhoneModal = document.getElementById('modal-link-phone');
+  const btnLinkPhone = document.getElementById('btn-link-phone-account');
+  const closeLinkPhoneBtn = document.getElementById('close-link-phone-modal');
+  const formLinkPhoneReq = document.getElementById('form-link-phone-request');
+  const formLinkPhoneVer = document.getElementById('form-link-phone-verify');
+  const linkPhoneErr = document.getElementById('link-phone-error');
+  let linkPhoneConfirmation = null;
+  let linkPhoneTarget = '';
+
+  const closeLinkPhoneModal = () => {
+    clearPhoneRecaptcha('profile-recaptcha-container');
+    linkPhoneConfirmation = null;
+    if (linkPhoneModal) closeModal(linkPhoneModal);
+  };
+  if (closeLinkPhoneBtn) closeLinkPhoneBtn.onclick = closeLinkPhoneModal;
+  if (btnLinkPhone && !isLocalMode() && linkPhoneModal) {
+    btnLinkPhone.onclick = () => {
+      if (linkPhoneErr) { linkPhoneErr.textContent = ''; linkPhoneErr.classList.add('hidden'); }
+      formLinkPhoneReq?.classList.remove('hidden');
+      formLinkPhoneVer?.classList.add('hidden');
+      openModal(linkPhoneModal);
+    };
+  }
+  if (formLinkPhoneReq) {
+    formLinkPhoneReq.onsubmit = async (e) => {
+      e.preventDefault();
+      if (linkPhoneErr) { linkPhoneErr.textContent = ''; linkPhoneErr.classList.add('hidden'); }
+      const cc = document.getElementById('link-phone-cc')?.value || '+91';
+      const raw = document.getElementById('link-phone-input')?.value || '';
+      const e164 = normalizePhoneToE164(cc, raw);
+      if (!e164) {
+        if (linkPhoneErr) { linkPhoneErr.textContent = 'Enter a valid mobile number with country code.'; linkPhoneErr.classList.remove('hidden'); }
+        return;
+      }
+      const sendBtn = document.getElementById('btn-link-phone-send');
+      if (sendBtn) sendBtn.disabled = true;
+      try {
+        const res = await sendFirebasePhoneOtp(e164, 'profile-recaptcha-container');
+        linkPhoneConfirmation = res.confirmationResult;
+        linkPhoneTarget = res.phoneNumber;
+        const lbl = document.getElementById('link-phone-sent-label');
+        if (lbl) lbl.textContent = `Code sent to ${linkPhoneTarget}`;
+        formLinkPhoneReq.classList.add('hidden');
+        formLinkPhoneVer?.classList.remove('hidden');
+      } catch (err) {
+        if (linkPhoneErr) { linkPhoneErr.textContent = err.message || 'Failed sending OTP'; linkPhoneErr.classList.remove('hidden'); }
+      } finally {
+        if (sendBtn) sendBtn.disabled = false;
+      }
+    };
+  }
+  if (formLinkPhoneVer) {
+    formLinkPhoneVer.onsubmit = async (e) => {
+      e.preventDefault();
+      if (linkPhoneErr) { linkPhoneErr.textContent = ''; linkPhoneErr.classList.add('hidden'); }
+      const code = document.getElementById('link-phone-otp-code')?.value || '';
+      const confirmBtn = document.getElementById('btn-link-phone-confirm');
+      if (confirmBtn) confirmBtn.disabled = true;
+      try {
+        const confirmed = await confirmFirebasePhoneOtp(code, linkPhoneConfirmation);
+        const data = await api.linkPhoneAccount({
+          firebaseToken: confirmed.idToken,
+          phone: confirmed.phoneNumber || linkPhoneTarget
+        });
+        if (data?.user) {
+          store.setState({ currentUser: data.user });
+        }
+        closeLinkPhoneModal();
+        showToast('Mobile number verified and linked to your account');
+        navigate('/profile', true);
+      } catch (err) {
+        if (linkPhoneErr) { linkPhoneErr.textContent = err.message || 'Phone verification failed'; linkPhoneErr.classList.remove('hidden'); }
+      } finally {
+        if (confirmBtn) confirmBtn.disabled = false;
+      }
+    };
+  }
+
+  const linkPwModal = document.getElementById('modal-link-password');
+  const closeLinkPwBtn = document.getElementById('close-link-password-modal');
+  const formLinkPw = document.getElementById('form-link-password');
+  if (closeLinkPwBtn && linkPwModal) closeLinkPwBtn.onclick = () => closeModal(linkPwModal);
+  if (formLinkPw && linkPwModal) {
+    formLinkPw.onsubmit = async (e) => {
+      e.preventDefault();
+      const email = document.getElementById('link-pw-email')?.value || '';
+      const password = document.getElementById('link-pw-password')?.value || '';
+      try {
+        const data = await api.linkPasswordAccount({ email, password });
+        if (data?.user) store.setState({ currentUser: data.user });
+        closeModal(linkPwModal);
+        showToast('Email & password login linked to your account');
+        navigate('/profile', true);
+      } catch (err) {
+        showToast(err?.message || 'Unable to set password credentials', 'error');
       }
     };
   }

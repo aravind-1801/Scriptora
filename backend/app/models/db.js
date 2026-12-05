@@ -5,14 +5,23 @@
  * (PostgreSQL or private Supabase Storage shards via cloudStore.js).
  */
 
+import crypto from 'crypto';
 import {
   saveShard,
   deleteShard,
   loadAllShards,
   flushCloudWrites,
   getPersistenceMode,
+  verifyDurablePersistence,
   hashIdentifier
 } from '../db/cloudStore.js';
+import {
+  loadRelationalAuthState,
+  persistCanonicalUserStrict,
+  persistAuthIdentityStrict,
+  persistConflictAudit,
+  isProductionFailClosed
+} from '../db/identityStore.js';
 
 export function createDefaultSettings() {
   return {
@@ -62,6 +71,9 @@ function buildEmptyDbState() {
     securityActivity: {},
     e2ee: {},
     userKeys: {},
+    authIdentities: [],
+    authSessions: [],
+    identityConflicts: [],
     revokedTokens: {},
     notifications: [],
     notificationsByUser: {},
@@ -320,6 +332,163 @@ export function hydrateScriptPayload(payload) {
   if (prod.readiness) db.productionReadiness.push(prod.readiness);
 }
 
+function normalizePhoneLegacy(phone) {
+  if (!phone) return '';
+  const digits = String(phone).trim();
+  if (!digits) return '';
+  const cleaned = digits.replace(/[\s()-]/g, '');
+  if (cleaned.startsWith('+')) return `+${cleaned.slice(1).replace(/\D/g, '')}`;
+  const d = cleaned.replace(/\D/g, '');
+  if (d.length === 10) return `+91${d}`;
+  if (d.length >= 7) return `+${d}`;
+  return '';
+}
+
+function mergeIdentityRecord(ident) {
+  if (!ident || !ident.provider || !ident.providerSubject) return;
+  const idx = db.authIdentities.findIndex(
+    i => i.provider === ident.provider && i.providerSubject === ident.providerSubject
+  );
+  if (idx !== -1) {
+    db.authIdentities[idx] = { ...db.authIdentities[idx], ...ident };
+  } else {
+    db.authIdentities.push(ident);
+  }
+}
+
+async function backfillLegacyUsersToIdentities(persistBackfill = false) {
+  const seenEmails = new Map();
+  const seenPhones = new Map();
+
+  for (const u of db.users) {
+    if (!u || !u.id || u.accountStatus === 'deleted') continue;
+
+    const rawEmail = (u.email || '').trim().toLowerCase();
+    const isSyntheticEmail =
+      rawEmail.endsWith('@phone.scriptora.studio') ||
+      rawEmail.endsWith('@scriptora.studio') && rawEmail.startsWith('user-');
+    const cleanEmail = rawEmail && !isSyntheticEmail ? rawEmail : '';
+
+    if (cleanEmail) {
+      if (seenEmails.has(cleanEmail) && seenEmails.get(cleanEmail) !== u.id) {
+        const conflict = {
+          id: `conf_${hashIdentifier(`email:${cleanEmail}:${seenEmails.get(cleanEmail)}:${u.id}`).slice(0, 16)}`,
+          conflictType: 'duplicate_email',
+          identifier: cleanEmail,
+          existingUserId: seenEmails.get(cleanEmail),
+          conflictingUserId: u.id,
+          details: { reason: 'Legacy users shared normalized email; manual resolution required' }
+        };
+        db.identityConflicts.push(conflict);
+        await persistConflictAudit(conflict);
+        console.warn(`[Migration] Duplicate legacy email conflict detected (not auto-merged) for user IDs ${conflict.existingUserId} and ${conflict.conflictingUserId}`);
+        continue;
+      }
+      seenEmails.set(cleanEmail, u.id);
+    }
+
+    const providers = Array.isArray(u.authProviders) ? u.authProviders : [u.provider || 'email'];
+    const nowIso = new Date().toISOString();
+
+    if ((u.passwordHash || providers.includes('email')) && cleanEmail) {
+      const exists = db.authIdentities.some(i => i.provider === 'email' && i.providerSubject === cleanEmail);
+      if (!exists) {
+        const ident = {
+          id: `ident_${hashIdentifier(`email:${cleanEmail}`).slice(0, 20)}`,
+          userId: u.id,
+          provider: 'email',
+          providerSubject: cleanEmail,
+          firebaseUid: null,
+          email: cleanEmail,
+          emailVerified: Boolean(u.emailVerified),
+          phoneNumber: null,
+          phoneVerified: false,
+          status: 'active',
+          verifiedAt: u.emailVerified ? (u.createdAt || nowIso) : null,
+          linkedAt: u.createdAt || nowIso,
+          lastUsedAt: u.updatedAt || u.createdAt || nowIso,
+          createdAt: u.createdAt || nowIso
+        };
+        mergeIdentityRecord(ident);
+        if (persistBackfill) {
+          await persistCanonicalUserStrict(u).catch(() => {});
+          await persistAuthIdentityStrict(ident).catch(() => {});
+        }
+      }
+    }
+
+    if ((providers.includes('google') || u.firebaseUid) && cleanEmail) {
+      const subject = u.googleSub || u.firebaseUid || cleanEmail;
+      const exists = db.authIdentities.some(i => i.provider === 'google' && i.providerSubject === subject);
+      if (!exists) {
+        const ident = {
+          id: `ident_${hashIdentifier(`google:${subject}`).slice(0, 20)}`,
+          userId: u.id,
+          provider: 'google',
+          providerSubject: subject,
+          firebaseUid: u.firebaseUid || null,
+          email: cleanEmail,
+          emailVerified: true,
+          phoneNumber: null,
+          phoneVerified: false,
+          status: 'active',
+          verifiedAt: u.createdAt || nowIso,
+          linkedAt: u.createdAt || nowIso,
+          lastUsedAt: u.updatedAt || u.createdAt || nowIso,
+          createdAt: u.createdAt || nowIso
+        };
+        mergeIdentityRecord(ident);
+        if (persistBackfill) {
+          await persistCanonicalUserStrict(u).catch(() => {});
+          await persistAuthIdentityStrict(ident).catch(() => {});
+        }
+      }
+    }
+
+    const e164Phone = normalizePhoneLegacy(u.phone);
+    if ((providers.includes('phone') || e164Phone) && e164Phone) {
+      if (seenPhones.has(e164Phone) && seenPhones.get(e164Phone) !== u.id) {
+        const conflict = {
+          id: `conf_${hashIdentifier(`phone:${e164Phone}:${seenPhones.get(e164Phone)}:${u.id}`).slice(0, 16)}`,
+          conflictType: 'duplicate_phone',
+          identifier: e164Phone,
+          existingUserId: seenPhones.get(e164Phone),
+          conflictingUserId: u.id
+        };
+        db.identityConflicts.push(conflict);
+        await persistConflictAudit(conflict);
+        continue;
+      }
+      seenPhones.set(e164Phone, u.id);
+
+      const exists = db.authIdentities.some(i => i.provider === 'phone' && i.providerSubject === e164Phone);
+      if (!exists) {
+        const ident = {
+          id: `ident_${hashIdentifier(`phone:${e164Phone}`).slice(0, 20)}`,
+          userId: u.id,
+          provider: 'phone',
+          providerSubject: e164Phone,
+          firebaseUid: u.firebaseUid || null,
+          email: null,
+          emailVerified: false,
+          phoneNumber: e164Phone,
+          phoneVerified: Boolean(u.phoneVerified),
+          status: 'active',
+          verifiedAt: u.phoneVerified ? (u.createdAt || nowIso) : null,
+          linkedAt: u.createdAt || nowIso,
+          lastUsedAt: u.updatedAt || u.createdAt || nowIso,
+          createdAt: u.createdAt || nowIso
+        };
+        mergeIdentityRecord(ident);
+        if (persistBackfill) {
+          await persistCanonicalUserStrict(u).catch(() => {});
+          await persistAuthIdentityStrict(ident).catch(() => {});
+        }
+      }
+    }
+  }
+}
+
 export async function hydrateCloudDb({ force = false } = {}) {
   if (hydrated && !force) return db;
   if (hydrationPromise && !force) return hydrationPromise;
@@ -327,6 +496,11 @@ export async function hydrateCloudDb({ force = false } = {}) {
   hydrationPromise = (async () => {
     const mode = getPersistenceMode();
     if (mode === 'memory') {
+      if (isProductionFailClosed()) {
+        const err = new Error('SCRIPTORA cannot run in production without durable cloud persistence (SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY or DATABASE_URL).');
+        err.status = 503;
+        throw err;
+      }
       hydrated = true;
       return db;
     }
@@ -336,8 +510,21 @@ export async function hydrateCloudDb({ force = false } = {}) {
     }
 
     try {
-      const shards = await loadAllShards();
+      if (isProductionFailClosed()) {
+        const health = await verifyDurablePersistence();
+        if (!health.ok) {
+          const err = new Error(`Durable cloud persistence verification failed: ${health.reason || health.mode}`);
+          err.status = 503;
+          throw err;
+        }
+      }
 
+      const [shards, relAuth] = await Promise.all([
+        loadAllShards(),
+        loadRelationalAuthState()
+      ]);
+
+      // 1. Hydrate legacy/shard users first so workspace records never lose existing owners
       for (const item of shards.users || []) {
         const u = item.data;
         if (!u || !u.id) continue;
@@ -353,6 +540,56 @@ export async function hydrateCloudDb({ force = false } = {}) {
               ...(u.settings.storyboard || {})
             }
           };
+        }
+      }
+
+      // 2. Merge authoritative relational users, preserving passwordHash & existing attributes
+      for (const ru of relAuth.users || []) {
+        const idx = db.users.findIndex(x => x.id === ru.id);
+        if (idx !== -1) {
+          db.users[idx] = {
+            ...db.users[idx],
+            ...ru,
+            passwordHash: ru.passwordHash || db.users[idx].passwordHash || null
+          };
+        } else {
+          db.users.push(ru);
+        }
+        if (ru.settings) {
+          db.userSettings[ru.id] = {
+            ...createDefaultSettings(),
+            ...ru.settings,
+            storyboard: {
+              ...createDefaultSettings().storyboard,
+              ...(ru.settings.storyboard || {})
+            }
+          };
+        }
+      }
+
+      // 3. Hydrate identities from shards and relational identity registry
+      for (const item of shards.identities || []) {
+        mergeIdentityRecord(item.data);
+      }
+      for (const ri of relAuth.identities || []) {
+        mergeIdentityRecord(ri);
+      }
+
+      // 4. Hydrate active sessions & revoked JTIs
+      const nowMs = Date.now();
+      for (const item of shards.sessions || []) {
+        const s = item.data;
+        if (s && s.sessionId && new Date(s.expiresAt).getTime() > nowMs) {
+          const idx = db.authSessions.findIndex(x => x.sessionId === s.sessionId);
+          if (idx !== -1) db.authSessions[idx] = s;
+          else db.authSessions.push(s);
+        }
+      }
+      for (const rs of relAuth.sessions || []) {
+        if (rs && rs.sessionId && new Date(rs.expiresAt).getTime() > nowMs) {
+          const idx = db.authSessions.findIndex(x => x.sessionId === rs.sessionId);
+          if (idx !== -1) db.authSessions[idx] = rs;
+          else db.authSessions.push(rs);
         }
       }
 
@@ -393,10 +630,18 @@ export async function hydrateCloudDb({ force = false } = {}) {
         }
       }
 
+      // 5. Idempotently backfill any legacy users without identity records
+      await backfillLegacyUsersToIdentities(true);
+
       hydrated = true;
-      console.log(`[CloudStore:${mode}] Hydrated ${db.users.length} users, ${db.scripts.length} scripts, ${db.storyboards.length} storyboards.`);
+      console.log(`[CloudStore:${mode}|Identity:${relAuth.mode}] Hydrated ${db.users.length} users, ${db.authIdentities.length} identities, ${db.scripts.length} scripts.`);
     } catch (err) {
-      console.error('[CloudStore] Hydration warning:', err.message);
+      hydrationPromise = null;
+      console.error('[CloudStore] Hydration error:', err.message);
+      if (isProductionFailClosed()) {
+        hydrated = false;
+        throw err;
+      }
       hydrated = true;
     }
 

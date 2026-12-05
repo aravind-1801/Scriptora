@@ -21,7 +21,13 @@ import {
 } from './promptBuilder.js';
 import { getDataMode, isLocalMode, isCloudMode } from './dataMode.js';
 import { getInstallationIdSync } from './localDatabase.js';
-import { signOutFirebase } from './firebase.js';
+import {
+  signOutFirebase,
+  signInWithGoogleFirebase,
+  sendFirebasePhoneOtp,
+  confirmFirebasePhoneOtp,
+  clearPhoneRecaptcha
+} from './firebase.js';
 import * as localRepo from './localRepository.js';
 
 export {
@@ -88,6 +94,68 @@ function decodeJwtPayloadClientSide(token) {
   }
 }
 
+function getRefreshToken() {
+  if (typeof localStorage === 'undefined') return null;
+  return localStorage.getItem('scriptora_refresh_token') || null;
+}
+
+function saveAuthenticatedSessionBundle(res, fallbackToken = null) {
+  const user = res?.user || res;
+  const accessToken = res?.token || user?.token || fallbackToken || null;
+  const refreshToken = res?.refreshToken || user?.refreshToken || null;
+  clearLocalUserData();
+  if (accessToken && typeof localStorage !== 'undefined') {
+    localStorage.setItem('scriptora_auth_token', accessToken);
+  }
+  if (refreshToken && typeof localStorage !== 'undefined') {
+    localStorage.setItem('scriptora_refresh_token', refreshToken);
+  }
+  if (user && typeof localStorage !== 'undefined') {
+    const safeUser = { ...user };
+    delete safeUser.token;
+    delete safeUser.refreshToken;
+    localStorage.setItem('scriptora_user', JSON.stringify(safeUser));
+    return safeUser;
+  }
+  return null;
+}
+
+let refreshInFlight = null;
+
+export async function refreshAccessSession() {
+  if (isLocalMode()) return null;
+  const rt = getRefreshToken();
+  if (!rt) return null;
+  if (refreshInFlight) return refreshInFlight;
+
+  refreshInFlight = (async () => {
+    try {
+      const baseUrl = getApiBaseUrl();
+      const res = await fetch(`${baseUrl}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: rt })
+      });
+      if (!res.ok) {
+        clearLocalUserData();
+        return null;
+      }
+      const data = await res.json();
+      if (data?.user) {
+        return saveAuthenticatedSessionBundle(data);
+      }
+      clearLocalUserData();
+      return null;
+    } catch (_) {
+      return null;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+
+  return refreshInFlight;
+}
+
 async function request(endpoint, options = {}) {
   if (isLocalMode()) {
     const localErr = new Error('Cloud backend requests are disabled in Local Workspace mode.');
@@ -112,9 +180,25 @@ async function request(endpoint, options = {}) {
   try {
     const res = await fetch(url, config);
     if (!res.ok) {
+      if (
+        res.status === 401 &&
+        !options._retriedAfterRefresh &&
+        !cleanEndpoint.startsWith('/auth/') &&
+        getRefreshToken()
+      ) {
+        const refreshed = await refreshAccessSession();
+        if (refreshed) {
+          return await request(cleanEndpoint, { ...options, _retriedAfterRefresh: true });
+        }
+      }
+
       const errorData = await res.json().catch(() => ({}));
       const err = new Error(errorData.error || `HTTP error ${res.status}`);
       err.status = res.status;
+      if (errorData.code) err.code = errorData.code;
+      if (errorData.email) err.email = errorData.email;
+      if (errorData.existingProviders) err.existingProviders = errorData.existingProviders;
+      if (errorData.pendingLinkToken) err.pendingLinkToken = errorData.pendingLinkToken;
 
       if (res.status === 401) {
         clearLocalUserData();
@@ -147,9 +231,13 @@ export async function getCurrentUser() {
     return localRepo.isLocalSignedOutSync() ? null : profile;
   }
   const token = getAuthToken();
-  if (!token) {
+  const rt = getRefreshToken();
+  if (!token && !rt) {
     clearLocalUserData();
     return null;
+  }
+  if (!token && rt) {
+    return await refreshAccessSession();
   }
   try {
     const data = await request('/auth/me');
@@ -157,15 +245,20 @@ export async function getCurrentUser() {
       if (data.user && data.user.id) {
         localStorage.setItem('scriptora_user', JSON.stringify(data.user));
         return data.user;
-      } else {
-        clearLocalUserData();
-        return null;
       }
+    }
+    if (rt) {
+      const refreshed = await refreshAccessSession();
+      if (refreshed) return refreshed;
     }
     clearLocalUserData();
     return null;
   } catch (err) {
     if (err?.status === 401 || err?.status === 403 || !shouldFallbackToOfflineCache(err)) {
+      if (rt) {
+        const refreshed = await refreshAccessSession();
+        if (refreshed) return refreshed;
+      }
       clearLocalUserData();
       return null;
     }
@@ -225,12 +318,7 @@ export async function login(credentials) {
     body: JSON.stringify(credentials)
   });
   if (data?.user) {
-    clearLocalUserData();
-    if (data?.token || data?.user?.token) {
-      localStorage.setItem('scriptora_auth_token', data.token || data.user.token);
-    }
-    localStorage.setItem('scriptora_user', JSON.stringify(data.user));
-    return data.user;
+    return saveAuthenticatedSessionBundle(data);
   }
   throw new Error('Invalid login response from server');
 }
@@ -259,15 +347,83 @@ export async function googleLogin(payload = {}) {
     body: JSON.stringify({ ...payload, provider: 'google' })
   });
   if (data?.user) {
-    clearLocalUserData();
-    const token = data?.token || data?.user?.token || payload.token || payload.firebaseToken;
-    if (token) {
-      localStorage.setItem('scriptora_auth_token', token);
-    }
-    localStorage.setItem('scriptora_user', JSON.stringify(data.user));
-    return data.user;
+    return saveAuthenticatedSessionBundle(data, payload.token || payload.firebaseToken);
   }
   throw new Error('Google authentication failed');
+}
+
+export async function completePendingGoogleLink({ pendingLinkToken, password }) {
+  const data = await request('/auth/link/complete', {
+    method: 'POST',
+    body: JSON.stringify({ pendingLinkToken, password })
+  });
+  if (data?.user) {
+    return saveAuthenticatedSessionBundle(data);
+  }
+  throw new Error('Failed to complete Google account linking');
+}
+
+export async function getAccountConnections() {
+  if (isLocalMode()) {
+    const profile = await localRepo.getProfile();
+    return { connections: [], user: profile };
+  }
+  return await request('/auth/connections');
+}
+
+export async function linkGoogleAccount(payload = {}) {
+  const data = await request('/auth/link/google', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+  if (data?.user && typeof localStorage !== 'undefined') {
+    localStorage.setItem('scriptora_user', JSON.stringify(data.user));
+  }
+  return data;
+}
+
+export async function linkPhoneAccount(payload = {}) {
+  const data = await request('/auth/link/phone', {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+  if (data?.user && typeof localStorage !== 'undefined') {
+    localStorage.setItem('scriptora_user', JSON.stringify(data.user));
+  }
+  return data;
+}
+
+export async function linkPasswordAccount({ email, password }) {
+  const data = await request('/auth/link/password', {
+    method: 'POST',
+    body: JSON.stringify({ email, password })
+  });
+  if (data?.user && typeof localStorage !== 'undefined') {
+    localStorage.setItem('scriptora_user', JSON.stringify(data.user));
+  }
+  return data;
+}
+
+export async function changePassword({ currentPassword, newPassword }) {
+  const data = await request('/auth/password', {
+    method: 'POST',
+    body: JSON.stringify({ currentPassword, newPassword })
+  });
+  if (data?.user && typeof localStorage !== 'undefined') {
+    localStorage.setItem('scriptora_user', JSON.stringify(data.user));
+  }
+  return data;
+}
+
+export async function resetPasswordViaVerifiedIdentity({ email, firebaseToken, newPassword }) {
+  const data = await request('/auth/password-reset/verified', {
+    method: 'POST',
+    body: JSON.stringify({ email, firebaseToken, newPassword })
+  });
+  if (data?.user) {
+    return saveAuthenticatedSessionBundle(data);
+  }
+  throw new Error('Password recovery failed');
 }
 
 export async function register(data) {
@@ -291,12 +447,7 @@ export async function register(data) {
     body: JSON.stringify(data)
   });
   if (res?.user) {
-    clearLocalUserData();
-    if (res?.token || res?.user?.token) {
-      localStorage.setItem('scriptora_auth_token', res.token || res.user.token);
-    }
-    localStorage.setItem('scriptora_user', JSON.stringify(res.user));
-    return res.user;
+    return saveAuthenticatedSessionBundle(res);
   }
   throw new Error('Registration failed');
 }
@@ -309,8 +460,8 @@ export async function verifyOtp(phone) {
       ...existing,
       id: (existing.id && existing.id !== instId) ? existing.id : generateLocalAccountId(),
       deviceInstallationId: instId,
-      name: existing.name || 'Local Writer',
-      displayName: existing.displayName || existing.name || 'Local Writer',
+      name: (typeof phone === 'object' && phone?.name) || existing.name || 'Local Writer',
+      displayName: (typeof phone === 'object' && phone?.name) || existing.displayName || existing.name || 'Local Writer',
       phone: typeof phone === 'object' ? phone.phone : phone,
       mode: 'local'
     };
@@ -322,12 +473,7 @@ export async function verifyOtp(phone) {
     body: JSON.stringify(typeof phone === 'object' ? phone : { phone })
   });
   if (res?.user) {
-    clearLocalUserData();
-    if (res?.token || res?.user?.token) {
-      localStorage.setItem('scriptora_auth_token', res.token || res.user.token);
-    }
-    localStorage.setItem('scriptora_user', JSON.stringify(res.user));
-    return res.user;
+    return saveAuthenticatedSessionBundle(res);
   }
   throw new Error('OTP verification failed');
 }
@@ -335,6 +481,7 @@ export async function verifyOtp(phone) {
 export function clearLocalUserData() {
   if (typeof localStorage === 'undefined') return;
   localStorage.removeItem('scriptora_auth_token');
+  localStorage.removeItem('scriptora_refresh_token');
   localStorage.removeItem('scriptora_token');
 
   // In local-first mode, auth/session reset must NEVER delete IndexedDB workspace data.
@@ -401,8 +548,12 @@ export async function signOut() {
     return { success: true, mode: 'local', workspacePreserved: true, signedOut: true };
   }
   try {
-    if (getAuthToken()) {
-      await request('/auth/logout', { method: 'POST' });
+    const rt = getRefreshToken();
+    if (getAuthToken() || rt) {
+      await request('/auth/logout', {
+        method: 'POST',
+        body: JSON.stringify({ refreshToken: rt || undefined })
+      });
     }
   } catch (err) {
     console.warn('Server logout notice:', err.message);

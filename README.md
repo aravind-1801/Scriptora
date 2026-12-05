@@ -2,7 +2,9 @@
 
 SCRIPTORA is a browser-based screenwriting, narrative intelligence, pre-production planning, and storyboard studio web application.
 
-By default (`VITE_DATA_MODE=local`), SCRIPTORA runs in **Local-First Workspace Mode**: every browser profile maintains its own completely isolated, persistent workspace stored in IndexedDB (`scriptora_local_v1`) with multi-tab `BroadcastChannel` synchronization and zero cross-device or cross-account cloud data sharing.
+SCRIPTORA is a browser-based screenwriting, narrative intelligence, pre-production planning, and storyboard studio web application.
+
+In production on GitHub Pages (`.github/workflows/deploy.yml`), SCRIPTORA builds with `VITE_DATA_MODE=cloud` connected to the Render backend API (`https://scriptora-vbxx.onrender.com/api`) for permanent multi-provider user accounts (**Email & Password**, **Google Authentication**, and **Firebase Phone OTP**). When running locally without `VITE_DATA_MODE=cloud`, it also supports **Local-First Workspace Mode** (`VITE_DATA_MODE=local`) backed by browser IndexedDB (`scriptora_local_v1`).
 
 ## Key Features
 
@@ -16,29 +18,31 @@ By default (`VITE_DATA_MODE=local`), SCRIPTORA runs in **Local-First Workspace M
 
 - **Frontend**: Vanilla ES Modules, Vite, Tailwind CSS, IndexedDB (`scriptora_local_v1`), Web Crypto API, PDF export utilities
 - **Storyboard Generation**: Pollinations FLUX.1 image endpoint (`image.pollinations.ai`) persisted locally as binary `Blob` records
-- **Optional Cloud Backend** *(inactive by default unless `VITE_DATA_MODE=cloud`)*: Node.js (`backend/`), Firebase Auth / Firestore / Realtime Database, Supabase Storage, PostgreSQL (`pg`)
-- **Deployment**: GitHub Pages (`.github/workflows/deploy.yml` builds with `VITE_DATA_MODE=local`), optional Render (`render.yaml`)
+- **Permanent Multi-Provider Accounts (`VITE_DATA_MODE=cloud`)**: Canonical user accounts with durable relational provider linking across Email/Password (`scrypt`), Firebase Google Sign-In, and Firebase Phone OTP, plus explicit conflict-safe account linking and rotated refresh-token sessions.
+- **Cloud Backend & Persistence**: Node.js (`backend/`), Supabase Storage / PostgreSQL (`pg`), and Firebase Auth ID token verification (`scriptora-1801`).
+- **Deployment**: GitHub Pages (`.github/workflows/deploy.yml` builds with `VITE_DATA_MODE=cloud`), Render Web Service (`render.yaml`).
 
 ## Project Structure
 
 ```text
 SCRIPTORA/
-├── .github/workflows/    # GitHub Pages build & deploy workflow (VITE_DATA_MODE=local)
-├── backend/              # Optional Node.js API server for VITE_DATA_MODE=cloud
+├── .github/workflows/    # GitHub Pages build & deploy workflow (VITE_DATA_MODE=cloud)
+├── backend/              # Node.js API server & canonical auth registry
 │   ├── app/              # Server routes, auth, storage, and services
+│   ├── db/               # PostgreSQL schema & 001_canonical_auth_accounts.sql migration
 │   └── tests/            # Backend unit and isolation tests
 ├── frontend/             # Vite + Tailwind CSS frontend application
-│   ├── .env.example      # Frontend environment template (defaults VITE_DATA_MODE=local)
+│   ├── .env.example      # Frontend environment template (VITE_DATA_MODE, VITE_API_URL, Firebase)
 │   └── src/
 │       ├── assets/       # Static visual assets
 │       ├── components/   # Reusable UI header, nav, and toast components
 │       ├── screens/      # Editor, workspace, production, storyboard, intelligence, profile
-│       ├── services/     # dataMode, localDatabase, localRepository, localBackup, api, pdfExport
+│       ├── services/     # dataMode, firebase, localDatabase, localRepository, api, pdfExport
 │       ├── state/        # Application state store
 │       └── utils/        # Prompt/style helpers, popup positioning, brand assets
-├── tests/                # Verification scripts for editor, storyboard, and local isolation
+├── tests/                # Verification scripts for auth, editor, storyboard, and local isolation
 ├── package.json          # Root scripts (dev:frontend, dev:backend, build, test:backend)
-└── render.yaml           # Optional Render Web Service blueprint
+└── render.yaml           # Render Web Service blueprint
 ```
 
 ## Getting Started
@@ -89,14 +93,16 @@ npm run test:backend
 node tests/test-local-indexeddb-mode.mjs
 ```
 
-### Optional Cloud Mode
+### Cloud Production Setup (`VITE_DATA_MODE=cloud`)
 
-To run the optional backend server alongside a `VITE_DATA_MODE=cloud` frontend:
+To run the backend server alongside a `VITE_DATA_MODE=cloud` frontend:
 
 ```bash
 cp backend/.env.example backend/.env
 npm run dev:backend
 ```
+
+For relational canonical identity persistence (`scriptora_users`, `scriptora_auth_identities`, `scriptora_sessions`, `scriptora_identity_conflicts`), apply [`backend/db/migrations/001_canonical_auth_accounts.sql`](backend/db/migrations/001_canonical_auth_accounts.sql) in the Supabase SQL Editor (or against `AUTH_DATABASE_URL` / `DATABASE_URL`) and configure Supabase Storage (`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`) or Postgres in Render.
 
 ## Backup & Data Portability
 

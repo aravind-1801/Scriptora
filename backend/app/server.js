@@ -79,7 +79,12 @@ async function getAuthUser(req, allowFallback = true) {
 
 function sendError(res, err, fallbackStatus = 400) {
   const status = err?.status || (err?.message && /^Unauthorized/i.test(err.message) ? 403 : fallbackStatus);
-  return sendJson(res, status, { error: err?.message || 'Request failed' });
+  const payload = { error: err?.message || 'Request failed' };
+  if (err?.code) payload.code = err.code;
+  if (err?.email) payload.email = err.email;
+  if (err?.existingProviders) payload.existingProviders = err.existingProviders;
+  if (err?.pendingLinkToken) payload.pendingLinkToken = err.pendingLinkToken;
+  return sendJson(res, status, payload);
 }
 
 export const server = http.createServer(async (req, res) => {
@@ -130,7 +135,7 @@ export const server = http.createServer(async (req, res) => {
     if (pathname === '/auth/register' && method === 'POST') {
       const body = await readBody(req);
       try {
-        const user = authService.register(body);
+        const user = await authService.register(body);
         return sendJson(res, 201, { user });
       } catch (err) {
         return sendError(res, err, 400);
@@ -145,8 +150,106 @@ export const server = http.createServer(async (req, res) => {
         return sendError(res, err, 400);
       }
     }
+    if (pathname === '/auth/refresh' && method === 'POST') {
+      const body = await readBody(req);
+      try {
+        const user = await authService.refreshSession(body.refreshToken);
+        return sendJson(res, 200, { user });
+      } catch (err) {
+        return sendError(res, err, 401);
+      }
+    }
+    if (pathname === '/auth/link/complete' && method === 'POST') {
+      const body = await readBody(req);
+      try {
+        const user = await authService.completePendingGoogleLink(body);
+        return sendJson(res, 200, { user });
+      } catch (err) {
+        return sendError(res, err, 400);
+      }
+    }
+    if (pathname === '/auth/connections' && method === 'GET') {
+      const currentUser = await getAuthUser(req, true);
+      if (!currentUser) {
+        return sendJson(res, 401, { error: 'Authentication required' });
+      }
+      return sendJson(res, 200, {
+        connections: authService.getUserConnectedIdentities(currentUser.id),
+        user: authService.getCurrentUser(currentUser)
+      });
+    }
+    if (pathname === '/auth/link/google' && method === 'POST') {
+      const currentUser = await getAuthUser(req, true);
+      if (!currentUser) {
+        return sendJson(res, 401, { error: 'Authentication required' });
+      }
+      const body = await readBody(req);
+      try {
+        const user = await authService.linkGoogleToUser(currentUser, body);
+        return sendJson(res, 200, { user, connections: authService.getUserConnectedIdentities(user.id) });
+      } catch (err) {
+        return sendError(res, err, 400);
+      }
+    }
+    if (pathname === '/auth/link/phone' && method === 'POST') {
+      const currentUser = await getAuthUser(req, true);
+      if (!currentUser) {
+        return sendJson(res, 401, { error: 'Authentication required' });
+      }
+      const body = await readBody(req);
+      try {
+        const user = await authService.linkPhoneToUser(currentUser, body);
+        return sendJson(res, 200, { user, connections: authService.getUserConnectedIdentities(user.id) });
+      } catch (err) {
+        return sendError(res, err, 400);
+      }
+    }
+    if (pathname === '/auth/link/password' && method === 'POST') {
+      const currentUser = await getAuthUser(req, true);
+      if (!currentUser) {
+        return sendJson(res, 401, { error: 'Authentication required' });
+      }
+      const body = await readBody(req);
+      try {
+        const user = await authService.linkPasswordToUser(currentUser, body);
+        return sendJson(res, 200, { user, connections: authService.getUserConnectedIdentities(user.id) });
+      } catch (err) {
+        return sendError(res, err, 400);
+      }
+    }
+    if (pathname === '/auth/password' && method === 'POST') {
+      const currentUser = await getAuthUser(req, true);
+      if (!currentUser) {
+        return sendJson(res, 401, { error: 'Authentication required' });
+      }
+      const body = await readBody(req);
+      try {
+        const user = await authService.changePassword(currentUser, body);
+        return sendJson(res, 200, { user });
+      } catch (err) {
+        return sendError(res, err, 400);
+      }
+    }
+    if (pathname === '/auth/password-reset/verified' && method === 'POST') {
+      const body = await readBody(req);
+      try {
+        const user = await authService.resetPasswordViaVerifiedIdentity(body);
+        return sendJson(res, 200, { user });
+      } catch (err) {
+        return sendError(res, err, 400);
+      }
+    }
     if (pathname === '/auth/logout' && method === 'POST') {
-      const result = await authService.signOut(req.headers['authorization']);
+      const body = await readBody(req);
+      const result = await authService.signOut(req.headers['authorization'], body?.refreshToken);
+      return sendJson(res, 200, result);
+    }
+    if (pathname === '/auth/logout-all' && method === 'POST') {
+      const currentUser = await getAuthUser(req, true);
+      if (!currentUser) {
+        return sendJson(res, 401, { error: 'Authentication required' });
+      }
+      const result = await authService.signOutAll(currentUser);
       return sendJson(res, 200, result);
     }
     if ((pathname === '/auth/delete-account' && method === 'POST') || (pathname === '/auth/account' && method === 'DELETE')) {
@@ -762,8 +865,12 @@ export const server = http.createServer(async (req, res) => {
       const user = await getAuthUser(req, true);
       if (!user) return sendJson(res, 401, { error: 'Authentication required' });
       const body = await readBody(req);
-      const updated = authService.updateProfile(body, user);
-      return sendJson(res, 200, { profile: updated });
+      try {
+        const updated = await authService.updateProfile(body, user);
+        return sendJson(res, 200, { profile: updated });
+      } catch (err) {
+        return sendError(res, err, err.status || 400);
+      }
     }
     if (pathname === '/settings' && method === 'GET') {
       const user = await getAuthUser(req, true);
@@ -1594,6 +1701,12 @@ server.on('error', (err) => {
 });
 
 export function startServer(port = PORT, host = '0.0.0.0') {
+  if (process.env.NODE_ENV === 'production') {
+    ensureDbReady().catch((err) => {
+      console.error('[SCRIPTORA Backend] FATAL: Production durable cloud persistence check failed:', err.message);
+      process.exit(1);
+    });
+  }
   return server.listen(port, host, () => {
     console.log(`[SCRIPTORA Backend] Production server active at http://${host}:${port} (Node ${process.version}, PID ${process.pid})`);
   });

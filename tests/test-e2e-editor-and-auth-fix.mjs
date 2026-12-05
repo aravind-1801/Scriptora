@@ -285,7 +285,30 @@ async function runTests() {
     assert.ok(tabletLocInit.includes('/auth'), `Fresh tablet must open on /auth, got ${tabletLocInit}`);
     const tabletHasSignIn = await cdpTablet.evaluate(`Boolean(document.getElementById('form-signin'))`);
     assert.ok(tabletHasSignIn, 'Fresh tablet must render Sign In form');
-    console.log('✓ 1. Fresh device starts strictly unauthenticated on /auth');
+    const authUiAudit = await cdpTablet.evaluate(`(() => {
+      const hasGoogleSignIn = Boolean(document.getElementById('btn-google-login'));
+      document.getElementById('tab-create')?.click();
+      const hasGoogleRegister = Boolean(document.getElementById('btn-google-register'));
+      document.getElementById('tab-otp')?.click();
+      const otpCountry = document.getElementById('otp-country-code')?.value;
+      const hasSendOtp = Boolean(document.getElementById('btn-send-otp'));
+      const hasRecaptcha = Boolean(document.getElementById('recaptcha-container'));
+      document.getElementById('tab-signin')?.click();
+      document.getElementById('btn-forgot-pw')?.click();
+      const recoveryVisible = !document.getElementById('flow-recovery')?.classList.contains('hidden');
+      document.getElementById('btn-recovery-back')?.click();
+      return { hasGoogleSignIn, hasGoogleRegister, otpCountry, hasSendOtp, hasRecaptcha, recoveryVisible };
+    })()`);
+    assert.ok(
+      authUiAudit.hasGoogleSignIn &&
+      authUiAudit.hasGoogleRegister &&
+      authUiAudit.otpCountry === '+91' &&
+      authUiAudit.hasSendOtp &&
+      authUiAudit.hasRecaptcha &&
+      authUiAudit.recoveryVisible,
+      `Multi-provider auth UI elements must all be present (${JSON.stringify(authUiAudit)})`
+    );
+    console.log('✓ 1. Fresh device starts strictly unauthenticated on /auth with Google Create-ID, 2-stage +91 Phone OTP & Recovery UI');
 
     // ------------------------------------------------------------------
     // TEST B: Aravind registers on Phone -> creates screenplay
@@ -506,6 +529,19 @@ async function runTests() {
     assert.ok(tabletOldToken, 'Tablet must hold signed JWT before Sign Out');
     await cdpTablet.evaluate(`window.scriptoraRouter.navigate('/profile')`);
     await waitForCondition(cdpTablet, `document.getElementById('btn-trigger-signout')`, 8000);
+    const profileConnAudit = await cdpTablet.evaluate(`(() => ({
+      hasGoogleLinkBtn: Boolean(document.getElementById('btn-link-google-account')),
+      hasPhoneLinkBtn: Boolean(document.getElementById('btn-link-phone-account')),
+      hasConnectionsSection: document.body.innerText.toUpperCase().includes('ACCOUNT CONNECTIONS'),
+      hasCanonicalId: Boolean(document.querySelector('[title="Canonical SCRIPTORA Account ID"]')?.textContent?.trim())
+    }))()`);
+    assert.ok(
+      profileConnAudit.hasGoogleLinkBtn &&
+      profileConnAudit.hasPhoneLinkBtn &&
+      profileConnAudit.hasConnectionsSection &&
+      profileConnAudit.hasCanonicalId,
+      `Profile must render Account Connections UI and canonical Account ID (${JSON.stringify(profileConnAudit)})`
+    );
     await cdpTablet.evaluate(`document.getElementById('btn-trigger-signout').click()`);
     await waitForCondition(cdpTablet, `!document.getElementById('action-modal').classList.contains('hidden')`, 5000);
     await cdpTablet.evaluate(`document.getElementById('action-modal-confirm').click()`);

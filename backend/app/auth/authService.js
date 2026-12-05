@@ -1,11 +1,13 @@
 /**
- * SCRIPTORA Authentication & Cryptographic Authorization Service
+ * SCRIPTORA Canonical Authentication, Provider Identity Registry & Authorization Service
  *
- * - Real salted scrypt password hashing for email/password accounts
- * - Cryptographically signed HS256 session JWTs (with strict expiry enforcement)
- * - Cryptographic RS256 Firebase ID Token verification (Google x509 certs)
- * - Server-side Google OAuth token verification (tokeninfo / userinfo)
- * - Zero test-token / session fallback allowed in production or STRICT_AUTH mode
+ * - Single permanent canonical SCRIPTORA user ID per registered person
+ * - Explicit provider identity registry supporting Email/Password, Google, and Phone OTP
+ * - Safe salted scrypt password hashing
+ * - Cryptographically signed HS256 session JWTs with unique session IDs (jti) + rotated refresh tokens
+ * - Pure cryptographic RS256 Firebase ID Token verification (Google x509 certs)
+ * - Conflict-safe explicit account linking & recovery (zero silent merges across accounts)
+ * - Fail-closed durable cloud persistence in production (never in-memory fallback)
  */
 
 import crypto from 'crypto';
@@ -19,8 +21,17 @@ import {
   deleteShard
 } from '../models/db.js';
 import { hashIdentifier } from '../db/cloudStore.js';
+import {
+  persistCanonicalUserStrict,
+  persistAuthIdentityStrict,
+  persistNewAccountAtomic,
+  persistSessionRecordStrict,
+  deleteAccountFromRegistryStrict
+} from '../db/identityStore.js';
 
-const TOKEN_TTL_SECONDS = 7 * 24 * 3600; // 7 days
+const ACCESS_TOKEN_TTL_SECONDS = 7 * 24 * 3600; // 7 days access token TTL with server revocation check
+const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 3600; // 30 days rotating refresh session
+const PENDING_LINK_TTL_SECONDS = 10 * 60; // 10 minutes for pending account link confirmation
 
 function isStrictAuth() {
   return process.env.NODE_ENV === 'production' || process.env.STRICT_AUTH === 'true';
@@ -32,9 +43,40 @@ function getJwtSecret() {
     return secret.trim();
   }
   if (isStrictAuth() && process.env.NODE_ENV === 'production') {
-    console.warn('[authService] WARNING: JWT_SECRET not set in production environment!');
+    throw Object.assign(new Error('JWT_SECRET must be configured with at least 16 characters in production.'), { status: 503 });
   }
   return secret || 'scriptora-local-dev-jwt-secret-change-in-production';
+}
+
+export function normalizeEmail(email) {
+  if (!email || typeof email !== 'string') return null;
+  const clean = email.trim().toLowerCase();
+  if (!clean || !clean.includes('@')) return null;
+  if (clean.endsWith('@phone.scriptora.studio')) return null;
+  return clean;
+}
+
+export function normalizePhoneE164(phone, defaultCountryCode = '+91') {
+  if (!phone || typeof phone !== 'string') return null;
+  const trimmed = phone.trim();
+  if (!trimmed) return null;
+  const stripped = trimmed.replace(/[\s().-]/g, '');
+  let e164 = '';
+  if (stripped.startsWith('+')) {
+    e164 = `+${stripped.slice(1).replace(/\D/g, '')}`;
+  } else {
+    const digits = stripped.replace(/\D/g, '');
+    if (!digits) return null;
+    if (digits.length === 10 && defaultCountryCode) {
+      e164 = `${defaultCountryCode}${digits}`;
+    } else if (digits.length >= 7 && digits.length <= 15) {
+      e164 = `+${digits}`;
+    } else {
+      return null;
+    }
+  }
+  if (!/^\+[1-9]\d{6,14}$/.test(e164)) return null;
+  return e164;
 }
 
 export function hashPassword(password) {
@@ -57,15 +99,20 @@ export function verifyPassword(password, storedHash) {
   }
 }
 
-export function signSessionJwt(user, expiresInSec = TOKEN_TTL_SECONDS) {
+function hashToken(raw) {
+  return crypto.createHash('sha256').update(String(raw)).digest('hex');
+}
+
+export function signSessionJwt(user, expiresInSec = ACCESS_TOKEN_TTL_SECONDS, sessionIdOverride = null) {
   const nowSec = Math.floor(Date.now() / 1000);
+  const jti = sessionIdOverride || crypto.randomUUID();
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
   const payload = Buffer.from(JSON.stringify({
     sub: user.id,
     uid: user.id,
     email: user.email || '',
     name: user.name || user.displayName || 'Writer',
-    jti: crypto.randomUUID(),
+    jti,
     iss: 'scriptora-api',
     iat: nowSec,
     exp: nowSec + expiresInSec
@@ -113,23 +160,73 @@ export function verifySessionJwt(token) {
     const nowSec = Math.floor(Date.now() / 1000);
 
     if (payload.iss !== 'scriptora-api') return null;
+    if (payload.purpose) return null; // Reject pendingLinkTokens from acting as session tokens
     if (!payload.sub || typeof payload.sub !== 'string') return null;
     if (!payload.exp || payload.exp <= nowSec) return null;
     if (payload.iat && payload.iat > nowSec + 300) return null;
     if (payload.jti && db.revokedTokens && db.revokedTokens[payload.jti]) {
       return null;
     }
+    if (payload.jti && Array.isArray(db.authSessions)) {
+      const sess = db.authSessions.find(s => s.sessionId === payload.jti);
+      if (sess && sess.revokedAt) {
+        return null;
+      }
+    }
 
-    // Always require a persisted, non-deleted user record
-    const existing = db.users.find(u => u.id === payload.sub);
+    const existing = db.users.find(u => u.id === payload.sub && u.accountStatus !== 'deleted');
     if (existing) {
       return sanitizeUser(existing);
     }
-
     return null;
   } catch {
     return null;
   }
+}
+
+function signPendingLinkToken(claims) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(JSON.stringify({
+    purpose: 'link_google',
+    email: claims.email,
+    providerSubject: claims.providerSubject,
+    firebaseUid: claims.firebaseUid || null,
+    name: claims.name || '',
+    avatarUrl: claims.avatarUrl || '',
+    iss: 'scriptora-api',
+    iat: nowSec,
+    exp: nowSec + PENDING_LINK_TTL_SECONDS
+  })).toString('base64url');
+  const signingInput = `${header}.${payload}`;
+  const sig = crypto.createHmac('sha256', getJwtSecret()).update(signingInput).digest('base64url');
+  return `${signingInput}.${sig}`;
+}
+
+function verifyPendingLinkToken(token) {
+  const payload = decodeSignedJwtPayload(token);
+  if (!payload) return null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (payload.purpose !== 'link_google' || !payload.exp || payload.exp <= nowSec) return null;
+  if (!payload.providerSubject || !payload.email) return null;
+  return payload;
+}
+
+export function getUserConnectedIdentities(userId) {
+  if (!userId) return [];
+  return (db.authIdentities || [])
+    .filter(i => i.userId === userId && i.status === 'active')
+    .map(i => ({
+      id: i.id,
+      provider: i.provider,
+      email: i.email || null,
+      emailVerified: Boolean(i.emailVerified),
+      phoneNumber: i.phoneNumber || null,
+      phoneVerified: Boolean(i.phoneVerified),
+      verifiedAt: i.verifiedAt || null,
+      linkedAt: i.linkedAt || i.createdAt || null,
+      lastUsedAt: i.lastUsedAt || null
+    }));
 }
 
 export function sanitizeUser(user) {
@@ -139,6 +236,16 @@ export function sanitizeUser(user) {
   delete safe.password;
   if (!safe.uid && safe.id) safe.uid = safe.id;
   if (!safe.id && safe.uid) safe.id = safe.uid;
+  const conns = getUserConnectedIdentities(safe.id);
+  if (conns.length > 0) {
+    safe.connectedIdentities = conns;
+    const provs = new Set(Array.isArray(safe.authProviders) ? safe.authProviders : []);
+    conns.forEach(c => provs.add(c.provider));
+    safe.authProviders = [...provs];
+  } else if (!Array.isArray(safe.authProviders)) {
+    safe.authProviders = [];
+  }
+  safe.hasPassword = Boolean(user.passwordHash);
   return safe;
 }
 
@@ -151,77 +258,251 @@ function buildInitials(name, email) {
   return source.slice(0, 2).toUpperCase() || 'W';
 }
 
-function findUserByEmail(email) {
-  if (!email) return null;
-  const clean = String(email).trim().toLowerCase();
-  return db.users.find(u => (u.email || '').toLowerCase() === clean) || null;
+function findUserById(userId) {
+  if (!userId) return null;
+  return db.users.find(u => u.id === userId && u.accountStatus !== 'deleted') || null;
 }
 
-function upsertUserRecord(baseData) {
-  const cleanEmail = (baseData.email || '').trim().toLowerCase();
-  let existing = cleanEmail ? findUserByEmail(cleanEmail) : null;
-  if (!existing && baseData.id) {
-    existing = db.users.find(u => u.id === baseData.id || u.firebaseUid === baseData.id) || null;
+function findUserByEmail(email) {
+  const clean = normalizeEmail(email);
+  if (!clean) return null;
+  const ident = (db.authIdentities || []).find(
+    i => i.status === 'active' && (i.email || '').toLowerCase() === clean
+  );
+  if (ident) {
+    const u = findUserById(ident.userId);
+    if (u) return u;
   }
+  return db.users.find(u => u.accountStatus !== 'deleted' && (u.email || '').toLowerCase() === clean) || null;
+}
 
-  if (existing) {
-    if (baseData.firebaseUid && !existing.firebaseUid) existing.firebaseUid = baseData.firebaseUid;
-    if (baseData.name && (!existing.name || existing.name === 'Writer')) existing.name = baseData.name;
-    if (baseData.displayName && !existing.displayName) existing.displayName = baseData.displayName;
-    if (baseData.avatarUrl && !existing.avatarUrl) existing.avatarUrl = baseData.avatarUrl;
-    if (baseData.provider && !existing.authProviders?.includes(baseData.provider)) {
-      existing.authProviders = [...(existing.authProviders || []), baseData.provider];
-    }
-    if (baseData.passwordHash && !existing.passwordHash) {
-      existing.passwordHash = baseData.passwordHash;
-    }
-    existing.updatedAt = new Date().toISOString();
-    persistUserState(existing);
-    return existing;
+function findUserByPhone(e164Phone) {
+  const clean = normalizePhoneE164(e164Phone);
+  if (!clean) return null;
+  const ident = (db.authIdentities || []).find(
+    i => i.provider === 'phone' && i.status === 'active' && (i.phoneNumber === clean || i.providerSubject === clean)
+  );
+  if (ident) {
+    const u = findUserById(ident.userId);
+    if (u) return u;
   }
+  return db.users.find(u => u.accountStatus !== 'deleted' && normalizePhoneE164(u.phone) === clean) || null;
+}
 
-  const deterministicId = baseData.id ||
-    (cleanEmail ? `user-${hashIdentifier(cleanEmail).slice(0, 16)}` : `user-${crypto.randomUUID().slice(0, 16)}`);
-  const name = baseData.name || (cleanEmail ? cleanEmail.split('@')[0] : 'Writer');
+function findIdentity(provider, providerSubject, firebaseUid = null) {
+  if (!provider) return null;
+  return (db.authIdentities || []).find(i =>
+    i.status === 'active' &&
+    i.provider === provider &&
+    ((providerSubject && i.providerSubject === providerSubject) ||
+     (firebaseUid && i.firebaseUid && i.firebaseUid === firebaseUid))
+  ) || null;
+}
+
+async function issueSessionBundle(user, provider = 'email', deviceLabel = '') {
+  const sessionId = crypto.randomUUID();
+  const refreshToken = crypto.randomBytes(32).toString('base64url');
+  const now = Date.now();
+  const expiresAtIso = new Date(now + REFRESH_TOKEN_TTL_SECONDS * 1000).toISOString();
+  const accessToken = signSessionJwt(user, ACCESS_TOKEN_TTL_SECONDS, sessionId);
+  const accessExpiresAt = new Date(now + ACCESS_TOKEN_TTL_SECONDS * 1000).toISOString();
+
+  const sessionRec = {
+    sessionId,
+    userId: user.id,
+    refreshTokenHash: hashToken(refreshToken),
+    provider,
+    deviceLabel: deviceLabel || '',
+    expiresAt: expiresAtIso,
+    revokedAt: null,
+    createdAt: new Date(now).toISOString(),
+    lastUsedAt: new Date(now).toISOString()
+  };
+
+  if (!Array.isArray(db.authSessions)) db.authSessions = [];
+  db.authSessions.push(sessionRec);
+  await persistSessionRecordStrict(sessionRec);
+
+  const safeUser = sanitizeUser(user);
+  return {
+    ...safeUser,
+    token: accessToken,
+    refreshToken,
+    sessionId,
+    expiresAt: accessExpiresAt
+  };
+}
+
+async function createCanonicalAccountWithIdentity({
+  idOverride = null,
+  name = '',
+  displayName = '',
+  email = null,
+  emailVerified = false,
+  phone = null,
+  phoneVerified = false,
+  avatarUrl = '',
+  role = 'Writer',
+  passwordHash = null,
+  provider,
+  providerSubject,
+  firebaseUid = null
+}) {
+  const cleanEmail = normalizeEmail(email);
+  const cleanPhone = normalizePhoneE164(phone);
+  const nowIso = new Date().toISOString();
+
+  const canonicalId = idOverride || `user_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+  const resolvedName = (name || displayName || (cleanEmail ? cleanEmail.split('@')[0] : 'Writer')).trim();
 
   const newUser = {
-    id: deterministicId,
-    uid: deterministicId,
-    firebaseUid: baseData.firebaseUid || null,
-    name,
-    displayName: baseData.displayName || name,
-    email: cleanEmail || `${deterministicId}@scriptora.studio`,
-    phone: baseData.phone || null,
-    headline: baseData.headline || 'Screenwriter',
-    role: baseData.role || 'Writer',
-    bio: baseData.bio || '',
-    location: baseData.location || '',
-    badge: baseData.badge || 'Member Pro',
-    initials: baseData.initials || buildInitials(name, cleanEmail),
-    avatarUrl: baseData.avatarUrl || '',
-    provider: baseData.provider || 'email',
-    authProviders: baseData.provider ? [baseData.provider] : ['email'],
-    passwordHash: baseData.passwordHash || null,
+    id: canonicalId,
+    uid: canonicalId,
+    firebaseUid: firebaseUid || null,
+    name: resolvedName,
+    displayName: (displayName || resolvedName).trim(),
+    email: cleanEmail,
+    emailVerified: Boolean(emailVerified),
+    phone: cleanPhone,
+    phoneVerified: Boolean(phoneVerified),
+    headline: 'Screenwriter',
+    role: role || 'Writer',
+    bio: '',
+    location: '',
+    badge: 'Member Pro',
+    initials: buildInitials(resolvedName, cleanEmail || cleanPhone || 'W'),
+    avatarUrl: avatarUrl || '',
+    provider,
+    authProviders: [provider],
+    passwordHash: passwordHash || null,
     settings: createDefaultSettings(),
     stats: { drafts: 0, coAuthors: 0, healthIndex: '100%' },
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString()
+    accountStatus: 'active',
+    createdAt: nowIso,
+    updatedAt: nowIso
   };
+
+  const identity = {
+    id: `ident_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
+    userId: canonicalId,
+    provider,
+    providerSubject,
+    firebaseUid: firebaseUid || null,
+    email: cleanEmail,
+    emailVerified: Boolean(emailVerified),
+    phoneNumber: cleanPhone,
+    phoneVerified: Boolean(phoneVerified),
+    status: 'active',
+    verifiedAt: (emailVerified || phoneVerified) ? nowIso : null,
+    linkedAt: nowIso,
+    lastUsedAt: nowIso,
+    createdAt: nowIso
+  };
+
+  // Persist atomically first — in production, throw before committing in-memory!
+  await persistNewAccountAtomic(newUser, identity);
 
   db.users.push(newUser);
   db.userSettings[newUser.id] = newUser.settings;
-  persistUserState(newUser);
-  return newUser;
+  if (!Array.isArray(db.authIdentities)) db.authIdentities = [];
+  db.authIdentities.push(identity);
+
+  return { user: newUser, identity };
+}
+
+async function attachIdentityToUser(user, {
+  provider,
+  providerSubject,
+  firebaseUid = null,
+  email = null,
+  emailVerified = false,
+  phoneNumber = null,
+  phoneVerified = false
+}) {
+  const cleanEmail = normalizeEmail(email);
+  const cleanPhone = normalizePhoneE164(phoneNumber);
+  const nowIso = new Date().toISOString();
+
+  const existingBySub = findIdentity(provider, providerSubject, firebaseUid);
+  if (existingBySub) {
+    if (existingBySub.userId !== user.id) {
+      const err = new Error(`This ${provider} identity is already connected to another SCRIPTORA account.`);
+      err.status = 409;
+      err.code = 'IDENTITY_ALREADY_LINKED_TO_OTHER_USER';
+      throw err;
+    }
+    existingBySub.lastUsedAt = nowIso;
+    if (firebaseUid && !existingBySub.firebaseUid) existingBySub.firebaseUid = firebaseUid;
+    if (cleanEmail && !existingBySub.email) existingBySub.email = cleanEmail;
+    if (emailVerified) existingBySub.emailVerified = true;
+    if (cleanPhone && !existingBySub.phoneNumber) existingBySub.phoneNumber = cleanPhone;
+    if (phoneVerified) existingBySub.phoneVerified = true;
+    await persistAuthIdentityStrict(existingBySub);
+    return existingBySub;
+  }
+
+  if (provider === 'phone' && cleanPhone) {
+    const phoneConflict = findUserByPhone(cleanPhone);
+    if (phoneConflict && phoneConflict.id !== user.id) {
+      const err = new Error('This mobile number is already registered to another SCRIPTORA account.');
+      err.status = 409;
+      err.code = 'PHONE_ALREADY_IN_USE';
+      throw err;
+    }
+  }
+
+  if ((provider === 'google' || provider === 'email') && cleanEmail) {
+    const emailConflict = findUserByEmail(cleanEmail);
+    if (emailConflict && emailConflict.id !== user.id) {
+      const err = new Error('This email address is already registered to another SCRIPTORA account.');
+      err.status = 409;
+      err.code = 'EMAIL_ALREADY_IN_USE';
+      throw err;
+    }
+  }
+
+  const identity = {
+    id: `ident_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
+    userId: user.id,
+    provider,
+    providerSubject,
+    firebaseUid: firebaseUid || null,
+    email: cleanEmail,
+    emailVerified: Boolean(emailVerified),
+    phoneNumber: cleanPhone,
+    phoneVerified: Boolean(phoneVerified),
+    status: 'active',
+    verifiedAt: (emailVerified || phoneVerified) ? nowIso : null,
+    linkedAt: nowIso,
+    lastUsedAt: nowIso,
+    createdAt: nowIso
+  };
+
+  await persistAuthIdentityStrict(identity);
+  if (!Array.isArray(db.authIdentities)) db.authIdentities = [];
+  db.authIdentities.push(identity);
+
+  if (!Array.isArray(user.authProviders)) user.authProviders = [];
+  if (!user.authProviders.includes(provider)) user.authProviders.push(provider);
+  if (firebaseUid && !user.firebaseUid) user.firebaseUid = firebaseUid;
+  if (cleanEmail && !user.email) user.email = cleanEmail;
+  if (emailVerified) user.emailVerified = true;
+  if (cleanPhone && !user.phone) user.phone = cleanPhone;
+  if (phoneVerified) user.phoneVerified = true;
+  user.updatedAt = nowIso;
+
+  await persistCanonicalUserStrict(user);
+  return identity;
 }
 
 export function getCurrentUser(sessionUser = null) {
   const target = sessionUser || (isStrictAuth() ? null : db.currentUser);
   if (!target) return null;
-  const persisted = db.users.find(u => u.id === target.id || (target.email && (u.email || '').toLowerCase() === target.email.toLowerCase()));
+  const persisted = findUserById(target.id) || findUserByEmail(target.email);
   return sanitizeUser(persisted || target);
 }
 
-export function updateProfile(updates = {}, currentUser = null) {
+export async function updateProfile(updates = {}, currentUser = null) {
   const actor = currentUser || (isStrictAuth() ? null : db.currentUser);
   if (!actor || !actor.id) {
     const err = new Error('Authentication required');
@@ -229,16 +510,15 @@ export function updateProfile(updates = {}, currentUser = null) {
     throw err;
   }
 
-  let user = db.users.find(u => u.id === actor.id) || findUserByEmail(actor.email);
+  const user = findUserById(actor.id) || findUserByEmail(actor.email);
   if (!user) {
-    user = upsertUserRecord({
-      id: actor.id,
-      email: actor.email,
-      name: actor.name || actor.displayName
-    });
+    const err = new Error('Account record not found');
+    err.status = 404;
+    throw err;
   }
 
-  const allowedFields = ['name', 'displayName', 'headline', 'role', 'bio', 'location', 'avatarUrl', 'phone'];
+  // Note: email & verified phone changes go through explicit identity verification/linking flows
+  const allowedFields = ['name', 'displayName', 'headline', 'role', 'bio', 'location', 'avatarUrl'];
   for (const key of allowedFields) {
     if (updates[key] !== undefined && typeof updates[key] === 'string') {
       user[key] = updates[key];
@@ -246,41 +526,47 @@ export function updateProfile(updates = {}, currentUser = null) {
   }
   if (updates.displayName && !updates.name) user.name = updates.displayName;
   if (updates.name && !updates.displayName) user.displayName = updates.name;
-  user.initials = buildInitials(user.displayName || user.name, user.email);
+  user.initials = buildInitials(user.displayName || user.name, user.email || user.phone || 'W');
   user.updatedAt = new Date().toISOString();
 
   if (!isStrictAuth() && db.currentUser && db.currentUser.id === user.id) {
     db.currentUser = sanitizeUser(user);
   }
 
-  persistUserState(user);
+  await persistCanonicalUserStrict(user);
   return sanitizeUser(user);
 }
 
-async function verifyGoogleToken(credentials) {
+async function verifyGoogleToken(credentials = {}) {
   const fbToken = credentials.firebaseToken || credentials.idToken || credentials.token;
   if (fbToken) {
-    // 1. Try Firebase ID token first
-    const fbUser = await verifyFirebaseIdToken(fbToken);
-    if (fbUser && fbUser.email) {
+    // 1. Verify Firebase ID Token (RS256 cryptographically verified)
+    const fbClaims = await verifyFirebaseIdToken(fbToken);
+    if (fbClaims && fbClaims.email && fbClaims.emailVerified) {
+      const subject = fbClaims.providerSubject || fbClaims.firebaseUid;
       return {
-        firebaseUid: fbUser.uid,
-        email: fbUser.email.toLowerCase(),
-        name: fbUser.name,
-        avatarUrl: fbUser.picture || '',
-        emailVerified: fbUser.emailVerified !== false,
+        firebaseUid: fbClaims.firebaseUid,
+        providerSubject: subject,
+        email: normalizeEmail(fbClaims.email),
+        name: fbClaims.name,
+        avatarUrl: fbClaims.avatarUrl || '',
+        emailVerified: true,
         provider: 'google'
       };
     }
 
-    // 2. Try Google OAuth / GIS ID token via Google tokeninfo
+    // 2. Fallback: verify GIS Google ID Token via Google tokeninfo
     try {
       const res = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(fbToken)}`);
       if (res.ok) {
         const info = await res.json();
-        if (info.email && (info.email_verified === 'true' || info.email_verified === true)) {
+        const expectedClientId = process.env.GOOGLE_CLIENT_ID || process.env.VITE_GOOGLE_CLIENT_ID;
+        const audOk = !expectedClientId || !info.aud || info.aud === expectedClientId;
+        if (audOk && info.email && (info.email_verified === 'true' || info.email_verified === true)) {
           return {
-            email: info.email.toLowerCase(),
+            firebaseUid: null,
+            providerSubject: info.sub || normalizeEmail(info.email),
+            email: normalizeEmail(info.email),
             name: info.name || info.email.split('@')[0],
             avatarUrl: info.picture || '',
             emailVerified: true,
@@ -301,7 +587,9 @@ async function verifyGoogleToken(credentials) {
         const info = await res.json();
         if (info.email && info.email_verified !== false) {
           return {
-            email: info.email.toLowerCase(),
+            firebaseUid: null,
+            providerSubject: info.sub || normalizeEmail(info.email),
+            email: normalizeEmail(info.email),
             name: info.name || info.email.split('@')[0],
             avatarUrl: info.picture || '',
             emailVerified: true,
@@ -319,46 +607,138 @@ export async function loginWithGoogle(credentials = {}) {
   const verified = await verifyGoogleToken(credentials);
 
   if (verified) {
-    const user = upsertUserRecord({
-      email: verified.email,
+    // 1. Check verified Google identity registry first
+    let ident = findIdentity('google', verified.providerSubject, verified.firebaseUid);
+    if (ident) {
+      const existingUser = findUserById(ident.userId);
+      if (existingUser) {
+        ident.lastUsedAt = new Date().toISOString();
+        if (verified.firebaseUid && !ident.firebaseUid) ident.firebaseUid = verified.firebaseUid;
+        await persistAuthIdentityStrict(ident);
+        if (verified.avatarUrl && !existingUser.avatarUrl) {
+          existingUser.avatarUrl = verified.avatarUrl;
+          await persistCanonicalUserStrict(existingUser);
+        }
+        return await issueSessionBundle(existingUser, 'google');
+      }
+    }
+
+    // 2. Check if another canonical account already owns this verified email
+    const existingByEmail = findUserByEmail(verified.email);
+    if (existingByEmail) {
+      const hasGoogle = Array.isArray(existingByEmail.authProviders) && existingByEmail.authProviders.includes('google');
+      const existingGoogleIdent = (db.authIdentities || []).find(
+        i => i.userId === existingByEmail.id && i.provider === 'google' && i.status === 'active'
+      );
+
+      // If Google was already linked or created this account (e.g., legacy migrated user whose Google sub wasn't stored), update & allow sign-in
+      if (hasGoogle || existingGoogleIdent || (!existingByEmail.passwordHash && existingByEmail.emailVerified)) {
+        await attachIdentityToUser(existingByEmail, {
+          provider: 'google',
+          providerSubject: verified.providerSubject,
+          firebaseUid: verified.firebaseUid,
+          email: verified.email,
+          emailVerified: true
+        });
+        return await issueSessionBundle(existingByEmail, 'google');
+      }
+
+      // Unlinked existing password account: never auto-merge silently! Require owner password confirmation.
+      const pendingLinkToken = signPendingLinkToken(verified);
+      const err = new Error(`An account for ${existingByEmail.email} already exists. Confirm your existing SCRIPTORA password once to link Google Sign-In and keep all your screenplays.`);
+      err.status = 409;
+      err.code = 'ACCOUNT_LINK_REQUIRED';
+      err.email = existingByEmail.email;
+      err.existingProviders = existingByEmail.authProviders || ['email'];
+      err.pendingLinkToken = pendingLinkToken;
+      throw err;
+    }
+
+    // 3. Brand-new Google user -> create permanent canonical account + google identity atomically
+    const { user } = await createCanonicalAccountWithIdentity({
       name: verified.name,
       displayName: verified.name,
+      email: verified.email,
+      emailVerified: true,
       avatarUrl: verified.avatarUrl,
-      firebaseUid: verified.firebaseUid || null,
-      provider: 'google'
+      provider: 'google',
+      providerSubject: verified.providerSubject,
+      firebaseUid: verified.firebaseUid
     });
-    const token = signSessionJwt(user);
-    if (process.env.NODE_ENV === 'test' && !isStrictAuth()) {
-      db.currentUser = sanitizeUser(user);
-    }
-    return { ...sanitizeUser(user), token };
+
+    return await issueSessionBundle(user, 'google');
   }
 
   // Strictly reject unverified Google payloads in production or STRICT_AUTH
   if (isStrictAuth()) {
-    const err = new Error('Google sign-in requires a valid verified Google or Firebase ID token.');
+    const err = new Error('Google sign-in requires a verified Firebase or Google token.');
     err.status = 401;
     throw err;
   }
 
-  // Legacy test-only compatibility when NODE_ENV=test and not STRICT_AUTH
-  if (!credentials.email) {
+  // Legacy integration-test helper when NODE_ENV=test and not STRICT_AUTH
+  const testEmail = normalizeEmail(credentials.email);
+  if (!testEmail) {
     const err = new Error('Email or Google token is required');
     err.status = 400;
     throw err;
   }
-  const user = upsertUserRecord({
-    email: credentials.email,
-    name: credentials.name || credentials.displayName || credentials.email.split('@')[0],
+  const existing = findUserByEmail(testEmail);
+  if (existing) {
+    return await issueSessionBundle(existing, 'google');
+  }
+  const { user } = await createCanonicalAccountWithIdentity({
+    name: credentials.name || credentials.displayName || testEmail.split('@')[0],
     displayName: credentials.displayName || credentials.name,
+    email: testEmail,
+    emailVerified: true,
     avatarUrl: credentials.picture || credentials.avatarUrl || '',
-    provider: 'google'
+    provider: 'google',
+    providerSubject: credentials.sub || testEmail
   });
-  const token = signSessionJwt(user);
   if (process.env.NODE_ENV === 'test') {
     db.currentUser = sanitizeUser(user);
   }
-  return { ...sanitizeUser(user), token };
+  return await issueSessionBundle(user, 'google');
+}
+
+export async function completePendingGoogleLink({ pendingLinkToken, password }) {
+  const linkClaims = verifyPendingLinkToken(pendingLinkToken);
+  if (!linkClaims) {
+    const err = new Error('Your Google account-linking confirmation expired. Please tap Continue with Google again.');
+    err.status = 401;
+    throw err;
+  }
+  if (!password) {
+    const err = new Error('Please enter your existing account password to link Google Sign-In.');
+    err.status = 400;
+    throw err;
+  }
+  const existingUser = findUserByEmail(linkClaims.email);
+  if (!existingUser || !existingUser.passwordHash) {
+    const err = new Error('Original password account not found.');
+    err.status = 404;
+    throw err;
+  }
+  if (!verifyPassword(password, existingUser.passwordHash)) {
+    const err = new Error('Incorrect password. Google identity was not linked.');
+    err.status = 401;
+    throw err;
+  }
+
+  await attachIdentityToUser(existingUser, {
+    provider: 'google',
+    providerSubject: linkClaims.providerSubject,
+    firebaseUid: linkClaims.firebaseUid,
+    email: linkClaims.email,
+    emailVerified: true
+  });
+  if (linkClaims.avatarUrl && !existingUser.avatarUrl) {
+    existingUser.avatarUrl = linkClaims.avatarUrl;
+    await persistCanonicalUserStrict(existingUser);
+  }
+
+  return await issueSessionBundle(existingUser, 'google');
 }
 
 export async function login(credentials = {}) {
@@ -366,18 +746,18 @@ export async function login(credentials = {}) {
     return await loginWithGoogle(credentials);
   }
 
-  const email = (credentials.email || '').trim().toLowerCase();
+  const email = normalizeEmail(credentials.email);
   const password = credentials.password;
 
   if (!email) {
-    const err = new Error('Email is required');
+    const err = new Error('Valid email is required');
     err.status = 400;
     throw err;
   }
 
   const existing = findUserByEmail(email);
 
-  if (isStrictAuth() || existing?.passwordHash || password) {
+  if (isStrictAuth() || existing?.passwordHash || password !== undefined) {
     if (!password) {
       const err = new Error('Password is required');
       err.status = 400;
@@ -389,7 +769,9 @@ export async function login(credentials = {}) {
       throw err;
     }
     if (!existing.passwordHash) {
-      const err = new Error('This account uses Google Sign-In. Please continue with Google or register a password.');
+      const providers = Array.isArray(existing.authProviders) ? existing.authProviders : [];
+      const methodText = providers.includes('google') ? 'Google Sign-In' : 'Phone OTP';
+      const err = new Error(`This account uses ${methodText}. Please sign in with ${methodText} and optionally set a password under Profile → Account Connections.`);
       err.status = 401;
       throw err;
     }
@@ -399,31 +781,44 @@ export async function login(credentials = {}) {
       throw err;
     }
 
-    const token = signSessionJwt(existing);
+    const emailIdent = findIdentity('email', email);
+    if (emailIdent) {
+      emailIdent.lastUsedAt = new Date().toISOString();
+      await persistAuthIdentityStrict(emailIdent);
+    }
+
+    const bundle = await issueSessionBundle(existing, 'email');
     if (process.env.NODE_ENV === 'test' && !isStrictAuth()) {
       db.currentUser = sanitizeUser(existing);
     }
-    return { ...sanitizeUser(existing), token };
+    return bundle;
   }
 
   // Test-only convenience when NODE_ENV=test and not STRICT_AUTH
-  const user = existing || upsertUserRecord({
+  if (existing) {
+    const bundle = await issueSessionBundle(existing, 'email');
+    if (process.env.NODE_ENV === 'test') db.currentUser = sanitizeUser(existing);
+    return bundle;
+  }
+
+  const { user } = await createCanonicalAccountWithIdentity({
     email,
     name: credentials.name || email.split('@')[0],
-    provider: 'email'
+    provider: 'email',
+    providerSubject: email
   });
-  const token = signSessionJwt(user);
+  const bundle = await issueSessionBundle(user, 'email');
   if (process.env.NODE_ENV === 'test') {
     db.currentUser = sanitizeUser(user);
   }
-  return { ...sanitizeUser(user), token };
+  return bundle;
 }
 
-export function register(data = {}) {
-  const email = (data.email || '').trim().toLowerCase();
+export async function register(data = {}) {
+  const email = normalizeEmail(data.email);
   const password = data.password;
 
-  if (!email || !email.includes('@')) {
+  if (!email) {
     const err = new Error('A valid email address is required.');
     err.status = 400;
     throw err;
@@ -439,74 +834,364 @@ export function register(data = {}) {
 
   const existing = findUserByEmail(email);
   if (existing) {
-    const err = new Error('An account with this email already exists. Please sign in.');
+    const err = new Error('An account with this email already exists. Please sign in instead.');
     err.status = 409;
     throw err;
   }
 
-  const user = upsertUserRecord({
-    name: (data.name || email.split('@')[0]).trim(),
-    displayName: (data.name || email.split('@')[0]).trim(),
+  const { user } = await createCanonicalAccountWithIdentity({
+    name: (data.name || data.displayName || email.split('@')[0]).trim(),
+    displayName: (data.displayName || data.name || email.split('@')[0]).trim(),
     email,
+    emailVerified: false,
     role: data.role || 'Writer',
     provider: 'email',
+    providerSubject: email,
     passwordHash: password ? hashPassword(password) : null
   });
 
-  const token = signSessionJwt(user);
+  const bundle = await issueSessionBundle(user, 'email');
   if (process.env.NODE_ENV === 'test' && !isStrictAuth()) {
     db.currentUser = sanitizeUser(user);
   }
 
-  return { ...sanitizeUser(user), token };
+  return bundle;
 }
 
 export async function verifyOtp(payloadOrPhone) {
-  const phone = typeof payloadOrPhone === 'object' ? payloadOrPhone?.phone : payloadOrPhone;
+  const rawPhone = typeof payloadOrPhone === 'object' ? payloadOrPhone?.phone : payloadOrPhone;
+  const requestedName = typeof payloadOrPhone === 'object' ? (payloadOrPhone?.name || payloadOrPhone?.displayName || '').trim() : '';
   const firebaseToken = typeof payloadOrPhone === 'object' ? (payloadOrPhone?.firebaseToken || payloadOrPhone?.idToken) : null;
 
   if (firebaseToken) {
-    const fbUser = await verifyFirebaseIdToken(firebaseToken);
-    if (!fbUser) {
-      const err = new Error('Invalid Firebase Phone Auth token.');
+    const fbClaims = await verifyFirebaseIdToken(firebaseToken);
+    if (!fbClaims || !fbClaims.firebaseUid) {
+      const err = new Error('Invalid or expired Firebase Phone verification token.');
       err.status = 401;
       throw err;
     }
-    const user = upsertUserRecord({
-      id: fbUser.uid,
-      firebaseUid: fbUser.uid,
-      phone: phone || fbUser.phone_number || '',
-      email: fbUser.email || `${fbUser.uid}@phone.scriptora.studio`,
-      name: 'Verified Writer',
-      provider: 'phone'
+
+    const verifiedPhone = normalizePhoneE164(fbClaims.phoneNumber || rawPhone);
+    if (!verifiedPhone) {
+      const err = new Error('Verified Firebase Phone token does not contain a valid mobile number.');
+      err.status = 400;
+      throw err;
+    }
+
+    // Check identity registry by E.164 phone OR Firebase UID
+    const ident = findIdentity('phone', verifiedPhone, fbClaims.firebaseUid);
+    if (ident) {
+      const existingUser = findUserById(ident.userId);
+      if (existingUser) {
+        ident.lastUsedAt = new Date().toISOString();
+        if (fbClaims.firebaseUid && !ident.firebaseUid) ident.firebaseUid = fbClaims.firebaseUid;
+        await persistAuthIdentityStrict(ident);
+        if (requestedName && (!existingUser.name || existingUser.name === 'Writer' || existingUser.name === 'Verified Writer')) {
+          existingUser.name = requestedName;
+          existingUser.displayName = requestedName;
+          existingUser.initials = buildInitials(requestedName, verifiedPhone);
+          await persistCanonicalUserStrict(existingUser);
+        }
+        return await issueSessionBundle(existingUser, 'phone');
+      }
+    }
+
+    // Check if an existing user already has this phone attached without identity record
+    const existingByPhone = findUserByPhone(verifiedPhone);
+    if (existingByPhone) {
+      const hasPhone = Array.isArray(existingByPhone.authProviders) && existingByPhone.authProviders.includes('phone');
+      if (hasPhone || existingByPhone.phoneVerified) {
+        await attachIdentityToUser(existingByPhone, {
+          provider: 'phone',
+          providerSubject: verifiedPhone,
+          firebaseUid: fbClaims.firebaseUid,
+          phoneNumber: verifiedPhone,
+          phoneVerified: true
+        });
+        return await issueSessionBundle(existingByPhone, 'phone');
+      }
+      const err = new Error('This mobile number is associated with an unlinked account. Sign in to that account first to verify and link your mobile number.');
+      err.status = 409;
+      err.code = 'PHONE_OWNERSHIP_CONFLICT';
+      throw err;
+    }
+
+    // Create brand-new permanent phone user (email remains optional / null)
+    const { user } = await createCanonicalAccountWithIdentity({
+      name: requestedName || 'Writer',
+      displayName: requestedName || 'Writer',
+      email: null,
+      emailVerified: false,
+      phone: verifiedPhone,
+      phoneVerified: true,
+      provider: 'phone',
+      providerSubject: verifiedPhone,
+      firebaseUid: fbClaims.firebaseUid
     });
-    const token = signSessionJwt(user);
-    return { ...sanitizeUser(user), token };
+
+    return await issueSessionBundle(user, 'phone');
   }
 
   if (isStrictAuth()) {
-    const err = new Error('Phone OTP requires Firebase verification or please sign in using Email & Password or Google Sign-In.');
+    const err = new Error('Mobile OTP verification requires a verified Firebase Phone authentication token.');
+    err.status = 401;
+    throw err;
+  }
+
+  // Test-only convenience when NODE_ENV=test and not STRICT_AUTH
+  const cleanPhone = normalizePhoneE164(rawPhone || '+15550192831') || '+15550192831';
+  const existing = findUserByPhone(cleanPhone);
+  if (existing) {
+    const bundle = await issueSessionBundle(existing, 'phone');
+    if (process.env.NODE_ENV === 'test') db.currentUser = sanitizeUser(existing);
+    return bundle;
+  }
+  const { user } = await createCanonicalAccountWithIdentity({
+    name: requestedName || 'Verified Writer',
+    phone: cleanPhone,
+    phoneVerified: true,
+    email: null,
+    provider: 'phone',
+    providerSubject: cleanPhone
+  });
+  const bundle = await issueSessionBundle(user, 'phone');
+  if (process.env.NODE_ENV === 'test') {
+    db.currentUser = sanitizeUser(user);
+  }
+  return bundle;
+}
+
+export async function linkGoogleToUser(currentUser, credentials = {}) {
+  const actor = currentUser ? findUserById(currentUser.id) : null;
+  if (!actor) {
+    const err = new Error('Authentication required');
+    err.status = 401;
+    throw err;
+  }
+  const verified = await verifyGoogleToken(credentials);
+  if (!verified || !verified.providerSubject) {
+    const err = new Error('A valid verified Google or Firebase token is required to link Google Sign-In.');
+    err.status = 401;
+    throw err;
+  }
+
+  await attachIdentityToUser(actor, {
+    provider: 'google',
+    providerSubject: verified.providerSubject,
+    firebaseUid: verified.firebaseUid,
+    email: verified.email,
+    emailVerified: true
+  });
+  if (verified.avatarUrl && !actor.avatarUrl) {
+    actor.avatarUrl = verified.avatarUrl;
+    await persistCanonicalUserStrict(actor);
+  }
+
+  return sanitizeUser(actor);
+}
+
+export async function linkPhoneToUser(currentUser, { firebaseToken, idToken, phone } = {}) {
+  const actor = currentUser ? findUserById(currentUser.id) : null;
+  if (!actor) {
+    const err = new Error('Authentication required');
+    err.status = 401;
+    throw err;
+  }
+  const token = firebaseToken || idToken;
+  const fbClaims = token ? await verifyFirebaseIdToken(token) : null;
+  if (!fbClaims || !fbClaims.firebaseUid) {
+    const err = new Error('A verified Firebase Phone OTP token is required to link your mobile number.');
+    err.status = 401;
+    throw err;
+  }
+  const verifiedPhone = normalizePhoneE164(fbClaims.phoneNumber || phone);
+  if (!verifiedPhone) {
+    const err = new Error('Verified Firebase token is missing an E.164 phone number.');
     err.status = 400;
     throw err;
   }
 
-  const cleanPhone = String(phone || '+1-555-0192').replace(/\s+/g, '');
-  const phoneHash = crypto.createHash('sha256').update(cleanPhone).digest('hex').slice(0, 12);
-  const userId = `user-phone-${phoneHash}`;
-  const user = upsertUserRecord({
-    id: userId,
-    phone: cleanPhone,
-    email: `${userId}@scriptora.studio`,
-    name: 'Verified Writer',
-    provider: 'phone'
+  await attachIdentityToUser(actor, {
+    provider: 'phone',
+    providerSubject: verifiedPhone,
+    firebaseUid: fbClaims.firebaseUid,
+    phoneNumber: verifiedPhone,
+    phoneVerified: true
   });
-  const token = signSessionJwt(user);
 
-  if (process.env.NODE_ENV === 'test') {
-    db.currentUser = sanitizeUser(user);
+  return sanitizeUser(actor);
+}
+
+export async function linkPasswordToUser(currentUser, { email, password } = {}) {
+  const actor = currentUser ? findUserById(currentUser.id) : null;
+  if (!actor) {
+    const err = new Error('Authentication required');
+    err.status = 401;
+    throw err;
+  }
+  const targetEmail = normalizeEmail(email || actor.email);
+  if (!targetEmail) {
+    const err = new Error('A valid email address is required.');
+    err.status = 400;
+    throw err;
+  }
+  if (!password || String(password).length < 6) {
+    const err = new Error('Password must be at least 6 characters long.');
+    err.status = 400;
+    throw err;
   }
 
-  return { ...sanitizeUser(user), token };
+  const emailOwner = findUserByEmail(targetEmail);
+  if (emailOwner && emailOwner.id !== actor.id) {
+    const err = new Error('This email address is already registered to another SCRIPTORA account.');
+    err.status = 409;
+    throw err;
+  }
+
+  actor.passwordHash = hashPassword(password);
+  if (!actor.email) actor.email = targetEmail;
+  await attachIdentityToUser(actor, {
+    provider: 'email',
+    providerSubject: targetEmail,
+    email: targetEmail,
+    emailVerified: Boolean(actor.emailVerified)
+  });
+
+  return sanitizeUser(actor);
+}
+
+export async function changePassword(currentUser, { currentPassword, newPassword } = {}) {
+  const actor = currentUser ? findUserById(currentUser.id) : null;
+  if (!actor) {
+    const err = new Error('Authentication required');
+    err.status = 401;
+    throw err;
+  }
+  if (!actor.passwordHash) {
+    const err = new Error('This account does not have a password yet. Use Link Email & Password instead.');
+    err.status = 400;
+    throw err;
+  }
+  if (!currentPassword || !verifyPassword(currentPassword, actor.passwordHash)) {
+    const err = new Error('Current password is incorrect.');
+    err.status = 401;
+    throw err;
+  }
+  if (!newPassword || String(newPassword).length < 6) {
+    const err = new Error('New password must be at least 6 characters long.');
+    err.status = 400;
+    throw err;
+  }
+
+  actor.passwordHash = hashPassword(newPassword);
+  actor.updatedAt = new Date().toISOString();
+  await persistCanonicalUserStrict(actor);
+  return sanitizeUser(actor);
+}
+
+export async function resetPasswordViaVerifiedIdentity({ email, firebaseToken, newPassword } = {}) {
+  const cleanEmail = normalizeEmail(email);
+  if (!cleanEmail) {
+    const err = new Error('Please provide your account email address.');
+    err.status = 400;
+    throw err;
+  }
+  if (!newPassword || String(newPassword).length < 6) {
+    const err = new Error('New password must be at least 6 characters long.');
+    err.status = 400;
+    throw err;
+  }
+
+  const user = findUserByEmail(cleanEmail);
+  if (!user) {
+    const err = new Error('No SCRIPTORA account found for that email.');
+    err.status = 404;
+    throw err;
+  }
+
+  const fbClaims = firebaseToken ? await verifyFirebaseIdToken(firebaseToken) : null;
+  if (!fbClaims) {
+    const err = new Error('Identity verification via your linked Google or Phone OTP account is required before resetting password.');
+    err.status = 401;
+    throw err;
+  }
+
+  // Ensure the verified Firebase token belongs strictly to THIS canonical user
+  const matchedGoogle = fbClaims.email && normalizeEmail(fbClaims.email) === cleanEmail && fbClaims.emailVerified;
+  const matchedPhone = fbClaims.phoneNumber && user.phone && normalizePhoneE164(fbClaims.phoneNumber) === normalizePhoneE164(user.phone);
+  const matchedLinkedIdent = (db.authIdentities || []).some(
+    i => i.userId === user.id && i.status === 'active' &&
+      ((fbClaims.firebaseUid && i.firebaseUid === fbClaims.firebaseUid) ||
+       (fbClaims.providerSubject && i.providerSubject === fbClaims.providerSubject))
+  );
+
+  if (!matchedGoogle && !matchedPhone && !matchedLinkedIdent) {
+    const err = new Error('The verified Google or Phone identity does not belong to this SCRIPTORA account.');
+    err.status = 403;
+    throw err;
+  }
+
+  user.passwordHash = hashPassword(newPassword);
+  user.updatedAt = new Date().toISOString();
+  await persistCanonicalUserStrict(user);
+  await revokeAllUserSessions(user.id);
+
+  return await issueSessionBundle(user, 'email');
+}
+
+export async function refreshSession(rawRefreshToken) {
+  if (!rawRefreshToken || typeof rawRefreshToken !== 'string') {
+    const err = new Error('Refresh token is required');
+    err.status = 401;
+    throw err;
+  }
+
+  const hashed = hashToken(rawRefreshToken);
+  const nowMs = Date.now();
+  const sess = (db.authSessions || []).find(
+    s => s.refreshTokenHash === hashed && !s.revokedAt && new Date(s.expiresAt).getTime() > nowMs
+  );
+
+  if (!sess) {
+    const err = new Error('Session expired or revoked. Please sign in again.');
+    err.status = 401;
+    throw err;
+  }
+
+  const user = findUserById(sess.userId);
+  if (!user) {
+    const err = new Error('Account no longer active.');
+    err.status = 401;
+    throw err;
+  }
+
+  // Rotate session: revoke old sessionId + old refreshTokenHash immediately
+  const nowIso = new Date().toISOString();
+  sess.revokedAt = nowIso;
+  if (!db.revokedTokens) db.revokedTokens = {};
+  db.revokedTokens[sess.sessionId] = Math.floor(Date.now() / 1000) + ACCESS_TOKEN_TTL_SECONDS;
+  await Promise.all([
+    persistSessionRecordStrict(sess),
+    persistRevokedTokensState()
+  ]);
+
+  return await issueSessionBundle(user, sess.provider || 'session', sess.deviceLabel || '');
+}
+
+async function revokeAllUserSessions(userId) {
+  if (!userId) return;
+  const nowIso = new Date().toISOString();
+  const expSec = Math.floor(Date.now() / 1000) + ACCESS_TOKEN_TTL_SECONDS;
+  if (!db.revokedTokens) db.revokedTokens = {};
+
+  for (const s of (db.authSessions || [])) {
+    if (s.userId === userId && !s.revokedAt) {
+      s.revokedAt = nowIso;
+      db.revokedTokens[s.sessionId] = expSec;
+      await persistSessionRecordStrict(s).catch(() => {});
+    }
+  }
+  await persistRevokedTokensState();
 }
 
 function revokeTokenFromHeader(authHeaderOrToken) {
@@ -517,12 +1202,29 @@ function revokeTokenFromHeader(authHeaderOrToken) {
   const payload = decodeSignedJwtPayload(rawToken);
   if (!payload || !payload.jti) return false;
   if (!db.revokedTokens) db.revokedTokens = {};
-  db.revokedTokens[payload.jti] = payload.exp || (Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS);
+  db.revokedTokens[payload.jti] = payload.exp || (Math.floor(Date.now() / 1000) + ACCESS_TOKEN_TTL_SECONDS);
+
+  const sess = (db.authSessions || []).find(s => s.sessionId === payload.jti);
+  if (sess && !sess.revokedAt) {
+    sess.revokedAt = new Date().toISOString();
+    persistSessionRecordStrict(sess).catch(() => {});
+  }
   return true;
 }
 
-export async function signOut(authHeaderOrToken = '') {
-  const revoked = revokeTokenFromHeader(authHeaderOrToken);
+export async function signOut(authHeaderOrToken = '', refreshToken = null) {
+  let revoked = revokeTokenFromHeader(authHeaderOrToken);
+  if (refreshToken) {
+    const hashed = hashToken(refreshToken);
+    const sess = (db.authSessions || []).find(s => s.refreshTokenHash === hashed && !s.revokedAt);
+    if (sess) {
+      sess.revokedAt = new Date().toISOString();
+      if (!db.revokedTokens) db.revokedTokens = {};
+      db.revokedTokens[sess.sessionId] = Math.floor(Date.now() / 1000) + ACCESS_TOKEN_TTL_SECONDS;
+      await persistSessionRecordStrict(sess);
+      revoked = true;
+    }
+  }
   if (revoked) {
     await persistRevokedTokensState();
   }
@@ -530,6 +1232,16 @@ export async function signOut(authHeaderOrToken = '') {
     db.currentUser = null;
   }
   return { success: true, revoked };
+}
+
+export async function signOutAll(currentUser) {
+  if (!currentUser?.id) {
+    const err = new Error('Authentication required');
+    err.status = 401;
+    throw err;
+  }
+  await revokeAllUserSessions(currentUser.id);
+  return { success: true };
 }
 
 export async function deleteAccount(confirmationText, currentUser = null, authHeaderOrToken = '') {
@@ -547,11 +1259,10 @@ export async function deleteAccount(confirmationText, currentUser = null, authHe
     throw err;
   }
 
-  const deletingEmail = (targetUser.email || '').toLowerCase();
+  const deletingEmail = normalizeEmail(targetUser.email) || '';
   const deletingId = String(targetUser.id);
   const persistenceMode = getPersistenceMode();
 
-  // Compute ownership transfers and sole-owned script deletions first
   const scriptsToKeep = [];
   const scriptsToDelete = [];
   const ownershipTransfers = [];
@@ -566,7 +1277,7 @@ export async function deleteAccount(confirmationText, currentUser = null, authHe
 
     const collabs = db.collaborators[script.id] || [];
     const remainingCollabs = collabs.filter(c =>
-      (c.email || '').toLowerCase() !== deletingEmail && String(c.id) !== deletingId
+      (!deletingEmail || (c.email || '').toLowerCase() !== deletingEmail) && String(c.id) !== deletingId
     );
 
     if (remainingCollabs.length > 0) {
@@ -581,7 +1292,15 @@ export async function deleteAccount(confirmationText, currentUser = null, authHe
     }
   }
 
-  // Delete cloud shards strictly before reporting success when cloud persistence is active
+  const userIdentityIds = (db.authIdentities || []).filter(i => i.userId === deletingId).map(i => i.id);
+  const userSessionIds = (db.authSessions || []).filter(s => s.userId === deletingId).map(s => s.sessionId);
+
+  // Revoke active JWTs before deleting registry records
+  await revokeAllUserSessions(deletingId);
+  if (revokeTokenFromHeader(authHeaderOrToken)) {
+    await persistRevokedTokensState();
+  }
+
   if (persistenceMode !== 'memory') {
     for (const { script, updatedCollabs } of ownershipTransfers) {
       script.ownerId = updatedCollabs[0].id;
@@ -602,8 +1321,8 @@ export async function deleteAccount(confirmationText, currentUser = null, authHe
       ]);
     }
 
+    await deleteAccountFromRegistryStrict(deletingId, userIdentityIds, userSessionIds);
     await Promise.all([
-      deleteShard('users', deletingId),
       deleteShard('notifications', deletingId),
       deletingEmail ? deleteShard('userkeys', hashIdentifier(deletingEmail)) : Promise.resolve(true)
     ]);
@@ -638,16 +1357,14 @@ export async function deleteAccount(confirmationText, currentUser = null, authHe
     }
   }
 
-  // Delete user record, user settings, public key & personal notifications
-  db.users = db.users.filter(u => u.id !== deletingId && (u.email || '').toLowerCase() !== deletingEmail);
+  // Purge in-memory canonical user, identities, sessions, settings & notifications
+  db.users = db.users.filter(u => u.id !== deletingId);
+  db.authIdentities = (db.authIdentities || []).filter(i => i.userId !== deletingId);
+  db.authSessions = (db.authSessions || []).filter(s => s.userId !== deletingId);
   delete db.userSettings[deletingId];
   delete db.notificationsByUser[deletingId];
   if (deletingEmail && db.userKeys) {
     delete db.userKeys[deletingEmail];
-  }
-
-  if (revokeTokenFromHeader(authHeaderOrToken)) {
-    await persistRevokedTokensState();
   }
 
   if (process.env.NODE_ENV === 'test') {
@@ -665,6 +1382,11 @@ let cachedGoogleCerts = null;
 let certsExpiry = 0;
 
 export async function fetchGooglePublicCerts() {
+  if (process.env.NODE_ENV === 'test' && process.env.SCRIPTORA_TEST_FIREBASE_CERT_JSON) {
+    try {
+      return JSON.parse(process.env.SCRIPTORA_TEST_FIREBASE_CERT_JSON);
+    } catch {}
+  }
   const now = Date.now();
   if (cachedGoogleCerts && certsExpiry > now) {
     return cachedGoogleCerts;
@@ -686,6 +1408,7 @@ export async function fetchGooglePublicCerts() {
   return cachedGoogleCerts || {};
 }
 
+// Pure cryptographic Firebase ID Token verifier (never mutates db.users on verification!)
 export async function verifyFirebaseIdToken(token) {
   if (!token || typeof token !== 'string') return null;
 
@@ -724,21 +1447,21 @@ export async function verifyFirebaseIdToken(token) {
     if (payload.iss !== `https://securetoken.google.com/${projectId}`) return null;
     if (!payload.sub || typeof payload.sub !== 'string' || payload.sub.trim() === '') return null;
 
-    // Resolve or provision canonical user for this verified Firebase identity
-    const canonicalUser = upsertUserRecord({
-      id: payload.sub,
-      firebaseUid: payload.sub,
-      email: payload.email || '',
-      name: payload.name || payload.displayName || (payload.email ? payload.email.split('@')[0] : 'Authenticated User'),
-      avatarUrl: payload.picture || '',
-      provider: payload.firebase?.sign_in_provider || 'firebase'
-    });
+    const signInProvider = payload.firebase?.sign_in_provider || 'firebase';
+    const googleSub = Array.isArray(payload.firebase?.identities?.['google.com'])
+      ? payload.firebase.identities['google.com'][0]
+      : null;
 
     return {
-      ...sanitizeUser(canonicalUser),
       firebaseUid: payload.sub,
-      emailVerified: payload.email_verified !== false,
-      phone_number: payload.phone_number || canonicalUser.phone
+      signInProvider,
+      provider: signInProvider === 'google.com' ? 'google' : (signInProvider === 'phone' ? 'phone' : 'firebase'),
+      providerSubject: googleSub || (signInProvider === 'phone' ? normalizePhoneE164(payload.phone_number) : null) || payload.sub,
+      email: payload.email ? normalizeEmail(payload.email) : null,
+      emailVerified: payload.email_verified === true,
+      phoneNumber: payload.phone_number ? normalizePhoneE164(payload.phone_number) : null,
+      name: payload.name || payload.displayName || (payload.email ? payload.email.split('@')[0] : ''),
+      avatarUrl: payload.picture || ''
     };
   } catch {
     return null;
@@ -759,10 +1482,20 @@ export async function verifyAuthToken(authHeader, allowSessionFallback = true) {
         return jwtUser;
       }
 
-      // 2. Cryptographic RS256 Firebase ID Token
-      const firebaseUser = await verifyFirebaseIdToken(token);
-      if (firebaseUser) {
-        return firebaseUser;
+      // 2. Cryptographic RS256 Firebase ID Token -> resolve EXISTING canonical user only
+      const fbClaims = await verifyFirebaseIdToken(token);
+      if (fbClaims) {
+        const ident = (db.authIdentities || []).find(
+          i => i.status === 'active' &&
+            ((i.firebaseUid && i.firebaseUid === fbClaims.firebaseUid) ||
+             (fbClaims.providerSubject && i.providerSubject === fbClaims.providerSubject))
+        );
+        if (ident) {
+          const user = findUserById(ident.userId);
+          if (user) return sanitizeUser(user);
+        }
+        const byFb = db.users.find(u => u.accountStatus !== 'deleted' && (u.firebaseUid === fbClaims.firebaseUid || u.id === fbClaims.firebaseUid));
+        if (byFb) return sanitizeUser(byFb);
       }
 
       // 3. Test-only helpers (NEVER active when NODE_ENV === 'production')

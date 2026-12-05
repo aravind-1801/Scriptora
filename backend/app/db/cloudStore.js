@@ -25,6 +25,13 @@ export function getPersistenceMode() {
   if (process.env.NODE_ENV === 'test' && process.env.ENABLE_CLOUD_DB !== 'true') {
     return 'memory';
   }
+  const forcedBackend = (process.env.CLOUD_STORE_BACKEND || '').trim().toLowerCase();
+  if (forcedBackend === 'supabase-storage' && process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return 'supabase-storage';
+  }
+  if (forcedBackend === 'postgres' && isPostgresUrl(process.env.DATABASE_URL)) {
+    return 'postgres';
+  }
   if (isPostgresUrl(process.env.DATABASE_URL)) {
     return 'postgres';
   }
@@ -32,6 +39,43 @@ export function getPersistenceMode() {
     return 'supabase-storage';
   }
   return 'memory';
+}
+
+export async function verifyDurablePersistence() {
+  const mode = getPersistenceMode();
+  if (mode === 'memory') {
+    return {
+      ok: false,
+      mode: 'memory',
+      reason: 'Neither SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY nor DATABASE_URL is configured.'
+    };
+  }
+  if (mode === 'postgres') {
+    if (!pgPool) {
+      const pgMod = await import('pg');
+      const Pool = pgMod.default?.Pool || pgMod.Pool;
+      pgPool = new Pool({
+        connectionString: process.env.DATABASE_URL,
+        ssl: { rejectUnauthorized: false },
+        connectionTimeoutMillis: 10000
+      });
+      await initPostgresSchema(pgPool);
+    }
+    await pgPool.query('SELECT 1');
+    return { ok: true, mode: 'postgres' };
+  }
+  if (mode === 'supabase-storage') {
+    const ok = await ensureStateBucket();
+    if (!ok) {
+      return {
+        ok: false,
+        mode: 'supabase-storage',
+        reason: 'Unable to access or initialize Supabase Storage bucket scriptora-state.'
+      };
+    }
+    return { ok: true, mode: 'supabase-storage' };
+  }
+  return { ok: false, mode };
 }
 
 let pgPool = null;
@@ -276,6 +320,8 @@ export async function loadAllShards() {
   const mode = getPersistenceMode();
   const result = {
     users: [],
+    identities: [],
+    sessions: [],
     scripts: [],
     storyboards: [],
     notifications: [],
@@ -311,7 +357,7 @@ export async function loadAllShards() {
 
   if (mode === 'supabase-storage') {
     const prefix = getDbPrefix();
-    const kinds = ['users', 'scripts', 'storyboards', 'notifications', 'userkeys', 'revoked'];
+    const kinds = ['users', 'identities', 'sessions', 'scripts', 'storyboards', 'notifications', 'userkeys', 'revoked'];
     const listings = await Promise.all(kinds.map(k => listSupabaseFolder(`${prefix}/${k}`)));
 
     const fetchPromises = [];
@@ -342,7 +388,7 @@ export async function cleanupPrefixForTests(prefix) {
     return;
   }
   if (mode === 'supabase-storage') {
-    const kinds = ['users', 'scripts', 'storyboards', 'notifications', 'userkeys', 'revoked'];
+    const kinds = ['users', 'identities', 'sessions', 'scripts', 'storyboards', 'notifications', 'userkeys', 'revoked'];
     const listings = await Promise.all(kinds.map(k => listSupabaseFolder(`${prefix}/${k}`)));
     const allPaths = listings.flat();
     if (allPaths.length > 0) {

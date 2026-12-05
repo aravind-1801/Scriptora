@@ -139,3 +139,81 @@ BEGIN
   END IF;
 END $$;
 
+-- Canonical User Accounts, Identity Registry & Session Tables (Phase 3)
+CREATE TABLE IF NOT EXISTS scriptora_users (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  display_name TEXT,
+  email TEXT,
+  email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  phone TEXT,
+  phone_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  avatar_url TEXT DEFAULT '',
+  headline TEXT DEFAULT 'Screenwriter',
+  role TEXT DEFAULT 'Writer',
+  bio TEXT DEFAULT '',
+  location TEXT DEFAULT '',
+  badge TEXT DEFAULT 'Member Pro',
+  initials TEXT,
+  password_hash TEXT,
+  auth_providers JSONB NOT NULL DEFAULT '[]'::jsonb,
+  settings JSONB NOT NULL DEFAULT '{}'::jsonb,
+  account_status TEXT NOT NULL DEFAULT 'active',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_scriptora_users_active_email_unique
+  ON scriptora_users (LOWER(email))
+  WHERE email IS NOT NULL AND email <> '' AND account_status = 'active';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_scriptora_users_active_phone_unique
+  ON scriptora_users (phone)
+  WHERE phone IS NOT NULL AND phone <> '' AND account_status = 'active';
+
+CREATE TABLE IF NOT EXISTS scriptora_auth_identities (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES scriptora_users(id) ON DELETE CASCADE,
+  provider TEXT NOT NULL CHECK (provider IN ('email', 'google', 'phone')),
+  provider_subject TEXT NOT NULL,
+  firebase_uid TEXT,
+  email TEXT,
+  email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  phone_number TEXT,
+  phone_verified BOOLEAN NOT NULL DEFAULT FALSE,
+  status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked', 'conflict')),
+  verified_at TIMESTAMPTZ,
+  linked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_used_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (provider, provider_subject)
+);
+
+CREATE TABLE IF NOT EXISTS scriptora_sessions (
+  session_id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES scriptora_users(id) ON DELETE CASCADE,
+  refresh_token_hash TEXT UNIQUE,
+  provider TEXT,
+  device_label TEXT,
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  last_used_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS scriptora_identity_conflicts (
+  id TEXT PRIMARY KEY,
+  conflict_type TEXT NOT NULL,
+  identifier TEXT NOT NULL,
+  existing_user_id TEXT,
+  conflicting_user_id TEXT,
+  details JSONB DEFAULT '{}'::jsonb,
+  resolved BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE scriptora_users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scriptora_auth_identities ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scriptora_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE scriptora_identity_conflicts ENABLE ROW LEVEL SECURITY;
+
