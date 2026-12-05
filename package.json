@@ -19,6 +19,12 @@
   },
   "dependencies": {
     "firebase": "^13.0.0",
-    "pg": "^8.13.0"
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^4.10.38",
+    "pg": "^8.23.1",
+    "tesseract.js": "^7.0.0"
+  },
+  "optionalDependencies": {
+    "@napi-rs/canvas": "^0.1.78"
   }
 }
