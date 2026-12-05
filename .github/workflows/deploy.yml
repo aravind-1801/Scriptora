@@ -44,6 +44,7 @@ jobs:
         env:
           BASE_URL: ${{ steps.pages.outputs.base_path || '/Scriptora/' }}
           VITE_DATA_MODE: cloud
+          VITE_APP_ENV: production
           VITE_API_URL: https://scriptora-vbxx.onrender.com/api
           VITE_GOOGLE_CLIENT_ID: 971249636867-5h1i1k296tgf5gnocri3mg0uskr7j3ra.apps.googleusercontent.com
           VITE_GOOGLE_PROJECT_ID: scriptora-1801

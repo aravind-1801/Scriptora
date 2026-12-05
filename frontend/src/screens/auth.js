@@ -89,6 +89,11 @@ export function renderAuthScreen() {
                 <span>Continue to Workspace</span>
                 <span class="material-symbols-outlined text-[16px]">arrow_forward</span>
               </button>
+
+              <p class="text-center text-xs text-slate-500 pt-1">
+                New to Scriptora? Create a new account
+                <button type="button" id="link-goto-create-account" class="text-blue-600 hover:underline font-semibold cursor-pointer ml-0.5">here</button>.
+              </p>
             </form>
           </div>
 
@@ -380,6 +385,13 @@ export function attachAuthEvents(navigate) {
   if (tabSignin) tabSignin.onclick = () => switchTab('signin');
   if (tabRegister) tabRegister.onclick = () => switchTab('register');
   if (tabOtp) tabOtp.onclick = () => switchTab('otp');
+  const linkGotoCreate = document.getElementById('link-goto-create-account');
+  if (linkGotoCreate) {
+    linkGotoCreate.onclick = () => {
+      switchTab('register');
+      setTimeout(() => document.getElementById('reg-name')?.focus(), 40);
+    };
+  }
 
   // Toggle password visibility
   const togglePwBtn = document.getElementById('toggle-pw-signin');

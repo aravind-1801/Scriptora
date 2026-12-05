@@ -287,7 +287,11 @@ async function runTests() {
     assert.ok(tabletHasSignIn, 'Fresh tablet must render Sign In form');
     const authUiAudit = await cdpTablet.evaluate(`(() => {
       const hasGoogleSignIn = Boolean(document.getElementById('btn-google-login'));
-      document.getElementById('tab-create')?.click();
+      const gotoCreateLink = document.getElementById('link-goto-create-account');
+      const hasGotoCreateLink = Boolean(gotoCreateLink);
+      gotoCreateLink?.click();
+      const createVisibleAfterLink = !document.getElementById('flow-register')?.classList.contains('hidden');
+      document.getElementById('tab-register')?.click();
       const hasGoogleRegister = Boolean(document.getElementById('btn-google-register'));
       document.getElementById('tab-otp')?.click();
       const otpCountry = document.getElementById('otp-country-code')?.value;
@@ -297,10 +301,12 @@ async function runTests() {
       document.getElementById('btn-forgot-pw')?.click();
       const recoveryVisible = !document.getElementById('flow-recovery')?.classList.contains('hidden');
       document.getElementById('btn-recovery-back')?.click();
-      return { hasGoogleSignIn, hasGoogleRegister, otpCountry, hasSendOtp, hasRecaptcha, recoveryVisible };
+      return { hasGoogleSignIn, hasGotoCreateLink, createVisibleAfterLink, hasGoogleRegister, otpCountry, hasSendOtp, hasRecaptcha, recoveryVisible };
     })()`);
     assert.ok(
       authUiAudit.hasGoogleSignIn &&
+      authUiAudit.hasGotoCreateLink &&
+      authUiAudit.createVisibleAfterLink &&
       authUiAudit.hasGoogleRegister &&
       authUiAudit.otpCountry === '+91' &&
       authUiAudit.hasSendOtp &&
