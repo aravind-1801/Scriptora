@@ -109,7 +109,8 @@ async function waitFor(cdp, expr, timeoutMs = 15000) {
     } catch {}
     await new Promise(r => setTimeout(r, 120));
   }
-  throw new Error(`Timed out waiting for: ${expr}`);
+  const diag = await cdp.evaluate(`(() => ({ href: location.href, len: document.body.innerHTML.length, text: document.body.innerText.slice(0, 200) }))()`).catch(() => null);
+  throw new Error(`Timed out waiting for: ${expr} | state=${JSON.stringify(diag)}`);
 }
 
 async function launchChrome(userDataDir, debugPort) {
@@ -241,14 +242,17 @@ async function runTests() {
     await cdp.evaluate(`document.querySelector('.ws-rb-restore').click()`);
     await waitFor(cdp, `document.querySelectorAll('.script-item-row').length === 1 && document.getElementById('workspace-recycle-bin-modal')?.classList.contains('hidden')`, 10000);
 
-    console.log('3b. Testing PDF import resilience fallback when /scripts/import-pdf/parse returns 404...');
+    console.log('3b. Testing PDF import resilience fallback when /scripts/import-pdf/parse returns 400 ERR_MODULE_NOT_FOUND & verifying SCRIPTORA blue modal theme...');
     await cdp.evaluate(`(() => {
       const origFetch = window.fetch.bind(window);
       window.__origFetchForTest = origFetch;
       window.fetch = async (url, opts) => {
         if (String(url).includes('/scripts/import-pdf/parse')) {
-          return new Response(JSON.stringify({ error: 'Endpoint not found: POST /scripts/import-pdf/parse' }), {
-            status: 404,
+          return new Response(JSON.stringify({
+            error: "Cannot find package 'pdfjs-dist' imported from /opt/render/project/src/backend/app/services/pdfImportService.js",
+            code: 'ERR_MODULE_NOT_FOUND'
+          }), {
+            status: 400,
             headers: { 'Content-Type': 'application/json' }
           });
         }
@@ -267,6 +271,16 @@ async function runTests() {
       inp.dispatchEvent(new Event('change', { bubbles: true }));
       document.getElementById('btn-parse-pdf-import').click();
     })()`);
+    const importTheme = await cdp.evaluate(`(() => {
+      const btn = document.getElementById('btn-parse-pdf-import');
+      const modal = document.getElementById('import-pdf-modal');
+      return {
+        hasBlueBtn: Boolean(btn?.className.includes('bg-blue-600')),
+        hasIndigoInModal: Boolean(modal?.innerHTML.includes('indigo-'))
+      };
+    })()`);
+    assert.strictEqual(importTheme.hasBlueBtn, true, 'Import PDF primary button uses SCRIPTORA blue');
+    assert.strictEqual(importTheme.hasIndigoInModal, false, 'Import PDF modal must not use violet/indigo classes');
     await waitFor(cdp, `document.getElementById('imp-meta-title')?.value === 'THE BEACON' && !document.getElementById('import-pdf-step-preview')?.classList.contains('hidden')`, 15000);
     await cdp.evaluate(`document.getElementById('btn-confirm-pdf-import').click()`);
     await waitFor(cdp, `window.location.href.includes('/editor/') && document.querySelectorAll('.screenplay-block').length >= 4`, 15000);
@@ -274,7 +288,7 @@ async function runTests() {
       if (window.__origFetchForTest) window.fetch = window.__origFetchForTest;
     })()`);
 
-    console.log('4. Verifying independent Pre-production Recycle Bins in Breakdown, Schedule & Call Sheets...');
+    console.log('4. Verifying independent Pre-production & Storyboard Recycle Bins ("Recycle Bin" + delete_sweep)...');
     await cdp.evaluate(`window.scriptoraRouter.navigate('/production/breakdown')`);
     await waitFor(cdp, `document.getElementById('btn-breakdown-recycle-bin') && document.getElementById('btn-add-element')`, 10000);
     // Create & Delete a Breakdown element via UI
@@ -291,19 +305,40 @@ async function runTests() {
     await waitFor(cdp, `document.getElementById('btn-confirm-delete')`, 8000);
     await cdp.evaluate(`document.getElementById('btn-confirm-delete').click()`);
     await waitFor(cdp, `!document.getElementById('breakdown-list')?.innerText.includes('Brass Compass')`, 10000);
-    // Restore via Breakdown Recycle Bin UI
+    // Restore via Breakdown Recycle Bin UI & confirm title is simply "Recycle Bin"
     await cdp.evaluate(`document.getElementById('btn-breakdown-recycle-bin').click()`);
     await waitFor(cdp, `document.querySelector('#prod-rb-modal-breakdown .prod-rb-restore')`, 8000);
+    const breakdownTitle = await cdp.evaluate(`document.querySelector('#prod-rb-modal-breakdown h3')?.textContent?.trim()`);
+    assert.strictEqual(breakdownTitle, 'Recycle Bin', 'Breakdown Recycle Bin modal title must read Recycle Bin');
     await cdp.evaluate(`document.querySelector('#prod-rb-modal-breakdown .prod-rb-restore').click()`);
     await waitFor(cdp, `document.getElementById('breakdown-list')?.innerText.includes('Brass Compass')`, 10000);
 
-    // Verify Schedule Recycle Bin button renders & opens empty bin cleanly
+    // Verify Schedule Recycle Bin button renders & modal title is simply "Recycle Bin"
     await cdp.evaluate(`window.scriptoraRouter.navigate('/production/schedule')`);
     await waitFor(cdp, `document.getElementById('btn-schedule-recycle-bin')`, 10000);
+    const scheduleTitle = await cdp.evaluate(`document.querySelector('#prod-rb-modal-schedule h3')?.textContent?.trim()`);
+    assert.strictEqual(scheduleTitle, 'Recycle Bin', 'Schedule Recycle Bin modal title must read Recycle Bin');
 
-    // Verify Call Sheets Recycle Bin button renders cleanly
+    // Verify Call Sheets Recycle Bin button renders & modal title is simply "Recycle Bin"
     await cdp.evaluate(`window.scriptoraRouter.navigate('/production/call-sheets')`);
     await waitFor(cdp, `document.getElementById('btn-callsheets-recycle-bin')`, 10000);
+    const callSheetsTitle = await cdp.evaluate(`document.querySelector('#prod-rb-modal-call-sheets h3')?.textContent?.trim()`);
+    assert.strictEqual(callSheetsTitle, 'Recycle Bin', 'Call Sheets Recycle Bin modal title must read Recycle Bin');
+
+    // Verify Storyboard Studio Recycle Bin button uses rose delete_sweep icon & modal title is simply "Recycle Bin"
+    await cdp.evaluate(`window.scriptoraRouter.navigate('/production/storyboard')`);
+    await waitFor(cdp, `document.getElementById('btn-storyboard-recycle-bin')`, 10000);
+    const sbRecycleCheck = await cdp.evaluate(`(() => {
+      const icon = document.querySelector('#btn-storyboard-recycle-bin .material-symbols-outlined');
+      return {
+        iconName: icon?.textContent?.trim(),
+        hasRose: Boolean(icon?.className.includes('text-rose-600')),
+        modalTitle: document.querySelector('#recycle-bin-modal h3')?.textContent?.trim()
+      };
+    })()`);
+    assert.strictEqual(sbRecycleCheck.iconName, 'delete_sweep', 'Storyboard Recycle Bin uses delete_sweep icon');
+    assert.strictEqual(sbRecycleCheck.hasRose, true, 'Storyboard Recycle Bin icon uses rose tint');
+    assert.strictEqual(sbRecycleCheck.modalTitle, 'Recycle Bin', 'Storyboard Recycle Bin modal title must read Recycle Bin');
 
     console.log('5. Verifying Profile read-only Account Email modal + Change Password + re-login & 375px mobile layout...');
     await cdp.evaluate(`window.scriptoraRouter.navigate('/profile')`);

@@ -31,7 +31,7 @@ export function renderPdfImportModalHtml() {
       <div class="scriptora-modal-card w-full sm:max-w-2xl bg-white rounded-2xl p-5 shadow-xl flex flex-col gap-3.5 max-h-[90vh]">
         <div class="flex items-center justify-between border-b border-slate-100 pb-3 shrink-0">
           <div class="flex items-center gap-2.5 min-w-0">
-            <div class="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0 border border-indigo-100">
+            <div class="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0 border border-blue-100">
               <span class="material-symbols-outlined text-[20px]">upload_file</span>
             </div>
             <div class="min-w-0">
@@ -48,8 +48,8 @@ export function renderPdfImportModalHtml() {
         <div id="import-pdf-step-upload" class="flex flex-col gap-3 overflow-y-auto pr-0.5">
           <input type="file" id="import-pdf-file-input" accept="application/pdf,.pdf" class="hidden" />
 
-          <label for="import-pdf-file-input" id="import-pdf-dropzone" class="w-full border-2 border-dashed border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/30 rounded-2xl p-6 flex flex-col items-center justify-center text-center cursor-pointer transition-all">
-            <div class="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-2.5">
+          <label for="import-pdf-file-input" id="import-pdf-dropzone" class="w-full border-2 border-dashed border-slate-200 hover:border-blue-400 hover:bg-blue-50/30 rounded-2xl p-6 flex flex-col items-center justify-center text-center cursor-pointer transition-all">
+            <div class="w-11 h-11 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center mb-2.5">
               <span class="material-symbols-outlined text-[24px]">picture_as_pdf</span>
             </div>
             <p id="import-pdf-selected-name" class="text-xs sm:text-sm font-semibold text-slate-900">Choose a Screenplay PDF</p>
@@ -58,22 +58,22 @@ export function renderPdfImportModalHtml() {
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-slate-50 rounded-xl p-3 border border-slate-100">
             <label class="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
-              <input type="checkbox" id="opt-import-title-page" checked class="mt-0.5 accent-indigo-600 rounded" />
+              <input type="checkbox" id="opt-import-title-page" checked class="mt-0.5 accent-blue-600 rounded" />
               <span><strong class="block font-semibold text-slate-800">Detect Title Page</strong><span class="text-[11px] text-slate-500">Parse cover page separately from Scene 1</span></span>
             </label>
             <label class="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
-              <input type="checkbox" id="opt-import-ocr" checked class="mt-0.5 accent-indigo-600 rounded" />
+              <input type="checkbox" id="opt-import-ocr" checked class="mt-0.5 accent-blue-600 rounded" />
               <span><strong class="block font-semibold text-slate-800">OCR Fallback (Scanned PDF)</strong><span class="text-[11px] text-slate-500">Extract text from image-only PDF pages</span></span>
             </label>
           </div>
 
-          <div id="import-pdf-progress" class="hidden bg-indigo-50/70 border border-indigo-100 rounded-xl p-3 flex flex-col gap-1.5">
-            <div class="flex items-center justify-between text-xs font-semibold text-indigo-800">
+          <div id="import-pdf-progress" class="hidden bg-blue-50/70 border border-blue-100 rounded-xl p-3 flex flex-col gap-1.5">
+            <div class="flex items-center justify-between text-xs font-semibold text-blue-800">
               <span id="import-pdf-progress-label">Analyzing screenplay PDF...</span>
               <span class="material-symbols-outlined text-[16px] animate-spin">progress_activity</span>
             </div>
-            <div class="w-full h-1.5 rounded-full bg-indigo-100 overflow-hidden">
-              <div id="import-pdf-progress-bar" class="h-full bg-indigo-600 transition-all duration-300 w-1/3"></div>
+            <div class="w-full h-1.5 rounded-full bg-blue-100 overflow-hidden">
+              <div id="import-pdf-progress-bar" class="h-full bg-blue-600 transition-all duration-300 w-1/3"></div>
             </div>
           </div>
 
@@ -81,7 +81,7 @@ export function renderPdfImportModalHtml() {
 
           <div class="flex items-center gap-2 pt-1">
             <button type="button" id="cancel-import-pdf-step1" class="flex-1 h-10 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold hover:bg-slate-200 cursor-pointer">Cancel</button>
-            <button type="button" id="btn-parse-pdf-import" disabled class="flex-1 h-10 rounded-xl bg-indigo-600 disabled:bg-slate-300 text-white text-xs font-semibold hover:bg-indigo-700 shadow-xs cursor-pointer disabled:cursor-not-allowed">
+            <button type="button" id="btn-parse-pdf-import" disabled class="flex-1 h-10 rounded-xl bg-blue-600 disabled:bg-slate-300 text-white text-xs font-semibold hover:bg-blue-700 shadow-xs cursor-pointer disabled:cursor-not-allowed">
               Analyze &amp; Preview Script
             </button>
           </div>
@@ -98,7 +98,7 @@ export function renderPdfImportModalHtml() {
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <div class="flex flex-col gap-1 sm:col-span-1">
               <label class="text-[11px] font-semibold text-slate-600">Project Title</label>
-              <input type="text" id="imp-meta-title" class="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-indigo-600" />
+              <input type="text" id="imp-meta-title" class="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600" />
             </div>
             <div class="flex flex-col gap-1">
               <label class="text-[11px] font-semibold text-slate-600">Format</label>
@@ -124,7 +124,7 @@ export function renderPdfImportModalHtml() {
           <details id="import-pdf-tp-details" class="rounded-xl border border-slate-200 bg-white overflow-hidden">
             <summary class="px-3 py-2 bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer flex items-center justify-between select-none">
               <span class="flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[16px] text-indigo-600">article</span>
+                <span class="material-symbols-outlined text-[16px] text-blue-600">article</span>
                 <span id="imp-tp-summary-label">Title Page Fields</span>
               </span>
               <span class="text-[11px] text-slate-400">Edit before import</span>
@@ -324,7 +324,7 @@ export function attachPdfImportModalEvents(navigate) {
           <select class="imp-block-type-select text-[10px] font-semibold px-1.5 py-0.5 rounded border border-slate-200 bg-white text-slate-700" data-s="${sIdx}" data-b="${bIdx}">
             ${BLOCK_TYPE_OPTIONS.map(o => `<option value="${o.value}" ${block.type === o.value ? 'selected' : ''}>${o.label}</option>`).join('')}
           </select>
-        ` : `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 uppercase">${esc(block.type)}</span>`;
+        ` : `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 uppercase">${esc(block.type)}</span>`;
 
         const bodyControl = isImage
           ? `<div class="flex items-center gap-2 mt-1"><img src="${esc(block.url)}" alt="Figure" class="w-16 h-12 object-cover rounded border border-slate-200" /><span class="text-[11px] text-slate-600">${esc(block.caption || 'Embedded Figure')}</span></div>`
@@ -406,14 +406,14 @@ export function attachPdfImportModalEvents(navigate) {
   if (dropzone) {
     dropzone.ondragover = (e) => {
       e.preventDefault();
-      dropzone.classList.add('border-indigo-500', 'bg-indigo-50/40');
+      dropzone.classList.add('border-blue-500', 'bg-blue-50/40');
     };
     dropzone.ondragleave = () => {
-      dropzone.classList.remove('border-indigo-500', 'bg-indigo-50/40');
+      dropzone.classList.remove('border-blue-500', 'bg-blue-50/40');
     };
     dropzone.ondrop = (e) => {
       e.preventDefault();
-      dropzone.classList.remove('border-indigo-500', 'bg-indigo-50/40');
+      dropzone.classList.remove('border-blue-500', 'bg-blue-50/40');
       const file = e.dataTransfer?.files?.[0];
       if (file) handleFileSelected(file);
     };

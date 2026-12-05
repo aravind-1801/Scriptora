@@ -72,8 +72,8 @@ export function renderWorkspaceScreen() {
             <p class="text-xs text-slate-500 mt-0.5 truncate">Your writing space.</p>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
-            <button type="button" id="btn-workspace-recycle-bin" class="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs px-2.5 py-1.5 rounded-full font-semibold shadow-2xs transition-colors cursor-pointer" title="Recycle Bin">
-              <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
+            <button type="button" id="btn-workspace-recycle-bin" class="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs px-2.5 py-1.5 rounded-xl font-semibold shadow-2xs transition-colors cursor-pointer" title="Recycle Bin">
+              <span class="material-symbols-outlined text-[16px] text-rose-600">delete_sweep</span>
               <span class="hidden sm:inline">Recycle Bin</span>
               <span id="workspace-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
             </button>
@@ -125,8 +125,8 @@ export function renderWorkspaceScreen() {
               <h3 class="font-heading font-bold text-base text-slate-900 tracking-tight">New Screenplay</h3>
               <p class="text-xs text-slate-500 font-medium mt-1">Start your next story.</p>
             </button>
-            <button type="button" id="btn-import-pdf-card" aria-label="Import Script PDF" class="w-full group bg-white hover:bg-indigo-50/40 active:scale-[0.99] rounded-2xl border-2 border-dashed border-indigo-200/90 hover:border-indigo-400 p-6 sm:py-8 sm:px-5 flex flex-col items-center justify-center text-center transition-all shadow-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/20 cursor-pointer">
-              <div class="w-12 h-12 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center mb-2.5 group-hover:scale-105 group-hover:bg-indigo-100 transition-all shadow-xs">
+            <button type="button" id="btn-import-pdf-card" aria-label="Import Script PDF" class="w-full group bg-white hover:bg-blue-50/40 active:scale-[0.99] rounded-2xl border-2 border-dashed border-blue-200/90 hover:border-blue-400 p-6 sm:py-8 sm:px-5 flex flex-col items-center justify-center text-center transition-all shadow-xs focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer">
+              <div class="w-12 h-12 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center mb-2.5 group-hover:scale-105 group-hover:bg-blue-100 transition-all shadow-xs">
                 <span class="material-symbols-outlined text-[24px] font-bold">upload_file</span>
               </div>
               <h3 class="font-heading font-bold text-base text-slate-900 tracking-tight">Import Script (PDF)</h3>
@@ -145,8 +145,8 @@ export function renderWorkspaceScreen() {
                 <p class="text-[11px] text-slate-500 font-medium mt-0.5 leading-snug">Start your next story.</p>
               </div>
             </button>
-            <button type="button" id="btn-import-pdf-card" aria-label="Import Script PDF" class="w-full group bg-white hover:bg-indigo-50/40 active:scale-[0.99] rounded-2xl border-2 border-dashed border-indigo-200/90 hover:border-indigo-400 px-4 py-3 sm:px-4 sm:py-3.5 flex items-center gap-3 transition-all shadow-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/20 cursor-pointer">
-              <div class="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-indigo-100 transition-all shadow-xs">
+            <button type="button" id="btn-import-pdf-card" aria-label="Import Script PDF" class="w-full group bg-white hover:bg-blue-50/40 active:scale-[0.99] rounded-2xl border-2 border-dashed border-blue-200/90 hover:border-blue-400 px-4 py-3 sm:px-4 sm:py-3.5 flex items-center gap-3 transition-all shadow-xs focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer">
+              <div class="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-blue-100 transition-all shadow-xs">
                 <span class="material-symbols-outlined text-[21px] font-bold">upload_file</span>
               </div>
               <div class="flex flex-col text-left min-w-0 flex-1">

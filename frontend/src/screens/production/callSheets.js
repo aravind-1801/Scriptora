@@ -43,7 +43,7 @@ export function renderCallSheetsScreen(fromParam = null, scriptParam = null, csI
           backUrl,
           !csId && !isNew && !isEdit ? `
             <div class="flex items-center gap-2">
-              <button type="button" id="btn-callsheets-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Call Sheets Recycle Bin">
+              <button type="button" id="btn-callsheets-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Recycle Bin">
                 <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
                 <span class="hidden sm:inline">Recycle Bin</span>
                 <span id="callsheets-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
@@ -85,7 +85,7 @@ export async function attachCallSheetsEvents(navigate, fromParam = null, scriptP
     badgeId: 'callsheets-rb-badge',
     scriptId,
     moduleType: 'call-sheets',
-    title: 'Call Sheets Recycle Bin',
+    title: 'Recycle Bin',
     subtitle: 'Restore deleted call sheets, crew calls & shoot details',
     emptyLabel: 'Deleted call sheets appear here until restored or deleted forever.',
     onRestored: async () => {
@@ -618,7 +618,7 @@ export async function attachCallSheetsEvents(navigate, fromParam = null, scriptP
     const deleteBtn = document.getElementById('btn-delete-callsheet');
     if (deleteBtn) {
       deleteBtn.onclick = async () => {
-        if (!confirm(`Move Call Sheet #${cs.callSheetNumber} to Call Sheets Recycle Bin?`)) return;
+        if (!confirm(`Move Call Sheet #${cs.callSheetNumber} to Recycle Bin?`)) return;
         const res = await api.deleteProductionCallSheet(scriptId, cs.id);
         if (res.success) {
           showToast(`Call Sheet #${cs.callSheetNumber} moved to Recycle Bin`);
@@ -773,7 +773,7 @@ export async function attachCallSheetsEvents(navigate, fromParam = null, scriptP
         e.stopPropagation();
         const id = btn.getAttribute('data-id');
         const num = btn.getAttribute('data-num');
-        if (!confirm(`Move Call Sheet #${num} to Call Sheets Recycle Bin?`)) return;
+        if (!confirm(`Move Call Sheet #${num} to Recycle Bin?`)) return;
         const res = await api.deleteProductionCallSheet(scriptId, id);
         if (res.success) {
           showToast(`Call Sheet #${num} moved to Recycle Bin`);

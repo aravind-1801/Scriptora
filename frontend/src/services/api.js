@@ -1450,8 +1450,20 @@ export async function parsePdfForImport(file, { includeTitlePage = true, enableO
       moduleName: 'pdf-import'
     });
   } catch (err) {
-    // Seamless browser PDF.js fallback when backend upload endpoint is unreachable or not yet updated (404/405/501)
-    if (err?.status === 404 || err?.status === 405 || err?.status === 501 || shouldFallbackToOfflineCache(err)) {
+    // Seamless browser PDF.js fallback when backend upload endpoint is unavailable or missing server runtime deps
+    const isMissingPkgOrServerFailure =
+      err?.code === 'ERR_MODULE_NOT_FOUND' ||
+      /cannot find (package|module)/i.test(String(err?.message || ''));
+    if (
+      err?.status === 404 ||
+      err?.status === 405 ||
+      err?.status === 500 ||
+      err?.status === 501 ||
+      err?.status === 502 ||
+      err?.status === 503 ||
+      isMissingPkgOrServerFailure ||
+      shouldFallbackToOfflineCache(err)
+    ) {
       const localImp = await import('./pdfLocalImporter.js');
       return await localImp.parseLocalPdfFile(file, { includeTitlePage, onProgress });
     }

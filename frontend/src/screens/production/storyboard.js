@@ -125,7 +125,7 @@ export function renderStoryboardScreen(fromParam = null, scriptParam = null) {
               <span class="material-symbols-outlined text-[18px]">tune</span>
             </button>
             <button id="btn-storyboard-recycle-bin" class="w-8 h-8 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 flex items-center justify-center shadow-2xs transition-all cursor-pointer shrink-0 relative" title="Recycle Bin" aria-label="Recycle Bin">
-              <span class="material-symbols-outlined text-[18px]">delete_outline</span>
+              <span class="material-symbols-outlined text-[18px] text-rose-600">delete_sweep</span>
               <span id="recycle-bin-badge" class="hidden absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[9px] font-bold leading-tight">0</span>
             </button>
             <button id="btn-generate-sequence" class="w-8 h-8 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white flex items-center justify-center shadow-2xs transition-all cursor-pointer shrink-0" title="Generate Scene" aria-label="Generate Scene">
@@ -825,7 +825,7 @@ export function renderStoryboardScreen(fromParam = null, scriptParam = null) {
                 <span class="material-symbols-outlined text-lg">delete_sweep</span>
               </div>
               <div>
-                <h3 class="font-heading font-bold text-sm text-slate-900">Storyboard Recycle Bin</h3>
+                <h3 class="font-heading font-bold text-sm text-slate-900">Recycle Bin</h3>
                 <p class="text-[11px] text-slate-500">Soft-deleted shots and scenes can be restored anytime or permanently removed.</p>
               </div>
             </div>
@@ -850,7 +850,7 @@ export function renderStoryboardScreen(fromParam = null, scriptParam = null) {
           <!-- Items Container -->
           <div id="rb-items-container" class="flex flex-col gap-2 max-h-[50vh] overflow-y-auto pr-1">
             <div id="rb-empty-state" class="flex flex-col items-center justify-center py-6 text-slate-400 gap-1.5">
-              <span class="material-symbols-outlined text-3xl text-slate-300">delete_outline</span>
+              <span class="material-symbols-outlined text-3xl text-slate-300">delete_sweep</span>
               <span class="text-xs font-semibold text-slate-600">Recycle Bin is empty</span>
               <span class="text-[10px] text-slate-400">Deleted shots or scenes will appear here for safe recovery.</span>
             </div>
@@ -1776,7 +1776,7 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
       if (!filtered.length) {
         container.innerHTML = `
           <div id="rb-empty-state" class="flex flex-col items-center justify-center py-12 text-slate-400 gap-1.5">
-            <span class="material-symbols-outlined text-4xl text-slate-300">delete_outline</span>
+            <span class="material-symbols-outlined text-4xl text-slate-300">delete_sweep</span>
             <span class="text-xs font-semibold text-slate-600">Recycle Bin is empty</span>
             <span class="text-[10px] text-slate-400">No deleted items match the selected filter.</span>
           </div>
@@ -1911,7 +1911,7 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
 
   if (rbEmptyBtn) {
     rbEmptyBtn.onclick = async () => {
-      if (!confirm('Empty the entire Storyboard Recycle Bin? All deleted items will be permanently erased.')) return;
+      if (!confirm('Empty the Recycle Bin? All deleted items will be permanently erased.')) return;
       try {
         await api.emptyStoryboardRecycleBin(scriptId);
         showToast('Recycle Bin emptied');
@@ -1929,7 +1929,7 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
     btnDeleteSceneStoryboard.onclick = async () => {
       if (!currentStoryboard) return;
       const heading = currentStoryboard.sceneHeading || `Scene ${currentStoryboard.sceneNumber || ''}`;
-      if (!confirm(`Move ${heading} and all its shots to the Storyboard Recycle Bin?`)) return;
+      if (!confirm(`Move ${heading} and all its shots to Recycle Bin?`)) return;
 
       try {
         await api.deleteStoryboardScene(scriptId, currentSceneId);
@@ -4319,7 +4319,7 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
     if (!shotId || deletingShotIds.has(shotId)) return;
     const shot = currentStoryboard?.shots?.find(s => s.id === shotId);
     const label = shot ? `Shot ${shot.shotNumber}` : 'this shot';
-    if (!confirm(`Move ${label} to the Storyboard Recycle Bin?`)) return;
+    if (!confirm(`Move ${label} to Recycle Bin?`)) return;
 
     deletingShotIds.add(shotId);
     try {

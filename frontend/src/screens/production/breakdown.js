@@ -40,7 +40,7 @@ export function renderBreakdownScreen(fromParam = null, scriptParam = null) {
       <main class="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-4 pt-16 pb-16 flex flex-col gap-3 fade-in">
         ${renderProdSubNav('Script Breakdown', 'dataset', from || '/production', `
           <div class="flex items-center gap-2">
-            <button type="button" id="btn-breakdown-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Script Breakdown Recycle Bin">
+            <button type="button" id="btn-breakdown-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Recycle Bin">
               <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
               <span class="hidden sm:inline">Recycle Bin</span>
               <span id="breakdown-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
@@ -915,7 +915,7 @@ export async function attachBreakdownEvents(navigate, fromParam = null, scriptPa
     badgeId: 'breakdown-rb-badge',
     scriptId,
     moduleType: 'breakdown',
-    title: 'Script Breakdown Recycle Bin',
+    title: 'Recycle Bin',
     subtitle: 'Restore deleted breakdown elements back into scenes',
     emptyLabel: 'Deleted props, cast, locations, and VFX items appear here.',
     onRestored: async () => {
@@ -1164,7 +1164,7 @@ export async function attachBreakdownEvents(navigate, fromParam = null, scriptPa
       try {
         const res = await api.deleteBreakdownItem(scriptId, item.id);
         if (res && (res.success || res.removedId)) {
-          showToast(`Moved "${item.name}" to Breakdown Recycle Bin`);
+          showToast(`Moved "${item.name}" to Recycle Bin`);
           handleCloseDeleteModal();
           activeEditingItemId = null;
           await renderList();

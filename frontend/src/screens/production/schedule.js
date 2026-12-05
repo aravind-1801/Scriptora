@@ -43,7 +43,7 @@ export function renderScheduleScreen(fromParam = null, scriptParam = null) {
         <!-- SubNav with Title, Project Context & Primary Actions -->
         ${renderProdSubNav('Shooting Schedule', 'calendar_month', from || '/production', `
           <div class="flex items-center gap-2">
-            <button type="button" id="btn-schedule-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Shooting Schedule Recycle Bin">
+            <button type="button" id="btn-schedule-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Recycle Bin">
               <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
               <span class="hidden sm:inline">Recycle Bin</span>
               <span id="schedule-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
@@ -315,7 +315,7 @@ export async function attachScheduleEvents(navigate, fromParam = null, scriptPar
     badgeId: 'schedule-rb-badge',
     scriptId,
     moduleType: 'schedule',
-    title: 'Shooting Schedule Recycle Bin',
+    title: 'Recycle Bin',
     subtitle: 'Restore deleted shoot days and stripboard allocations',
     emptyLabel: 'Deleted shooting days and stripboard entries appear here.',
     onRestored: async () => {
@@ -542,7 +542,7 @@ export async function attachScheduleEvents(navigate, fromParam = null, scriptPar
       deleteBtn.onclick = async (e) => {
         e.stopPropagation();
         modalMenuHandler?.close();
-        if (!confirm(`Move Shoot Day ${day.dayNumber} to Shooting Schedule Recycle Bin?`)) return;
+        if (!confirm(`Move Shoot Day ${day.dayNumber} to Recycle Bin?`)) return;
         const res = await api.deleteProductionScheduleDay(scriptId, day.dayNumber);
         if (res.success) {
           showToast(`Shoot Day ${day.dayNumber} moved to Recycle Bin`);

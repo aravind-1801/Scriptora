@@ -46,22 +46,25 @@ async function runTests() {
   const addr = listener.address();
   baseUrl = `http://127.0.0.1:${addr.port}/api`;
 
+  let tokenA = null;
+  let tokenB = null;
   try {
+    const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     console.log('1. Registering User A and User B...');
     const regA = await request('/auth/register', {
       method: 'POST',
-      body: { name: 'Writer A', email: 'writera@scriptora.studio', password: 'password123' }
+      body: { name: 'Writer A', email: `writera_${suffix}@scriptora.studio`, password: 'password123' }
     });
     assert.strictEqual(regA.status, 201);
-    const tokenA = regA.body.user.token;
+    tokenA = regA.body.user.token;
     const userA = regA.body.user;
 
     const regB = await request('/auth/register', {
       method: 'POST',
-      body: { name: 'Writer B', email: 'writerb@scriptora.studio', password: 'password123' }
+      body: { name: 'Writer B', email: `writerb_${suffix}@scriptora.studio`, password: 'password123' }
     });
     assert.strictEqual(regB.status, 201);
-    const tokenB = regB.body.user.token;
+    tokenB = regB.body.user.token;
 
     console.log('2. Creating regular script & importing screenplay PDF via HTTP...');
     const createRes = await request('/scripts', {
@@ -177,6 +180,8 @@ async function runTests() {
 
     console.log('ALL PHASE C WORKSPACE RECYCLE BIN TESTS PASSED!');
   } finally {
+    if (tokenA) await request('/auth/account', { method: 'DELETE', token: tokenA, body: { confirmation: 'DELETE MY ACCOUNT' } }).catch(() => {});
+    if (tokenB) await request('/auth/account', { method: 'DELETE', token: tokenB, body: { confirmation: 'DELETE MY ACCOUNT' } }).catch(() => {});
     listener.close();
   }
 }
