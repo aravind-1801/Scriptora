@@ -32,7 +32,13 @@ export function renderScheduleScreen(fromParam = null, scriptParam = null) {
   const from = fromParam || urlParams.get('from');
 
   if (!scriptId) {
-    return renderRequiresScriptScreen('Master Shooting Schedule', 'Shooting Schedule', 'calendar_month', from || '/production');
+    return renderRequiresScriptScreen('Master Shooting Schedule', 'Shooting Schedule', 'calendar_month', from || '/production', `
+      <button type="button" id="btn-schedule-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Recycle Bin">
+        <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
+        <span class="hidden sm:inline">Recycle Bin</span>
+        <span id="schedule-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
+      </button>
+    `);
   }
 
   return `
@@ -221,7 +227,23 @@ export async function attachScheduleEvents(navigate, fromParam = null, scriptPar
   const requestedId = cleanScriptParam(scriptParam) || cleanScriptParam(urlParams.get('scriptId')) || cleanScriptParam(store.state.selectedScriptId);
   const activeScript = scripts.find(s => s.id === requestedId) || scripts[0] || null;
   const scriptId = activeScript?.id || null;
-  if (!scriptId) return;
+  if (!scriptId) {
+    mountProductionRecycleBin({
+      buttonId: 'btn-schedule-recycle-bin',
+      badgeId: 'schedule-rb-badge',
+      scriptId: null,
+      moduleType: 'schedule',
+      title: 'Recycle Bin',
+      subtitle: 'Restore deleted shoot days and stripboard allocations',
+      emptyLabel: 'Deleted shooting days and stripboard entries appear here.',
+      onRestored: async (res) => {
+        if (res?.parentRestored || res?.restoredParents?.length) {
+          navigate('/production/schedule', true);
+        }
+      }
+    });
+    return;
+  }
 
   const calendarContainer = document.getElementById('schedule-calendar-container');
   const dayModal = document.getElementById('day-detail-modal');
@@ -318,7 +340,11 @@ export async function attachScheduleEvents(navigate, fromParam = null, scriptPar
     title: 'Recycle Bin',
     subtitle: 'Restore deleted shoot days and stripboard allocations',
     emptyLabel: 'Deleted shooting days and stripboard entries appear here.',
-    onRestored: async () => {
+    onRestored: async (res) => {
+      if (res?.parentRestored || res?.restoredParents?.length) {
+        navigate(`/production/schedule?scriptId=${scriptId}`, true);
+        return;
+      }
       days = await api.getProductionSchedule(scriptId);
       renderCalendar();
     }

@@ -830,21 +830,43 @@ export async function getScriptRecycleBin() {
   const enriched = [];
   for (const s of recycled) {
     const sp = await getRecord(STORES.SCREENPLAYS, s.id);
+    const sbBin = await getStoryboardRecycleBin(s.id);
+    const bucket = await getProductionBucket(s.id);
+    const groupId = s.deletionGroupId || null;
+    const matchesCascade = (it) =>
+      it && (groupId ? it.deletionGroupId === groupId : it.cascadeFromScriptId === s.id);
+    const sbCount = (sbBin || []).filter(matchesCascade).length;
+    const prodMatches = (bucket?.recycleBin || []).filter(matchesCascade);
+    const breakdownCount = prodMatches.filter((i) => i.moduleType === 'breakdown').length;
+    const scheduleCount = prodMatches.filter((i) => i.moduleType === 'schedule').length;
+    const callSheetsCount = prodMatches.filter((i) => i.moduleType === 'call-sheets').length;
+    const documentsCount = prodMatches.filter((i) => i.moduleType === 'documents').length;
+    const resourcesCount = prodMatches.filter((i) => i.moduleType === 'resources').length;
     enriched.push({
       ...s,
       scenesCount: Array.isArray(sp?.scenes) ? sp.scenes.length : (s.scenesCount || 1),
       wordCount: sp?.wordCount ?? s.wordCount ?? 0,
-      importedFromPdf: sp?.importMetadata?.sourceFormat === 'pdf' || Boolean(s.importedFromPdf)
+      importedFromPdf: sp?.importMetadata?.sourceFormat === 'pdf' || Boolean(s.importedFromPdf),
+      linkedCounts: {
+        storyboards: sbCount,
+        breakdown: breakdownCount,
+        schedule: scheduleCount,
+        callSheets: callSheetsCount,
+        documents: documentsCount,
+        resources: resourcesCount,
+        total: sbCount + breakdownCount + scheduleCount + callSheetsCount + documentsCount + resourcesCount
+      }
     });
   }
   return enriched;
 }
 
-export async function restoreScriptFromRecycleBin(id) {
+export async function restoreScriptFromRecycleBin(id, { restoreChildren = true } = {}) {
   await initLocalRepository();
   const rec = await getRecord(STORES.SCRIPTS, id);
   if (!rec) throw new Error('Recycled screenplay not found.');
 
+  const groupId = rec.deletionGroupId || null;
   const hasActiveCurrent = cache.scripts.some((s) => s.id !== id && s.isCurrentDraft);
   const restored = {
     ...rec,
@@ -854,7 +876,77 @@ export async function restoreScriptFromRecycleBin(id) {
     updated: 'Just now',
     updatedAt: new Date().toISOString()
   };
+  delete restored.deletionGroupId;
+  delete restored.recycleDependencyMap;
   await putRecord(STORES.SCRIPTS, restored);
+
+  let restoredChildrenCount = 0;
+  if (restoreChildren) {
+    // 1. Restore cascade storyboard scenes preserving shots & blobs
+    const sbBin = await getStoryboardRecycleBin(id);
+    const keepSbBin = [];
+    for (const rawItem of sbBin || []) {
+      const matchesCascade = groupId ? rawItem.deletionGroupId === groupId : rawItem.cascadeFromScriptId === id;
+      if (!matchesCascade) {
+        keepSbBin.push(rawItem);
+        continue;
+      }
+      const rawSb = rawItem.storyboard || rawItem.data || rawItem;
+      const targetSceneId = rawSb.sceneId || rawItem.sceneId || rawItem.originalSceneId || 'scene-1';
+      const existingSb = await getStoryboard(id, targetSceneId);
+      const rawShots = Array.isArray(rawSb.shots) ? rawSb.shots : (Array.isArray(rawItem.shots) ? rawItem.shots : []);
+      const mergedMap = new Map((existingSb?.shots || []).map((s) => [s.id, s]));
+      for (const s of rawShots) {
+        const clean = { ...s };
+        delete clean.isDeleted;
+        delete clean.deletedAt;
+        if (!mergedMap.has(clean.id)) mergedMap.set(clean.id, clean);
+      }
+      const nextSb = {
+        ...(existingSb || {}),
+        ...JSON.parse(JSON.stringify(rawSb)),
+        scriptId: id,
+        sceneId: targetSceneId,
+        shots: Array.from(mergedMap.values()).map((s, i) => ({ ...s, order: i + 1 })),
+        restoredAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      };
+      await saveStoryboard(id, nextSb);
+      restoredChildrenCount += 1;
+    }
+    await saveStoryboardRecycleBin(id, keepSbBin);
+
+    // 2. Restore cascade pre-production items
+    const bucket = await getProductionBucket(id);
+    const keepProdBin = [];
+    for (const entry of bucket.recycleBin || []) {
+      const matchesCascade = groupId ? entry.deletionGroupId === groupId : entry.cascadeFromScriptId === id;
+      if (!matchesCascade) {
+        keepProdBin.push(entry);
+        continue;
+      }
+      const field = LOCAL_PROD_SECTION_KEY_BY_MODULE[entry.moduleType];
+      if (!field) {
+        keepProdBin.push(entry);
+        continue;
+      }
+      const list = Array.isArray(bucket[field]) ? bucket[field] : [];
+      const snap = JSON.parse(JSON.stringify(entry.snapshot || {}));
+      snap.scriptId = id;
+      if (entry.moduleType === 'schedule') {
+        if (!list.some((d) => Number(d.dayNumber) === Number(snap.dayNumber))) {
+          list.push(snap);
+          list.sort((a, b) => Number(a.dayNumber || 0) - Number(b.dayNumber || 0));
+        }
+      } else if (!snap.id || !list.some((x) => x.id === snap.id)) {
+        list.push(snap);
+      }
+      bucket[field] = list;
+      restoredChildrenCount += 1;
+    }
+    bucket.recycleBin = keepProdBin;
+    await saveProductionBucket(id, bucket);
+  }
 
   cache.scripts = [restored, ...cache.scripts.filter((s) => s.id !== id)].sort(
     (a, b) => new Date(b?.updatedAt || b?.createdAt || 0) - new Date(a?.updatedAt || a?.createdAt || 0)
@@ -862,9 +954,28 @@ export async function restoreScriptFromRecycleBin(id) {
   if (restored.isCurrentDraft || !cache.selectedScriptId) {
     await setSelectedScriptId(restored.id);
   }
-  notifyWorkspaceUpdated('scripts', { scriptId: id, action: 'restore' });
+  notifyWorkspaceUpdated('scripts', { scriptId: id, action: 'restore', restoredChildrenCount });
   emitWorkspaceChange('scripts', { scripts: cache.scripts });
-  return { ...restored };
+  return { ...restored, _restoredChildrenCount: restoredChildrenCount };
+}
+
+export async function restoreAllScriptsFromRecycleBin() {
+  const recycled = await getScriptRecycleBin();
+  const restoredScripts = [];
+  for (const s of recycled) {
+    const res = await restoreScriptFromRecycleBin(s.id, { restoreChildren: true });
+    restoredScripts.push(res);
+  }
+  return { success: true, restoredCount: restoredScripts.length, scripts: restoredScripts, failures: [] };
+}
+
+export async function bulkDeleteScriptsPermanently(scriptIds = []) {
+  const deletedIds = [];
+  for (const id of [...new Set((scriptIds || []).filter(Boolean))]) {
+    await permanentlyDeleteScript(id);
+    deletedIds.push(id);
+  }
+  return { success: true, deletedCount: deletedIds.length, deletedIds };
 }
 
 export async function permanentlyDeleteScript(id) {
@@ -929,13 +1040,80 @@ export async function deleteScript(id, opts = {}) {
   if (!existing) return { success: false, id };
 
   const wasCurrentDraft = existing.isCurrentDraft;
+  const deletionGroupId = `delgrp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+  const deletedAt = new Date().toISOString();
+  const childrenManifest = [];
+
+  // 1. Cascade active storyboards for this script into storyboard recycle bin
+  const allStoryboards = await getAllRecords(STORES.STORYBOARDS);
+  const matchingStoryboards = (allStoryboards || []).filter((sb) => sb.scriptId === id);
+  const existingSbBin = await getStoryboardRecycleBin(id);
+  const addedSbEntries = [];
+  for (const sbRec of matchingStoryboards) {
+    const sb = sbRec.storyboard || sbRec;
+    const binEntry = {
+      id: `bin-scene-${sb.sceneId || '1'}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      type: 'scene',
+      itemType: 'scene',
+      scriptId: id,
+      cascadeFromScriptId: id,
+      parentScriptTitle: existing.title,
+      deletionGroupId,
+      sceneId: sb.sceneId,
+      originalSceneId: sb.sceneId,
+      sceneNumber: sb.sceneNumber,
+      sceneHeading: sb.sceneHeading || `Scene ${String(sb.sceneId || '').replace('scene-', '')}`,
+      storyboard: JSON.parse(JSON.stringify(sb)),
+      shots: JSON.parse(JSON.stringify(sb.shots || [])),
+      deletedAt
+    };
+    addedSbEntries.push(binEntry);
+    childrenManifest.push({ binEntryId: binEntry.id, module: 'storyboard', childId: sb.sceneId });
+    await deleteRecord(STORES.STORYBOARDS, sbRec.key);
+    cache.storyboards.delete(sbRec.key);
+  }
+  if (addedSbEntries.length > 0) {
+    await saveStoryboardRecycleBin(id, [...addedSbEntries, ...(existingSbBin || [])]);
+  }
+
+  // 2. Cascade pre-production collections for this script into production recycle bin
+  const bucket = await getProductionBucket(id);
+  const addedProdEntries = [];
+  for (const [moduleType, field] of Object.entries(LOCAL_PROD_SECTION_KEY_BY_MODULE)) {
+    const list = Array.isArray(bucket[field]) ? bucket[field] : [];
+    for (const rec of list) {
+      const entry = {
+        id: `prb-${moduleType}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        scriptId: id,
+        cascadeFromScriptId: id,
+        parentScriptTitle: existing.title,
+        deletionGroupId,
+        moduleType,
+        entityId: String(rec.id || rec.dayNumber || ''),
+        title: rec.name || rec.title || (rec.dayNumber ? `Day ${rec.dayNumber}: ${rec.title || 'Shoot Day'}` : (rec.callSheetNumber ? `Call Sheet #${rec.callSheetNumber}` : 'Production Record')),
+        subtitle: rec.category || rec.type || rec.date || '',
+        deletedAt,
+        snapshot: JSON.parse(JSON.stringify(rec))
+      };
+      addedProdEntries.push(entry);
+      childrenManifest.push({ binEntryId: entry.id, module: moduleType, childId: entry.entityId });
+    }
+    bucket[field] = [];
+  }
+  if (addedProdEntries.length > 0) {
+    bucket.recycleBin = [...addedProdEntries, ...(Array.isArray(bucket.recycleBin) ? bucket.recycleBin : [])];
+    await saveProductionBucket(id, bucket);
+  }
+
   const softDeleted = {
     ...existing,
     inRecycleBin: true,
-    deletedAt: new Date().toISOString(),
+    deletedAt,
+    deletionGroupId,
+    recycleDependencyMap: { deletionGroupId, deletedAt, children: childrenManifest },
     isCurrentDraft: false,
     updated: 'Just now',
-    updatedAt: new Date().toISOString()
+    updatedAt: deletedAt
   };
   await putRecord(STORES.SCRIPTS, softDeleted);
 
@@ -1229,10 +1407,37 @@ export async function saveStoryboardPreferences(prefs = {}) {
   return { ...merged };
 }
 
+export async function getAllUserStoryboardRecycleBin() {
+  await initLocalRepository();
+  const allBins = await getAllRecords(STORES.STORYBOARD_RECYCLE_BIN);
+  const allScripts = await getAllRecords(STORES.SCRIPTS);
+  const scriptMap = new Map((allScripts || []).map((s) => [s.id, s]));
+  const combined = [];
+  for (const bin of allBins || []) {
+    const parent = scriptMap.get(bin.scriptId);
+    for (const item of bin.items || []) {
+      combined.push({
+        ...item,
+        scriptId: item.scriptId || bin.scriptId,
+        parentScriptId: bin.scriptId,
+        parentScriptTitle: parent?.title || item.parentScriptTitle || 'Untitled Screenplay',
+        parentInRecycleBin: Boolean(parent && (parent.inRecycleBin || parent.deletedAt))
+      });
+    }
+  }
+  return JSON.parse(JSON.stringify(combined.sort((a, b) => new Date(b.deletedAt || 0) - new Date(a.deletedAt || 0))));
+}
+
 export async function getStoryboardRecycleBin(scriptId) {
   await initLocalRepository();
   const rec = await getRecord(STORES.STORYBOARD_RECYCLE_BIN, scriptId);
-  const items = rec?.items || [];
+  const parent = await getRecord(STORES.SCRIPTS, scriptId);
+  const items = (rec?.items || []).map((item) => ({
+    ...item,
+    parentScriptId: scriptId,
+    parentScriptTitle: parent?.title || item.parentScriptTitle || 'Untitled Screenplay',
+    parentInRecycleBin: Boolean(parent && (parent.inRecycleBin || parent.deletedAt))
+  }));
   cache.storyboardRecycleBin.set(scriptId, items);
   return JSON.parse(JSON.stringify(items));
 }
@@ -1474,12 +1679,41 @@ const LOCAL_PROD_SECTION_KEY_BY_MODULE = {
   documents: 'documents'
 };
 
+export async function getAllUserProductionRecycleBin(moduleType = null) {
+  await initLocalRepository();
+  const allBuckets = await getAllRecords(STORES.PRODUCTION);
+  const allScripts = await getAllRecords(STORES.SCRIPTS);
+  const scriptMap = new Map((allScripts || []).map((s) => [s.id, s]));
+  const out = [];
+  for (const bucket of allBuckets || []) {
+    const parent = scriptMap.get(bucket.scriptId);
+    for (const item of bucket.recycleBin || []) {
+      if (moduleType && item.moduleType !== moduleType) continue;
+      out.push({
+        ...item,
+        scriptId: item.scriptId || bucket.scriptId,
+        parentScriptId: bucket.scriptId,
+        parentScriptTitle: parent?.title || item.parentScriptTitle || 'Untitled Screenplay',
+        parentInRecycleBin: Boolean(parent && (parent.inRecycleBin || parent.deletedAt))
+      });
+    }
+  }
+  return out.sort((a, b) => new Date(b.deletedAt || 0) - new Date(a.deletedAt || 0));
+}
+
 export async function getProductionRecycleBin(scriptId, moduleType = null) {
-  if (!scriptId) return [];
+  if (!scriptId) return getAllUserProductionRecycleBin(moduleType);
   const bucket = await getProductionBucket(scriptId);
+  const parent = await getRecord(STORES.SCRIPTS, scriptId);
   const all = Array.isArray(bucket.recycleBin) ? bucket.recycleBin : [];
   return all
     .filter((item) => !moduleType || item.moduleType === moduleType)
+    .map((item) => ({
+      ...item,
+      parentScriptId: scriptId,
+      parentScriptTitle: parent?.title || item.parentScriptTitle || 'Untitled Screenplay',
+      parentInRecycleBin: Boolean(parent && (parent.inRecycleBin || parent.deletedAt))
+    }))
     .sort((a, b) => new Date(b.deletedAt || 0) - new Date(a.deletedAt || 0));
 }
 
@@ -1508,7 +1742,22 @@ export async function softDeleteProductionEntity(scriptId, moduleType, matchFn, 
   return { success: true, softDeleted: true, binId: entry.id };
 }
 
-export async function restoreProductionRecycleBinItem(scriptId, binId) {
+export async function restoreProductionRecycleBinItem(scriptId, binId, { restoreParent = false } = {}) {
+  const parent = await getRecord(STORES.SCRIPTS, scriptId);
+  if (parent && (parent.inRecycleBin || parent.deletedAt)) {
+    if (!restoreParent) {
+      const err = new Error(
+        `Parent screenplay "${parent.title}" is currently in the Recycle Bin. Restore "${parent.title}" together with this item?`
+      );
+      err.status = 409;
+      err.code = 'PARENT_SCRIPT_IN_RECYCLE_BIN';
+      err.parentScriptId = parent.id;
+      err.parentScriptTitle = parent.title;
+      throw err;
+    }
+    await restoreScriptFromRecycleBin(scriptId, { restoreChildren: false });
+  }
+
   const bucket = await getProductionBucket(scriptId);
   const bin = Array.isArray(bucket.recycleBin) ? bucket.recycleBin : [];
   const idx = bin.findIndex((item) => item.id === binId);
@@ -1526,20 +1775,57 @@ export async function restoreProductionRecycleBinItem(scriptId, binId) {
     list.push(snap);
     list.sort((a, b) => Number(a.dayNumber || 0) - Number(b.dayNumber || 0));
   } else {
-    if (snap.id && list.some((x) => x.id === snap.id)) {
-      snap.id = `${snap.id}-restored-${Date.now().toString(36)}`;
-    }
-    if (entry.moduleType === 'call-sheets' || entry.moduleType === 'resources') {
-      list.push(snap);
-    } else {
-      list.unshift(snap);
+    if (!snap.id || !list.some((x) => x.id === snap.id)) {
+      if (entry.moduleType === 'call-sheets' || entry.moduleType === 'resources') {
+        list.push(snap);
+      } else {
+        list.unshift(snap);
+      }
     }
   }
 
   bucket[field] = list;
   bucket.recycleBin = bin;
   await saveProductionBucket(scriptId, bucket);
-  return { success: true, moduleType: entry.moduleType, restored: snap };
+  return { success: true, moduleType: entry.moduleType, restored: snap, parentRestored: Boolean(parent && restoreParent) };
+}
+
+export async function restoreAllProductionRecycleBin({ scriptId = null, moduleType = null, restoreParent = false } = {}) {
+  const items = scriptId
+    ? await getProductionRecycleBin(scriptId, moduleType)
+    : await getAllUserProductionRecycleBin(moduleType);
+  if (items.length === 0) return { success: true, moduleType, restoredCount: 0, failures: [] };
+
+  const missingParents = items.filter((i) => i.parentInRecycleBin);
+  if (missingParents.length > 0 && !restoreParent) {
+    const first = missingParents[0];
+    const err = new Error(
+      `Parent screenplay "${first.parentScriptTitle}" is in the Recycle Bin. Restore required parent screenplay(s) together with these items?`
+    );
+    err.status = 409;
+    err.code = 'PARENT_SCRIPT_IN_RECYCLE_BIN';
+    err.parentScriptId = first.parentScriptId;
+    err.parentScriptTitle = first.parentScriptTitle;
+    throw err;
+  }
+
+  let restoredCount = 0;
+  for (const item of items) {
+    await restoreProductionRecycleBinItem(item.scriptId, item.id, { restoreParent });
+    restoredCount += 1;
+  }
+  return { success: true, moduleType, restoredCount, failures: [] };
+}
+
+export async function bulkDeleteProductionRecycleBinItems(pairs = []) {
+  let deletedCount = 0;
+  for (const p of pairs || []) {
+    if (p?.scriptId && p?.binId) {
+      await permanentlyDeleteProductionRecycleBinItem(p.scriptId, p.binId);
+      deletedCount += 1;
+    }
+  }
+  return { success: true, deletedCount };
 }
 
 export async function permanentlyDeleteProductionRecycleBinItem(scriptId, binId) {

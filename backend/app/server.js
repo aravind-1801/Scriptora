@@ -109,6 +109,9 @@ function sendError(res, err, fallbackStatus = 400) {
   if (err?.email) payload.email = err.email;
   if (err?.existingProviders) payload.existingProviders = err.existingProviders;
   if (err?.pendingLinkToken) payload.pendingLinkToken = err.pendingLinkToken;
+  if (err?.parentScriptId) payload.parentScriptId = err.parentScriptId;
+  if (err?.parentScriptTitle) payload.parentScriptTitle = err.parentScriptTitle;
+  if (err?.parentScripts) payload.parentScripts = err.parentScripts;
   return sendJson(res, status, payload);
 }
 
@@ -396,6 +399,30 @@ export const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { items: scriptService.getScriptRecycleBinForUser(user) });
     }
 
+    if (pathname === '/scripts/recycle-bin/restore-all' && method === 'POST') {
+      const user = await getAuthUser(req, false) || (process.env.NODE_ENV === 'test' && !process.env.STRICT_AUTH && { id: 'test-user', uid: 'test-user', email: 'test@scriptora.studio' });
+      if (!user) {
+        return sendJson(res, 401, { error: 'Authentication required to restore Workspace Recycle Bin' });
+      }
+      const result = scriptService.restoreAllScriptsForUser(user);
+      return sendJson(res, 200, { success: true, ...result });
+    }
+
+    if (pathname === '/scripts/recycle-bin/bulk-delete' && method === 'POST') {
+      const user = await getAuthUser(req, true);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const body = await readBody(req);
+      const scriptIds = Array.isArray(body?.scriptIds) ? body.scriptIds : [];
+      for (const sid of scriptIds) {
+        const access = authService.checkScriptAccess(user, sid, 'Owner');
+        if (!access.allowed && access.status !== 404) {
+          return sendJson(res, access.status, { error: access.error });
+        }
+      }
+      const result = scriptService.bulkDeleteScriptsForUser(user, scriptIds);
+      return sendJson(res, 200, { success: true, ...result });
+    }
+
     if (pathname === '/scripts/recycle-bin/empty' && method === 'POST') {
       const user = await getAuthUser(req, false) || (process.env.NODE_ENV === 'test' && !process.env.STRICT_AUTH && { id: 'test-user', uid: 'test-user', email: 'test@scriptora.studio' });
       if (!user) {
@@ -426,9 +453,9 @@ export const server = http.createServer(async (req, res) => {
       if (!access.allowed) {
         return sendJson(res, access.status, { error: access.error });
       }
-      const restored = scriptService.restoreScriptFromRecycleBin(id, user);
-      if (!restored) return sendJson(res, 404, { error: 'Recycled script not found' });
-      return sendJson(res, 200, { success: true, script: restored });
+      const result = scriptService.restoreScriptEcosystem(id, user, { restoreChildren: true });
+      if (!result?.script) return sendJson(res, 404, { error: 'Recycled script not found' });
+      return sendJson(res, 200, { success: true, script: result.script, restoredCounts: result.restoredCounts });
     }
 
     if (pathname === '/scripts' && method === 'GET') {
@@ -1087,7 +1114,7 @@ export const server = http.createServer(async (req, res) => {
       const staticSubPaths = ['/production/ai/providers', '/production/storyboard/preferences', '/production/storyboard/preferences/reset'];
       const isStaticStoryboardImg = /^\/production\/storyboard\/images\//.test(pathname);
       const prodScopeMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)(?:\/|$)/);
-      if (prodScopeMatch && !staticSubPaths.includes(pathname) && !isStaticStoryboardImg && prodScopeMatch[1] !== 'ai' && prodScopeMatch[1] !== 'storyboard') {
+      if (prodScopeMatch && !staticSubPaths.includes(pathname) && !isStaticStoryboardImg && prodScopeMatch[1] !== 'ai' && prodScopeMatch[1] !== 'storyboard' && prodScopeMatch[1] !== 'recycle-bin') {
         const user = await getAuthUser(req, true);
         const requiredRole = method === 'GET' ? 'Viewer' : 'Editor';
         const access = authService.checkScriptAccess(user, prodScopeMatch[1], requiredRole);
@@ -1098,7 +1125,7 @@ export const server = http.createServer(async (req, res) => {
     }
 
     const prodWsMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)$/);
-    if (prodWsMatch) {
+    if (prodWsMatch && prodWsMatch[1] !== 'recycle-bin') {
       const scriptId = prodWsMatch[1];
       if (method === 'GET') {
         const ws = productionService.getProductionWorkspace(scriptId);
@@ -1151,6 +1178,13 @@ export const server = http.createServer(async (req, res) => {
     const prodDocsMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/documents$/);
     if (prodDocsMatch) {
       const scriptId = prodDocsMatch[1];
+      const user = await getAuthUser(req, false);
+      if (user) {
+        const access = authService.checkScriptAccess(user, scriptId, method === 'GET' ? 'Viewer' : 'Editor');
+        if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      } else if (process.env.NODE_ENV !== 'test' || process.env.STRICT_AUTH === 'true') {
+        return sendJson(res, 401, { error: 'Authentication required' });
+      }
       if (method === 'GET') {
         const documents = productionService.getProductionDocuments(scriptId);
         return sendJson(res, 200, { documents });
@@ -1166,6 +1200,13 @@ export const server = http.createServer(async (req, res) => {
     if (prodDocsDetailMatch && method === 'DELETE') {
       const scriptId = prodDocsDetailMatch[1];
       const docId = prodDocsDetailMatch[2];
+      const user = await getAuthUser(req, false);
+      if (user) {
+        const access = authService.checkScriptAccess(user, scriptId, 'Editor');
+        if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      } else if (process.env.NODE_ENV !== 'test' || process.env.STRICT_AUTH === 'true') {
+        return sendJson(res, 401, { error: 'Authentication required' });
+      }
       const result = productionService.deleteProductionDocument(scriptId, docId);
       return sendJson(res, 200, result);
     }
@@ -1199,7 +1240,83 @@ export const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { auditTrail });
     }
 
-    // 10.5. INDEPENDENT PRE-PRODUCTION RECYCLE BINS (Breakdown, Schedule, Call Sheets, Resources, Documents)
+    // 10.5. USER-WIDE & SCRIPT-SCOPED PRE-PRODUCTION RECYCLE BINS
+    if (pathname === '/production/recycle-bin' && method === 'GET') {
+      const user = await getAuthUser(req, true);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const moduleType = url.searchParams.get('moduleType') || null;
+      const items = productionService.getUserProductionRecycleBin(user, moduleType, authService.checkScriptAccess);
+      return sendJson(res, 200, { items });
+    }
+
+    if (pathname === '/production/recycle-bin/restore' && method === 'POST') {
+      const user = await getAuthUser(req, true);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const body = await readBody(req);
+      const scriptId = body?.scriptId;
+      const access = authService.checkScriptAccess(user, scriptId, 'Editor');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const result = productionService.restoreProductionRecycleBinItem(scriptId, body.binId, {
+        restoreParent: Boolean(body?.restoreParent)
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (pathname === '/production/recycle-bin/restore-all' && method === 'POST') {
+      const user = await getAuthUser(req, true);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const body = await readBody(req);
+      if (body?.scriptId) {
+        const access = authService.checkScriptAccess(user, body.scriptId, 'Editor');
+        if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      }
+      const result = productionService.restoreAllProductionRecycleBin({
+        user,
+        scriptId: body?.scriptId || null,
+        moduleType: body?.moduleType || null,
+        restoreParent: Boolean(body?.restoreParent),
+        checkAccessFn: authService.checkScriptAccess
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (pathname === '/production/recycle-bin/bulk-delete' && method === 'POST') {
+      const user = await getAuthUser(req, true);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const body = await readBody(req);
+      const pairs = Array.isArray(body?.items) ? body.items : [];
+      for (const pair of pairs) {
+        const sid = typeof pair === 'object' ? pair?.scriptId : body?.scriptId;
+        if (sid) {
+          const access = authService.checkScriptAccess(user, sid, 'Editor');
+          if (!access.allowed && access.status !== 404) {
+            return sendJson(res, access.status, { error: access.error });
+          }
+        }
+      }
+      const result = productionService.bulkDeleteProductionRecycleBinItems(pairs, {
+        user,
+        checkAccessFn: authService.checkScriptAccess
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (pathname === '/production/recycle-bin/empty' && method === 'POST') {
+      const user = await getAuthUser(req, true);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const body = await readBody(req);
+      if (body?.scriptId) {
+        const access = authService.checkScriptAccess(user, body.scriptId, 'Editor');
+        if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      }
+      const result = productionService.emptyProductionRecycleBin(
+        body?.scriptId || null,
+        body?.moduleType || url.searchParams.get('moduleType'),
+        { user, checkAccessFn: authService.checkScriptAccess }
+      );
+      return sendJson(res, 200, result);
+    }
+
     const prodRbMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/recycle-bin$/);
     if (prodRbMatch && method === 'GET') {
       const scriptId = prodRbMatch[1];
@@ -1218,7 +1335,9 @@ export const server = http.createServer(async (req, res) => {
       const access = authService.checkScriptAccess(user, scriptId, 'Editor');
       if (!access.allowed) return sendJson(res, access.status, { error: access.error });
       const body = await readBody(req);
-      const result = productionService.restoreProductionRecycleBinItem(scriptId, body.binId);
+      const result = productionService.restoreProductionRecycleBinItem(scriptId, body.binId, {
+        restoreParent: Boolean(body?.restoreParent)
+      });
       return sendJson(res, 200, result);
     }
 
@@ -1429,6 +1548,79 @@ export const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { preferences: updated.storyboard, success: true });
     }
 
+    // User-wide Storyboard Recycle Bin endpoints (also show deleted children when parent scripts are soft-deleted)
+    if (pathname === '/storyboard/recycle-bin' && method === 'GET') {
+      const user = await getAuthUser(req, true);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const items = storyboardService.getUserRecycleBin(user, authService.checkScriptAccess);
+      return sendJson(res, 200, { items });
+    }
+
+    if (pathname === '/storyboard/recycle-bin/restore' && method === 'POST') {
+      const user = await getAuthUser(req, true);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const body = await readBody(req);
+      const access = authService.checkScriptAccess(user, body?.scriptId, 'Editor');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const result = storyboardService.restoreRecycleBinItem(body.scriptId, body.itemId, {
+        restoreParent: Boolean(body?.restoreParent)
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (pathname === '/storyboard/recycle-bin/restore-all' && method === 'POST') {
+      const user = await getAuthUser(req, true);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const body = await readBody(req);
+      if (body?.scriptId) {
+        const access = authService.checkScriptAccess(user, body.scriptId, 'Editor');
+        if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      }
+      const result = storyboardService.restoreAllStoryboardRecycleBin({
+        user,
+        scriptId: body?.scriptId || null,
+        restoreParent: Boolean(body?.restoreParent),
+        checkAccessFn: authService.checkScriptAccess
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (pathname === '/storyboard/recycle-bin/bulk-delete' && method === 'POST') {
+      const user = await getAuthUser(req, true);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const body = await readBody(req);
+      const pairs = Array.isArray(body?.items) ? body.items : [];
+      for (const pair of pairs) {
+        const sid = typeof pair === 'object' ? pair?.scriptId : body?.scriptId;
+        if (sid) {
+          const access = authService.checkScriptAccess(user, sid, 'Editor');
+          if (!access.allowed && access.status !== 404) {
+            return sendJson(res, access.status, { error: access.error });
+          }
+        }
+      }
+      const result = storyboardService.bulkDeleteStoryboardRecycleBinItems(pairs, {
+        user,
+        checkAccessFn: authService.checkScriptAccess
+      });
+      return sendJson(res, 200, result);
+    }
+
+    if (pathname === '/storyboard/recycle-bin/empty' && method === 'POST') {
+      const user = await getAuthUser(req, true);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const body = await readBody(req);
+      if (body?.scriptId) {
+        const access = authService.checkScriptAccess(user, body.scriptId, 'Editor');
+        if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      }
+      const result = storyboardService.emptyRecycleBin(body?.scriptId || null, {
+        user,
+        checkAccessFn: authService.checkScriptAccess
+      });
+      return sendJson(res, 200, result);
+    }
+
     const prodSbRbMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/storyboard\/recycle-bin$/);
     if (prodSbRbMatch && method === 'GET') {
       const scriptId = prodSbRbMatch[1];
@@ -1446,7 +1638,9 @@ export const server = http.createServer(async (req, res) => {
       const access = authService.checkScriptAccess(user, scriptId, 'Editor');
       if (!access.allowed) return sendJson(res, access.status, { error: access.error });
       const body = await readBody(req);
-      const result = storyboardService.restoreRecycleBinItem(scriptId, body.itemId);
+      const result = storyboardService.restoreRecycleBinItem(scriptId, body.itemId, {
+        restoreParent: Boolean(body?.restoreParent)
+      });
       return sendJson(res, 200, result);
     }
 
@@ -1898,6 +2092,9 @@ export const server = http.createServer(async (req, res) => {
     // 404
     return sendJson(res, 404, { error: `Endpoint not found: ${method} ${pathname}` });
   } catch (err) {
+    if (err?.status && err.status >= 400 && err.status < 500) {
+      return sendError(res, err, err.status);
+    }
     console.error("Backend error:", err);
     return sendJson(res, 500, { error: "Internal Server Error" });
   }

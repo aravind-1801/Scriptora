@@ -30,7 +30,13 @@ export function renderBreakdownScreen(fromParam = null, scriptParam = null) {
   const from = fromParam || urlParams.get('from');
 
   if (!scriptId) {
-    return renderRequiresScriptScreen('Script Breakdown Workspace', 'Script Breakdown', 'dataset', from || '/production');
+    return renderRequiresScriptScreen('Script Breakdown Workspace', 'Script Breakdown', 'dataset', from || '/production', `
+      <button type="button" id="btn-breakdown-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Recycle Bin">
+        <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
+        <span class="hidden sm:inline">Recycle Bin</span>
+        <span id="breakdown-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
+      </button>
+    `);
   }
 
   return `
@@ -261,7 +267,23 @@ export async function attachBreakdownEvents(navigate, fromParam = null, scriptPa
   const requestedId = cleanScriptParam(scriptParam) || cleanScriptParam(urlParams.get('scriptId')) || cleanScriptParam(store.state.selectedScriptId);
   const activeScript = scripts.find(s => s.id === requestedId) || scripts[0] || null;
   const scriptId = activeScript?.id || null;
-  if (!scriptId) return;
+  if (!scriptId) {
+    mountProductionRecycleBin({
+      buttonId: 'btn-breakdown-recycle-bin',
+      badgeId: 'breakdown-rb-badge',
+      scriptId: null,
+      moduleType: 'breakdown',
+      title: 'Recycle Bin',
+      subtitle: 'Restore deleted breakdown elements back into scenes',
+      emptyLabel: 'Deleted props, cast, locations, and VFX items appear here.',
+      onRestored: async (res) => {
+        if (res?.parentRestored || res?.restoredParents?.length) {
+          navigate('/production/breakdown', true);
+        }
+      }
+    });
+    return;
+  }
 
   let currentCategory = urlParams.get('category') || 'all';
   let currentScene = urlParams.get('scene') || 'all';
@@ -918,7 +940,11 @@ export async function attachBreakdownEvents(navigate, fromParam = null, scriptPa
     title: 'Recycle Bin',
     subtitle: 'Restore deleted breakdown elements back into scenes',
     emptyLabel: 'Deleted props, cast, locations, and VFX items appear here.',
-    onRestored: async () => {
+    onRestored: async (res) => {
+      if (res?.parentRestored || res?.restoredParents?.length) {
+        navigate(`/production/breakdown?scriptId=${scriptId}`, true);
+        return;
+      }
       await renderList();
     }
   });

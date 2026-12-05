@@ -10,6 +10,11 @@ import { saveStoryboardBlob } from '../../services/localRepository.js';
 import { exportStoryboardPdf } from '../../services/pdfExport.js';
 import { openModal, closeModal } from '../../utils/popupPosition.js';
 import { buildStoryboardGenerationPrompt } from '../../services/promptBuilder.js';
+import {
+  bindRecycleBinSelection,
+  isParentInRecycleBinError,
+  confirmRestoreWithParent
+} from '../../utils/recycleBinInteractions.js';
 
 // SCRIPTORA Intermediate Filmmaking & Cinematography Options
 export const SHOT_TYPES = [
@@ -834,17 +839,43 @@ export function renderStoryboardScreen(fromParam = null, scriptParam = null) {
             </button>
           </div>
 
-          <!-- Filter Tabs & Empty All -->
-          <div class="flex items-center justify-between gap-2">
+          <!-- Filter Tabs & Bulk Actions -->
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="inline-flex p-0.5 rounded-xl bg-slate-100 text-xs font-medium">
-              <button type="button" id="rb-tab-all" class="px-2.5 py-1 rounded-lg bg-white shadow-2xs font-semibold text-slate-900 cursor-pointer">All Items (<span id="rb-count-all">0</span>)</button>
+              <button type="button" id="rb-tab-all" class="px-2.5 py-1 rounded-lg bg-white shadow-2xs font-semibold text-slate-900 cursor-pointer">All (<span id="rb-count-all">0</span>)</button>
               <button type="button" id="rb-tab-shots" class="px-2.5 py-1 rounded-lg text-slate-600 hover:text-slate-900 cursor-pointer">Shots (<span id="rb-count-shots">0</span>)</button>
               <button type="button" id="rb-tab-scenes" class="px-2.5 py-1 rounded-lg text-slate-600 hover:text-slate-900 cursor-pointer">Scenes (<span id="rb-count-scenes">0</span>)</button>
             </div>
-            <button type="button" id="rb-btn-empty-bin" class="px-2.5 py-1 rounded-lg text-rose-600 hover:bg-rose-50 text-[11px] font-semibold flex items-center gap-1 cursor-pointer">
-              <span class="material-symbols-outlined text-[14px]">delete_forever</span>
-              <span>Empty Bin</span>
-            </button>
+            <div class="flex items-center gap-1.5">
+              <button type="button" id="btn-sb-rb-select-mode" disabled class="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700 text-[11px] font-semibold cursor-pointer disabled:cursor-not-allowed">
+                Select
+              </button>
+              <button type="button" id="btn-sb-rb-restore-all" disabled class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed">
+                <span class="material-symbols-outlined text-[14px]">restore</span>
+                <span>Restore All</span>
+              </button>
+              <button type="button" id="rb-btn-empty-bin" disabled class="px-2.5 py-1 rounded-lg text-rose-600 hover:bg-rose-50 disabled:opacity-40 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed">
+                <span class="material-symbols-outlined text-[14px]">delete_forever</span>
+                <span>Empty Bin</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Selection Mode Bar -->
+          <div id="sb-rb-selection-bar" class="hidden flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+            <div class="flex items-center gap-2">
+              <span id="sb-rb-selected-count" class="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[11px] font-bold">0 selected</span>
+              <button type="button" id="btn-sb-rb-select-all" class="text-[11px] font-semibold text-blue-600 hover:underline cursor-pointer">Select All</button>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button type="button" id="btn-sb-rb-bulk-delete" disabled class="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed">
+                <span class="material-symbols-outlined text-[14px]">delete_forever</span>
+                <span>Delete Selected (<span id="sb-rb-bulk-num">0</span>)</span>
+              </button>
+              <button type="button" id="btn-sb-rb-cancel-select" class="h-7 px-2.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 text-[11px] font-semibold cursor-pointer">
+                Cancel
+              </button>
+            </div>
           </div>
 
           <!-- Items Container -->
@@ -1690,11 +1721,50 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
   const rbClose = document.getElementById('rb-modal-close');
   const rbDone = document.getElementById('rb-modal-done');
   const rbEmptyBtn = document.getElementById('rb-btn-empty-bin');
+  const rbRestoreAllBtn = document.getElementById('btn-sb-rb-restore-all');
+  const rbSelectModeBtn = document.getElementById('btn-sb-rb-select-mode');
+  const rbSelectionBar = document.getElementById('sb-rb-selection-bar');
+  const rbSelectedCountEl = document.getElementById('sb-rb-selected-count');
+  const rbSelectAllBtn = document.getElementById('btn-sb-rb-select-all');
+  const rbBulkDeleteBtn = document.getElementById('btn-sb-rb-bulk-delete');
+  const rbBulkNumEl = document.getElementById('sb-rb-bulk-num');
+  const rbCancelSelectBtn = document.getElementById('btn-sb-rb-cancel-select');
   const rbBadge = document.getElementById('recycle-bin-badge');
+
+  let currentSbBinItems = [];
+  const selectedSbKeys = new Set(); // stored as `${scriptId}::${itemId}`
+  let forceSbSelectionMode = false;
+
+  const makeSbKey = (item) => `${item.scriptId || scriptId}::${item.id}`;
+  const parseSbKey = (key) => {
+    const idx = String(key || '').lastIndexOf('::');
+    if (idx === -1) return { scriptId, itemId: key };
+    return { scriptId: key.slice(0, idx), itemId: key.slice(idx + 2) };
+  };
+
+  function syncSbSelectionUI(filteredItems = currentSbBinItems) {
+    const isSelectActive = forceSbSelectionMode || selectedSbKeys.size > 0;
+    rbSelectionBar?.classList.toggle('hidden', !isSelectActive);
+    if (rbSelectedCountEl) rbSelectedCountEl.textContent = `${selectedSbKeys.size} selected`;
+    if (rbBulkNumEl) rbBulkNumEl.textContent = String(selectedSbKeys.size);
+    if (rbBulkDeleteBtn) rbBulkDeleteBtn.disabled = selectedSbKeys.size === 0;
+    if (rbSelectAllBtn) {
+      rbSelectAllBtn.textContent = (selectedSbKeys.size === filteredItems.length && filteredItems.length > 0) ? 'Deselect All' : 'Select All';
+    }
+    const container = document.getElementById('rb-items-container');
+    container?.querySelectorAll('.sb-rb-row').forEach(row => {
+      const k = row.getAttribute('data-sb-key');
+      const checked = selectedSbKeys.has(k);
+      row.classList.toggle('bg-blue-50/70', checked);
+      row.classList.toggle('border-blue-300', checked);
+      const cb = row.querySelector('.rb-row-checkbox');
+      if (cb) cb.checked = checked;
+    });
+  }
 
   async function updateRecycleBinBadge() {
     try {
-      const items = await api.getStoryboardRecycleBin(scriptId);
+      const items = await api.getStoryboardRecycleBin(scriptId, { scope: 'user' });
       const count = Array.isArray(items) ? items.length : 0;
       if (rbBadge) {
         rbBadge.textContent = count;
@@ -1743,7 +1813,7 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
     if (!container) return;
 
     try {
-      const rawItems = await api.getStoryboardRecycleBin(scriptId);
+      const rawItems = await api.getStoryboardRecycleBin(scriptId, { scope: 'user' });
       const items = (Array.isArray(rawItems) ? rawItems : []).map(item => {
         const itemType = item.itemType || item.type || (item.storyboard || Array.isArray(item.shots) ? 'scene' : 'shot');
         const shotObj = item.shot || item.data || {};
@@ -1755,6 +1825,15 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
           _sceneObj: sceneObj
         };
       });
+      currentSbBinItems = items;
+      for (const k of [...selectedSbKeys]) {
+        if (!items.some(it => makeSbKey(it) === k)) selectedSbKeys.delete(k);
+      }
+      if (items.length === 0) forceSbSelectionMode = false;
+
+      if (rbEmptyBtn) rbEmptyBtn.disabled = items.length === 0;
+      if (rbRestoreAllBtn) rbRestoreAllBtn.disabled = items.length === 0;
+      if (rbSelectModeBtn) rbSelectModeBtn.disabled = items.length === 0;
 
       const allCount = items.length;
       const shotCount = items.filter(i => i._normalizedType === 'shot').length;
@@ -1781,6 +1860,7 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
             <span class="text-[10px] text-slate-400">No deleted items match the selected filter.</span>
           </div>
         `;
+        syncSbSelectionUI(filtered);
         return;
       }
 
@@ -1788,6 +1868,9 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
         const isScene = item._normalizedType === 'scene';
         const shotObj = item._shotObj;
         const sceneObj = item._sceneObj;
+        const itemSid = item.scriptId || scriptId;
+        const sbKey = makeSbKey(item);
+        const checked = selectedSbKeys.has(sbKey);
         const shotNum = shotObj?.shotNumber || item.shotNumber || '';
         const title = isScene
           ? `Scene: ${item.sceneHeading || sceneObj?.sceneHeading || item.title || 'Scene'}`
@@ -1799,28 +1882,33 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
         const dateStr = item.deletedAt ? new Date(item.deletedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
         const rawThumb = !isScene ? (shotObj?.imageUrl || item.data?.imageUrl || null) : null;
         const thumb = rawThumb ? resolveAssetUrl(rawThumb, shotNum) : null;
+        const parentBadge = item.parentInRecycleBin
+          ? `<span class="px-1.5 py-0.2 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[9px] font-semibold">Parent deleted: ${item.parentScriptTitle || 'Screenplay'}</span>`
+          : '';
 
         return `
-          <div class="flex items-center justify-between p-2.5 rounded-xl border border-slate-200 bg-white hover:border-slate-300 transition-colors gap-2.5">
+          <div class="sb-rb-row flex items-center justify-between p-2.5 rounded-xl border ${checked ? 'border-blue-300 bg-blue-50/70' : 'border-slate-200 bg-white'} hover:border-slate-300 transition-colors gap-2.5 select-none" data-sb-key="${sbKey}" data-script-id="${itemSid}" data-item-id="${item.id}">
             <div class="flex items-center gap-2.5 min-w-0">
+              <input type="checkbox" class="rb-row-checkbox w-4 h-4 rounded border-slate-300 accent-blue-600 shrink-0 cursor-pointer" ${checked ? 'checked' : ''} aria-label="Select item" />
               <div class="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0 overflow-hidden text-slate-500">
                 ${thumb ? `<img src="${thumb}" alt="" onerror="this.onerror=null;this.src='${NEUTRAL_STORYBOARD_FALLBACK_SVG}';" class="w-full h-full object-cover" />` : (isScene ? '<span class="material-symbols-outlined text-lg text-blue-600">movie_filter</span>' : '<span class="material-symbols-outlined text-lg text-slate-400">crop_original</span>')}
               </div>
               <div class="min-w-0">
-                <div class="flex items-center gap-1.5">
+                <div class="flex items-center gap-1.5 flex-wrap">
                   <span class="text-xs font-bold text-slate-800 truncate">${title}</span>
                   <span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-semibold ${isScene ? 'bg-blue-50 text-blue-600 border border-blue-100' : 'bg-slate-100 text-slate-600'}">${isScene ? 'SCENE' : 'SHOT'}</span>
+                  ${parentBadge}
                 </div>
                 <div class="text-[10px] text-slate-500 truncate">${subtitle} ${dateStr ? `· Deleted ${dateStr}` : ''}</div>
               </div>
             </div>
 
             <div class="flex items-center gap-1.5 shrink-0">
-              <button type="button" class="rb-item-restore px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors" data-item-id="${item.id}">
+              <button type="button" class="rb-item-restore px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors" data-script-id="${itemSid}" data-item-id="${item.id}">
                 <span class="material-symbols-outlined text-[14px]">restore_from_trash</span>
                 <span>Restore</span>
               </button>
-              <button type="button" class="rb-item-delete px-2 py-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 text-[11px] cursor-pointer transition-colors" title="Delete permanently" data-item-id="${item.id}">
+              <button type="button" class="rb-item-delete px-2 py-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 text-[11px] cursor-pointer transition-colors" title="Delete permanently" data-script-id="${itemSid}" data-item-id="${item.id}">
                 <span class="material-symbols-outlined text-[15px]">delete_forever</span>
               </button>
             </div>
@@ -1828,26 +1916,56 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
         `;
       }).join('');
 
+      bindRecycleBinSelection({
+        containerEl: container,
+        rowSelector: '.sb-rb-row',
+        getKey: (row) => row.getAttribute('data-sb-key'),
+        selectionSet: selectedSbKeys,
+        isSelectionModeFn: () => forceSbSelectionMode || selectedSbKeys.size > 0,
+        onSelectionChange: () => syncSbSelectionUI(filtered)
+      });
+
       container.querySelectorAll('.rb-item-restore').forEach(btn => {
         btn.onclick = async () => {
           if (btn.disabled) return;
           btn.disabled = true;
+          const itemSid = btn.getAttribute('data-script-id') || scriptId;
           const itemId = btn.getAttribute('data-item-id');
           try {
-            const res = await api.restoreStoryboardRecycleBinItem(scriptId, itemId);
+            let res;
+            try {
+              res = await api.restoreStoryboardRecycleBinItem(itemSid, itemId, { restoreParent: false });
+            } catch (err) {
+              if (isParentInRecycleBinError(err) && confirmRestoreWithParent(err, { isBulk: false })) {
+                res = await api.restoreStoryboardRecycleBinItem(itemSid, itemId, { restoreParent: true });
+                await store.refreshScripts().catch(() => {});
+              } else {
+                throw err;
+              }
+            }
             if (res?.success === false) {
               throw new Error(res.error || 'Failed to restore item');
             }
+            selectedSbKeys.delete(`${itemSid}::${itemId}`);
             if (res?.storyboard?.sceneId && (!currentSceneId || currentSceneId === res.storyboard.sceneId)) {
               currentSceneId = res.storyboard.sceneId;
             }
-            showToast('Item restored successfully');
+            showToast(res?.parentRestored
+              ? `Restored "${res.restoredParentTitle || 'parent screenplay'}" and storyboard item`
+              : 'Item restored successfully');
             await renderRecycleBinItems();
             await updateRecycleBinBadge();
+            if (res?.parentRestored) {
+              closeModal(recycleBinModal);
+              navigate(`/production/storyboard?scriptId=${encodeURIComponent(itemSid)}`, true);
+              return;
+            }
             await reloadScenesList();
           } catch (err) {
             btn.disabled = false;
-            showToast(err?.message || 'Failed to restore item');
+            if (!isParentInRecycleBinError(err)) {
+              showToast(err?.message || 'Failed to restore item');
+            }
           }
         };
       });
@@ -1855,11 +1973,13 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
       container.querySelectorAll('.rb-item-delete').forEach(btn => {
         btn.onclick = async () => {
           if (btn.disabled) return;
+          const itemSid = btn.getAttribute('data-script-id') || scriptId;
           const itemId = btn.getAttribute('data-item-id');
           if (!confirm('Permanently delete this item? This action cannot be undone.')) return;
           btn.disabled = true;
           try {
-            await api.permanentlyDeleteStoryboardRecycleBinItem(scriptId, itemId);
+            await api.permanentlyDeleteStoryboardRecycleBinItem(itemSid, itemId);
+            selectedSbKeys.delete(`${itemSid}::${itemId}`);
             showToast('Item permanently deleted');
             await renderRecycleBinItems();
             await updateRecycleBinBadge();
@@ -1870,9 +1990,98 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
         };
       });
 
+      syncSbSelectionUI(filtered);
     } catch (err) {
       container.innerHTML = `<div class="p-6 text-center text-xs text-rose-500">Failed to load Recycle Bin items</div>`;
     }
+  }
+
+  if (rbSelectModeBtn) {
+    rbSelectModeBtn.onclick = () => {
+      forceSbSelectionMode = true;
+      syncSbSelectionUI();
+    };
+  }
+  if (rbCancelSelectBtn) {
+    rbCancelSelectBtn.onclick = () => {
+      forceSbSelectionMode = false;
+      selectedSbKeys.clear();
+      syncSbSelectionUI();
+    };
+  }
+  if (rbSelectAllBtn) {
+    rbSelectAllBtn.onclick = () => {
+      const targetList = currentSbBinItems.filter(item => {
+        if (activeRecycleFilter === 'shots') return item._normalizedType === 'shot';
+        if (activeRecycleFilter === 'scenes') return item._normalizedType === 'scene';
+        return true;
+      });
+      if (selectedSbKeys.size === targetList.length && targetList.length > 0) {
+        selectedSbKeys.clear();
+      } else {
+        targetList.forEach(it => selectedSbKeys.add(makeSbKey(it)));
+      }
+      syncSbSelectionUI(targetList);
+    };
+  }
+  if (rbBulkDeleteBtn) {
+    rbBulkDeleteBtn.onclick = async () => {
+      const count = selectedSbKeys.size;
+      if (count === 0) return;
+      if (!confirm(`Permanently delete ${count} selected storyboard item(s) and their exclusively owned images? Parent screenplays will not be affected. This cannot be undone.`)) {
+        return;
+      }
+      rbBulkDeleteBtn.disabled = true;
+      try {
+        const pairs = [...selectedSbKeys].map(parseSbKey);
+        await api.bulkDeleteStoryboardRecycleBinItems(pairs);
+        selectedSbKeys.clear();
+        forceSbSelectionMode = false;
+        showToast(`${count} storyboard item(s) permanently deleted`);
+        await renderRecycleBinItems();
+        await updateRecycleBinBadge();
+      } catch (err) {
+        showToast(err?.message || 'Failed to delete selected items', 'error');
+        rbBulkDeleteBtn.disabled = false;
+      }
+    };
+  }
+  if (rbRestoreAllBtn) {
+    rbRestoreAllBtn.onclick = async () => {
+      const count = currentSbBinItems.length;
+      if (count === 0) return;
+      if (!confirm(`Restore all ${count} storyboard item(s) from the Recycle Bin?`)) return;
+      rbRestoreAllBtn.disabled = true;
+      const origHtml = rbRestoreAllBtn.innerHTML;
+      rbRestoreAllBtn.innerHTML = '<span>Restoring...</span>';
+      try {
+        let res;
+        try {
+          res = await api.restoreAllStoryboardRecycleBin({ restoreParent: false });
+        } catch (err) {
+          if (isParentInRecycleBinError(err) && confirmRestoreWithParent(err, { isBulk: true })) {
+            res = await api.restoreAllStoryboardRecycleBin({ restoreParent: true });
+            await store.refreshScripts().catch(() => {});
+          } else {
+            throw err;
+          }
+        }
+        selectedSbKeys.clear();
+        forceSbSelectionMode = false;
+        const n = res?.restoredCount ?? count;
+        showToast(`Restored ${n} storyboard item(s)`);
+        await renderRecycleBinItems();
+        await updateRecycleBinBadge();
+        await reloadScenesList();
+      } catch (err) {
+        if (!isParentInRecycleBinError(err)) {
+          showToast(err?.message || 'Failed to restore all storyboard items', 'error');
+        }
+      } finally {
+        rbRestoreAllBtn.disabled = false;
+        rbRestoreAllBtn.innerHTML = origHtml;
+      }
+    };
   }
 
   // Recycle Bin Filter Tabs
@@ -1901,6 +2110,8 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
 
   if (btnStoryboardRecycleBin && recycleBinModal) {
     btnStoryboardRecycleBin.onclick = () => {
+      selectedSbKeys.clear();
+      forceSbSelectionMode = false;
       openModal(recycleBinModal);
       renderRecycleBinItems();
     };
@@ -1911,9 +2122,11 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
 
   if (rbEmptyBtn) {
     rbEmptyBtn.onclick = async () => {
-      if (!confirm('Empty the Recycle Bin? All deleted items will be permanently erased.')) return;
+      if (!confirm(`Empty the Recycle Bin? All ${currentSbBinItems.length} storyboard item(s) and exclusively owned images will be permanently erased. Parent screenplays will remain intact.`)) return;
       try {
-        await api.emptyStoryboardRecycleBin(scriptId);
+        await api.emptyStoryboardRecycleBin(null, { scope: 'user' });
+        selectedSbKeys.clear();
+        forceSbSelectionMode = false;
         showToast('Recycle Bin emptied');
         await renderRecycleBinItems();
         await updateRecycleBinBadge();

@@ -1305,24 +1305,25 @@ export async function getWorkspaceRecycleBin() {
 
 export async function restoreWorkspaceScript(id) {
   if (isLocalMode()) {
-    return await localRepo.restoreScriptFromRecycleBin(id);
+    return await localRepo.restoreScriptFromRecycleBin(id, { restoreChildren: true });
   }
   const fallback = readLocalRecycleBinFallback();
   const fallbackEntry = fallback.find(i => i.id === id);
 
   let restoredScript = null;
+  let restoredCounts = null;
   try {
     const data = await request(`/scripts/${id}/recycle-bin/restore`, {
       method: 'POST',
       moduleName: 'workspace-recycle-bin'
     });
     restoredScript = data?.script || null;
+    restoredCounts = data?.restoredCounts || null;
   } catch (err) {
     const canRestoreFromFallback = Boolean(fallbackEntry) &&
       (err?.status === 404 || err?.status === 403 || shouldFallbackToOfflineCache(err));
     if (!canRestoreFromFallback) throw err;
 
-    // Recreate deleted project via standard stable POST /scripts + PUT /screenplay/:id endpoints
     const { _fallbackScreenplay, deletedAt, inRecycleBin, deletedBy, ...scriptMeta } = fallbackEntry;
     const recreated = await createScript({
       title: scriptMeta.title || 'Restored Screenplay',
@@ -1347,8 +1348,36 @@ export async function restoreWorkspaceScript(id) {
     if (restoredScript.isCurrentDraft) {
       localStorage.setItem(getUserStorageKey('selected_script'), restoredScript.id);
     }
+    if (restoredCounts) restoredScript._restoredCounts = restoredCounts;
   }
   return restoredScript;
+}
+
+export async function restoreAllWorkspaceScripts() {
+  if (isLocalMode()) {
+    return await localRepo.restoreAllScriptsFromRecycleBin();
+  }
+  writeLocalRecycleBinFallback([]);
+  const res = await request('/scripts/recycle-bin/restore-all', {
+    method: 'POST',
+    moduleName: 'workspace-recycle-bin'
+  });
+  await getScripts().catch(() => []);
+  return res;
+}
+
+export async function bulkDeleteWorkspaceScripts(scriptIds = []) {
+  if (isLocalMode()) {
+    return await localRepo.bulkDeleteScriptsPermanently(scriptIds);
+  }
+  const idSet = new Set(scriptIds || []);
+  writeLocalRecycleBinFallback(readLocalRecycleBinFallback().filter(i => !idSet.has(i.id)));
+  (scriptIds || []).forEach(id => localStorage.removeItem(getUserStorageKey(`screenplay_${id}`)));
+  return await request('/scripts/recycle-bin/bulk-delete', {
+    method: 'POST',
+    body: JSON.stringify({ scriptIds }),
+    moduleName: 'workspace-recycle-bin'
+  });
 }
 
 export async function permanentlyDeleteWorkspaceScript(id) {
@@ -3655,18 +3684,20 @@ export async function deleteProductionResource(scriptId, resId) {
 }
 
 export async function createProductionDocument(scriptId, docData) {
-  try {
-    const res = await request(`/production/${scriptId}/documents`, {
-      method: 'POST',
-      body: JSON.stringify(docData)
-    });
-    if (res?.document) {
-      const docs = await getProductionDocuments(scriptId);
-      docs.unshift(res.document);
-      localStorage.setItem(getUserStorageKey(`prod_docs_${scriptId}`), JSON.stringify(docs));
-      return res.document;
-    }
-  } catch (e) {}
+  if (!isLocalMode()) {
+    try {
+      const res = await request(`/production/${scriptId}/documents`, {
+        method: 'POST',
+        body: JSON.stringify(docData)
+      });
+      if (res?.document) {
+        const docs = await getProductionDocuments(scriptId);
+        const deduped = [res.document, ...docs.filter(d => d.id !== res.document.id)];
+        localStorage.setItem(getUserStorageKey(`prod_docs_${scriptId}`), JSON.stringify(deduped));
+        return res.document;
+      }
+    } catch (e) {}
+  }
 
   const docs = await getProductionDocuments(scriptId);
   const newDoc = {
@@ -3721,26 +3752,52 @@ export async function deleteProductionDocument(scriptId, docId) {
   return { success: true, removedId: docId };
 }
 
-export async function getProductionRecycleBin(scriptId, moduleType) {
-  if (!scriptId) return [];
+export async function getProductionRecycleBin(scriptId, moduleType, { scope = 'script' } = {}) {
   if (isLocalMode()) {
-    return await localRepo.getProductionRecycleBin(scriptId, moduleType);
+    return (scope === 'user' || !scriptId)
+      ? await localRepo.getAllUserProductionRecycleBin(moduleType)
+      : await localRepo.getProductionRecycleBin(scriptId, moduleType);
   }
   const qs = moduleType ? `?moduleType=${encodeURIComponent(moduleType)}` : '';
-  const data = await request(`/production/${scriptId}/recycle-bin${qs}`, {
+  const pathUrl = (scope === 'user' || !scriptId)
+    ? `/production/recycle-bin${qs}`
+    : `/production/${scriptId}/recycle-bin${qs}`;
+  const data = await request(pathUrl, {
     method: 'GET',
     moduleName: 'production-recycle-bin'
   });
   return Array.isArray(data?.items) ? data.items : [];
 }
 
-export async function restoreProductionRecycleBinItem(scriptId, binId) {
+export async function restoreProductionRecycleBinItem(scriptId, binId, { restoreParent = false } = {}) {
   if (isLocalMode()) {
-    return await localRepo.restoreProductionRecycleBinItem(scriptId, binId);
+    return await localRepo.restoreProductionRecycleBinItem(scriptId, binId, { restoreParent });
   }
   return await request(`/production/${scriptId}/recycle-bin/restore`, {
     method: 'POST',
-    body: JSON.stringify({ binId }),
+    body: JSON.stringify({ binId, restoreParent }),
+    moduleName: 'production-recycle-bin'
+  });
+}
+
+export async function restoreAllProductionRecycleBin({ scriptId = null, moduleType = null, restoreParent = false } = {}) {
+  if (isLocalMode()) {
+    return await localRepo.restoreAllProductionRecycleBin({ scriptId, moduleType, restoreParent });
+  }
+  return await request('/production/recycle-bin/restore-all', {
+    method: 'POST',
+    body: JSON.stringify({ scriptId, moduleType, restoreParent }),
+    moduleName: 'production-recycle-bin'
+  });
+}
+
+export async function bulkDeleteProductionRecycleBinItems(items = []) {
+  if (isLocalMode()) {
+    return await localRepo.bulkDeleteProductionRecycleBinItems(items);
+  }
+  return await request('/production/recycle-bin/bulk-delete', {
+    method: 'POST',
+    body: JSON.stringify({ items }),
     moduleName: 'production-recycle-bin'
   });
 }
@@ -3755,9 +3812,23 @@ export async function permanentlyDeleteProductionRecycleBinItem(scriptId, binId)
   });
 }
 
-export async function emptyProductionRecycleBin(scriptId, moduleType) {
+export async function emptyProductionRecycleBin(scriptId, moduleType, { scope = 'script' } = {}) {
   if (isLocalMode()) {
+    if (scope === 'user' || !scriptId) {
+      const items = await localRepo.getAllUserProductionRecycleBin(moduleType);
+      for (const it of items) {
+        await localRepo.permanentlyDeleteProductionRecycleBinItem(it.scriptId, it.id);
+      }
+      return { success: true, moduleType, removedCount: items.length };
+    }
     return await localRepo.emptyProductionRecycleBin(scriptId, moduleType);
+  }
+  if (scope === 'user' || !scriptId) {
+    return await request('/production/recycle-bin/empty', {
+      method: 'POST',
+      body: JSON.stringify({ moduleType }),
+      moduleName: 'production-recycle-bin'
+    });
   }
   return await request(`/production/${scriptId}/recycle-bin/empty`, {
     method: 'POST',
@@ -5195,10 +5266,15 @@ export async function saveStoryboardPreferences(prefs = {}) {
   return updated;
 }
 
-export async function getStoryboardRecycleBin(scriptId) {
-  if (!scriptId) return [];
+export async function getStoryboardRecycleBin(scriptId, { scope = 'script' } = {}) {
   if (isLocalMode()) {
-    return await localRepo.getStoryboardRecycleBin(scriptId);
+    return (scope === 'user' || !scriptId)
+      ? await localRepo.getAllUserStoryboardRecycleBin()
+      : await localRepo.getStoryboardRecycleBin(scriptId);
+  }
+  if (scope === 'user' || !scriptId) {
+    const res = await request('/storyboard/recycle-bin');
+    return Array.isArray(res?.items) ? res.items : [];
   }
   const rbKey = getUserStorageKey(`storyboard_rb_${scriptId}`);
   try {
@@ -5240,8 +5316,22 @@ function localBlobIdReferencedAnywhere(blobId, allStoryboards = [], remainingBin
   return false;
 }
 
-export async function restoreStoryboardRecycleBinItem(scriptId, itemId) {
+export async function restoreStoryboardRecycleBinItem(scriptId, itemId, { restoreParent = false } = {}) {
   if (isLocalMode()) {
+    const parent = await localRepo.getScript(scriptId);
+    if (parent && (parent.inRecycleBin || parent.deletedAt)) {
+      if (!restoreParent) {
+        const err = new Error(
+          `Parent screenplay "${parent.title}" is currently in the Recycle Bin. Restore "${parent.title}" together with this storyboard item?`
+        );
+        err.status = 409;
+        err.code = 'PARENT_SCRIPT_IN_RECYCLE_BIN';
+        err.parentScriptId = parent.id;
+        err.parentScriptTitle = parent.title;
+        throw err;
+      }
+      await localRepo.restoreScriptFromRecycleBin(scriptId, { restoreChildren: false });
+    }
     const bin = await localRepo.getStoryboardRecycleBin(scriptId);
     const target = bin.find(i => i.id === itemId);
     if (!target) return { success: false, error: 'Recycle bin item not found' };
@@ -5292,13 +5382,13 @@ export async function restoreStoryboardRecycleBinItem(scriptId, itemId) {
     const remaining = bin.filter(i => i.id !== itemId);
     await localRepo.saveStoryboardRecycleBin(scriptId, remaining);
     recordDiagnostic({ module: 'storyboard', operation: 'restoreRecycleBinItem_local', outcome: 'success' });
-    return { success: true, storyboard: savedStoryboard, restoredSceneId: targetSceneId };
+    return { success: true, storyboard: savedStoryboard, restoredSceneId: targetSceneId, parentRestored: Boolean(parent && restoreParent) };
   }
   const rbKey = getUserStorageKey(`storyboard_rb_${scriptId}`);
   const res = await request(`/production/${scriptId}/storyboard/recycle-bin/restore`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ itemId }),
+    body: JSON.stringify({ itemId, restoreParent }),
     moduleName: 'storyboard'
   });
   if (res?.success) {
@@ -5320,6 +5410,52 @@ export async function restoreStoryboardRecycleBinItem(scriptId, itemId) {
     return res;
   }
   return res || { success: false, error: 'Failed to restore item' };
+}
+
+export async function restoreAllStoryboardRecycleBin({ scriptId = null, restoreParent = false } = {}) {
+  if (isLocalMode()) {
+    const items = scriptId ? await localRepo.getStoryboardRecycleBin(scriptId) : await localRepo.getAllUserStoryboardRecycleBin();
+    if (items.length === 0) return { success: true, restoredCount: 0, failures: [] };
+    const missingParents = items.filter(i => i.parentInRecycleBin);
+    if (missingParents.length > 0 && !restoreParent) {
+      const first = missingParents[0];
+      const err = new Error(`Parent screenplay "${first.parentScriptTitle}" is in the Recycle Bin. Restore required parent screenplay(s) together with these storyboard items?`);
+      err.status = 409;
+      err.code = 'PARENT_SCRIPT_IN_RECYCLE_BIN';
+      err.parentScriptId = first.parentScriptId;
+      err.parentScriptTitle = first.parentScriptTitle;
+      throw err;
+    }
+    let restoredCount = 0;
+    for (const item of items) {
+      await restoreStoryboardRecycleBinItem(item.scriptId, item.id, { restoreParent });
+      restoredCount += 1;
+    }
+    return { success: true, restoredCount, failures: [] };
+  }
+  return await request('/storyboard/recycle-bin/restore-all', {
+    method: 'POST',
+    body: JSON.stringify({ scriptId, restoreParent }),
+    moduleName: 'storyboard'
+  });
+}
+
+export async function bulkDeleteStoryboardRecycleBinItems(items = []) {
+  if (isLocalMode()) {
+    let deletedCount = 0;
+    for (const p of items || []) {
+      if (p?.scriptId && p?.itemId) {
+        await permanentlyDeleteStoryboardRecycleBinItem(p.scriptId, p.itemId);
+        deletedCount += 1;
+      }
+    }
+    return { success: true, deletedCount };
+  }
+  return await request('/storyboard/recycle-bin/bulk-delete', {
+    method: 'POST',
+    body: JSON.stringify({ items }),
+    moduleName: 'storyboard'
+  });
 }
 
 export async function permanentlyDeleteStoryboardRecycleBinItem(scriptId, itemId) {
@@ -5364,8 +5500,16 @@ export async function permanentlyDeleteStoryboardRecycleBinItem(scriptId, itemId
   return res || { success: false, error: 'Failed to permanently delete item' };
 }
 
-export async function emptyStoryboardRecycleBin(scriptId) {
+export async function emptyStoryboardRecycleBin(scriptId, { scope = 'script' } = {}) {
   if (isLocalMode()) {
+    if (scope === 'user' || !scriptId) {
+      const allItems = await localRepo.getAllUserStoryboardRecycleBin();
+      const scriptIds = [...new Set(allItems.map(i => i.scriptId).filter(Boolean))];
+      for (const sid of scriptIds) {
+        await emptyStoryboardRecycleBin(sid, { scope: 'script' });
+      }
+      return { success: true, purgedCount: allItems.length };
+    }
     const bin = await localRepo.getStoryboardRecycleBin(scriptId);
     await localRepo.saveStoryboardRecycleBin(scriptId, []);
     const allStoryboards = await localRepo.getStoryboards(scriptId);
@@ -5384,6 +5528,13 @@ export async function emptyStoryboardRecycleBin(scriptId) {
       }
     }
     return { success: true };
+  }
+  if (scope === 'user' || !scriptId) {
+    return await request('/storyboard/recycle-bin/empty', {
+      method: 'POST',
+      body: JSON.stringify({}),
+      moduleName: 'storyboard'
+    });
   }
   const rbKey = getUserStorageKey(`storyboard_rb_${scriptId}`);
   const res = await request(`/production/${scriptId}/storyboard/recycle-bin/empty`, {

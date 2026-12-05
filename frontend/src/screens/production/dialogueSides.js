@@ -5,6 +5,15 @@ import { store } from '../../state/store.js';
 import * as api from '../../services/api.js';
 import { showToast } from '../../components/toast.js';
 import { exportDialogueSheetPdf, exportActorSidesPdf } from '../../services/pdfExport.js';
+import { mountProductionRecycleBin } from '../../components/productionRecycleBinModal.js';
+
+function escDoc(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
 
 export function renderDialogueSidesScreen(fromParam = null, scriptParam = null) {
   const urlParams = new URLSearchParams(window.location.search || '');
@@ -15,7 +24,13 @@ export function renderDialogueSidesScreen(fromParam = null, scriptParam = null) 
   const from = fromParam || urlParams.get('from');
 
   if (!scriptId) {
-    return renderRequiresScriptScreen('Dialogue Sheets & Actor Sides', 'Dialogue Sheets & Sides', 'theater_comedy', from || '/production');
+    return renderRequiresScriptScreen('Dialogue Sheets & Actor Sides', 'Dialogue Sheets & Sides', 'theater_comedy', from || '/production', `
+      <button type="button" id="btn-dialogue-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Recycle Bin">
+        <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
+        <span class="hidden sm:inline">Recycle Bin</span>
+        <span id="dialogue-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
+      </button>
+    `);
   }
   const initialMode = urlParams.get('mode') || 'dialogue'; // 'dialogue' or 'sides'
   const mainProductionUrl = from || (scriptId ? `/production?scriptId=${scriptId}` : '/production');
@@ -29,9 +44,21 @@ export function renderDialogueSidesScreen(fromParam = null, scriptParam = null) 
           'Dialogue & Actor Sides',
           'theater_comedy',
           mainProductionUrl,
-          '',
+          `
+            <div class="flex items-center gap-2">
+              <button type="button" id="btn-dialogue-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Recycle Bin">
+                <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
+                <span class="hidden sm:inline">Recycle Bin</span>
+                <span id="dialogue-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
+              </button>
+              <button type="button" id="btn-save-dialogue-doc" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-2xs transition-all cursor-pointer">
+                <span class="material-symbols-outlined text-[15px]">bookmark_add</span>
+                <span class="hidden sm:inline">Save Sheet</span>
+              </button>
+            </div>
+          `,
           null,
-          'Dialogue sheets and actor scene sides.'
+          'Dialogue sheets, actor sides & notes.'
         )}
         
         <!-- Mode Switcher Tabs Card (Segmented Control & Selector beneath it) -->
@@ -57,6 +84,23 @@ export function renderDialogueSidesScreen(fromParam = null, scriptParam = null) 
           <div class="text-center text-slate-400 py-8 font-sans">Generating extract...</div>
         </div>
 
+        <!-- Saved Dialogue Sheets, Actor Sides & Production Notes -->
+        <section id="saved-dialogue-docs-card" class="bg-white rounded-3xl border border-slate-200/80 p-4 shadow-2xs flex flex-col gap-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h3 class="font-heading font-bold text-sm text-slate-900">Saved Sheets &amp; Production Notes</h3>
+              <p class="text-[11px] text-slate-500">Saved snapshots stay synced &amp; recoverable in Recycle Bin.</p>
+            </div>
+            <button type="button" id="btn-add-prod-note" class="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-[11px] font-semibold cursor-pointer flex items-center gap-1 shrink-0">
+              <span class="material-symbols-outlined text-[14px]">note_add</span>
+              <span>Add Note</span>
+            </button>
+          </div>
+          <div id="saved-dialogue-docs-list" class="divide-y divide-slate-100 border border-slate-100 rounded-xl bg-slate-50/40">
+            <div class="p-4 text-center text-xs text-slate-400">Loading saved documents...</div>
+          </div>
+        </section>
+
       </main>
 
       ${renderBottomNav('production')}
@@ -71,7 +115,23 @@ export async function attachDialogueSidesEvents(navigate, fromParam = null, scri
   const requestedId = cleanScriptParam(scriptParam) || cleanScriptParam(urlParams.get('scriptId')) || cleanScriptParam(store.state.selectedScriptId);
   const activeScript = scripts.find(s => s.id === requestedId) || scripts[0] || null;
   const scriptId = activeScript?.id || null;
-  if (!scriptId) return;
+  if (!scriptId) {
+    mountProductionRecycleBin({
+      buttonId: 'btn-dialogue-recycle-bin',
+      badgeId: 'dialogue-rb-badge',
+      scriptId: null,
+      moduleType: 'documents',
+      title: 'Recycle Bin',
+      subtitle: 'Restore deleted dialogue sheets, actor sides & production notes',
+      emptyLabel: 'Deleted dialogue sheets, actor sides, and notes appear here.',
+      onRestored: async (res) => {
+        if (res?.parentRestored || res?.restoredParents?.length) {
+          navigate('/production/dialogue-sides', true);
+        }
+      }
+    });
+    return;
+  }
   let activeMode = urlParams.get('mode') || 'dialogue'; // 'dialogue' or 'sides'
   let selectedChar = '';
   let selectedScene = urlParams.get('scene') || '1';
@@ -390,8 +450,98 @@ export async function attachDialogueSidesEvents(navigate, fromParam = null, scri
     };
   }
 
+  const dialogueDocsBin = mountProductionRecycleBin({
+    buttonId: 'btn-dialogue-recycle-bin',
+    badgeId: 'dialogue-rb-badge',
+    scriptId,
+    moduleType: 'documents',
+    title: 'Recycle Bin',
+    subtitle: 'Restore deleted dialogue sheets, actor sides & production notes',
+    emptyLabel: 'Deleted dialogue sheets, actor sides, and notes appear here.',
+    onRestored: async (res) => {
+      if (res?.parentRestored || res?.restoredParents?.length) {
+        navigate(`/production/dialogue-sides?scriptId=${scriptId}`, true);
+        return;
+      }
+      await renderSavedDocuments();
+    }
+  });
+
+  async function renderSavedDocuments() {
+    const listEl = document.getElementById('saved-dialogue-docs-list');
+    if (!listEl) return;
+    try {
+      const docs = await api.getProductionDocuments(scriptId);
+      if (!docs || docs.length === 0) {
+        listEl.innerHTML = `<div class="p-4 text-center text-xs text-slate-400">No saved sheets or production notes yet.</div>`;
+        return;
+      }
+      listEl.innerHTML = docs.map(doc => `
+        <div class="p-2.5 bg-white flex items-center justify-between gap-2">
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-1.5">
+              <span class="text-xs font-bold text-slate-800 truncate">${escDoc(doc.title || 'Production Document')}</span>
+              <span class="px-1.5 py-0.2 rounded bg-blue-50 text-blue-700 text-[9px] font-semibold border border-blue-100">${escDoc(doc.type || 'Document')}</span>
+            </div>
+            <p class="text-[11px] text-slate-500 truncate mt-0.5">${escDoc(doc.notes || doc.date || 'Saved snapshot')}</p>
+          </div>
+          <button type="button" class="btn-del-dialogue-doc p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0" data-doc-id="${escDoc(doc.id)}" title="Move to Recycle Bin">
+            <span class="material-symbols-outlined text-[16px]">delete</span>
+          </button>
+        </div>
+      `).join('');
+
+      listEl.querySelectorAll('.btn-del-dialogue-doc').forEach(btn => {
+        btn.onclick = async () => {
+          const docId = btn.getAttribute('data-doc-id');
+          if (!confirm('Move this saved sheet/note to Recycle Bin?')) return;
+          btn.disabled = true;
+          try {
+            await api.deleteProductionDocument(scriptId, docId);
+            showToast('Moved to Recycle Bin');
+            await renderSavedDocuments();
+            await dialogueDocsBin.refreshBadge();
+          } catch (err) {
+            showToast(err?.message || 'Failed to delete document', 'error');
+            btn.disabled = false;
+          }
+        };
+      });
+    } catch {
+      listEl.innerHTML = `<div class="p-4 text-center text-xs text-rose-500">Failed loading saved documents</div>`;
+    }
+  }
+
+  document.getElementById('btn-save-dialogue-doc')?.addEventListener('click', async () => {
+    const label = activeMode === 'dialogue'
+      ? `Dialogue Sheet — ${selectedChar || 'All Characters'}`
+      : `Actor Sides — Scene ${selectedScene || '1'}`;
+    const docType = activeMode === 'dialogue' ? 'Dialogue Sheet' : 'Actor Sides';
+    await api.createProductionDocument(scriptId, {
+      title: label,
+      type: docType,
+      scenes: activeMode === 'sides' ? [Number(selectedScene) || 1] : [],
+      notes: `Captured ${activeScript?.draft || 'Draft 1.0'}`
+    });
+    showToast(`Saved ${docType}`);
+    await renderSavedDocuments();
+  });
+
+  document.getElementById('btn-add-prod-note')?.addEventListener('click', async () => {
+    const noteTitle = prompt('Production Note Title:', 'Rehearsal & Director Notes');
+    if (!noteTitle || !noteTitle.trim()) return;
+    await api.createProductionDocument(scriptId, {
+      title: noteTitle.trim(),
+      type: 'Production Note',
+      notes: 'Saved production note'
+    });
+    showToast('Production note saved');
+    await renderSavedDocuments();
+  });
+
   await loadScriptDialogue();
   if (modSignal?.aborted || (contentArea && !contentArea.isConnected)) return;
   renderFilters();
   renderContent();
+  await renderSavedDocuments();
 }

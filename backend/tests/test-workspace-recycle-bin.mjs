@@ -110,7 +110,7 @@ async function runTests() {
     productionService.createBreakdownItem(pdfScriptId, { sceneNumber: 1, category: 'Props', name: 'Brass Lantern' });
     storyboardService.addShot(pdfScriptId, 'scene-1', { shotNumber: '1A', framing: 'Wide Shot', visualPrompt: 'Foggy pier' });
 
-    console.log('3. Soft-deleting imported PDF script -> moves to Workspace Recycle Bin only...');
+    console.log('3. Soft-deleting imported PDF script -> cascades screenplay & connected production items into Recycle Bins...');
     const delRes = await request(`/scripts/${pdfScriptId}`, { method: 'DELETE', token: tokenA });
     assert.strictEqual(delRes.status, 200);
     assert.strictEqual(delRes.body.softDeleted, true);
@@ -126,9 +126,11 @@ async function runTests() {
     assert.strictEqual(rbListA.body.items[0].id, pdfScriptId);
     assert.strictEqual(rbListA.body.items[0].importedFromPdf, true);
 
-    // Storyboard Recycle Bin MUST remain independent & empty
+    // Connected Ecosystem: Storyboard and Breakdown items enter their respective Recycle Bins cleanly
     const sbRb = await request(`/production/${pdfScriptId}/storyboard/recycle-bin`, { token: tokenA });
-    assert.strictEqual(sbRb.body.items.length, 0, 'Storyboard Recycle Bin remains independent from Workspace deletion');
+    assert.strictEqual(sbRb.body.items.length, 1, 'Associated storyboard enters Storyboard Recycle Bin');
+    const bkRb = await request(`/production/${pdfScriptId}/recycle-bin?moduleType=breakdown`, { token: tokenA });
+    assert.strictEqual(bkRb.body.items.length, 1, 'Associated breakdown enters Breakdown Recycle Bin');
 
     console.log('4. Verifying User B isolation & cloud shard reload fidelity...');
     const rbListB = await request('/scripts/recycle-bin', { token: tokenB });

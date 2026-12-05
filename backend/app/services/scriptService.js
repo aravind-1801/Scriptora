@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import {
   db,
   persistScriptState,
+  persistStoryboardState,
   deleteScriptCloudState
 } from '../models/db.js';
 
@@ -48,11 +49,31 @@ export function getScriptRecycleBinForUser(user) {
     .sort((a, b) => new Date(b.deletedAt || b.updatedAt || 0) - new Date(a.deletedAt || a.updatedAt || 0))
     .map(s => {
       const sp = db.screenplays[s.id];
+      const groupId = s.deletionGroupId || null;
+      const matchesCascade = (item) =>
+        item && item.scriptId === s.id && (groupId ? item.deletionGroupId === groupId : item.cascadeFromScriptId === s.id);
+
+      const sbCount = (db.storyboardRecycleBin || []).filter(matchesCascade).length;
+      const prodMatches = (db.productionRecycleBin || []).filter(matchesCascade);
+      const breakdownCount = prodMatches.filter(i => i.moduleType === 'breakdown').length;
+      const scheduleCount = prodMatches.filter(i => i.moduleType === 'schedule').length;
+      const callSheetsCount = prodMatches.filter(i => i.moduleType === 'call-sheets').length;
+      const documentsCount = prodMatches.filter(i => i.moduleType === 'documents').length;
+      const resourcesCount = prodMatches.filter(i => i.moduleType === 'resources').length;
       return {
         ...s,
         scenesCount: Array.isArray(sp?.scenes) ? sp.scenes.length : (s.scenesCount || 1),
         wordCount: sp?.wordCount ?? s.wordCount ?? 0,
-        importedFromPdf: sp?.importMetadata?.sourceFormat === 'pdf' || Boolean(s.importedFromPdf)
+        importedFromPdf: sp?.importMetadata?.sourceFormat === 'pdf' || Boolean(s.importedFromPdf),
+        linkedCounts: {
+          storyboards: sbCount,
+          breakdown: breakdownCount,
+          schedule: scheduleCount,
+          callSheets: callSheetsCount,
+          documents: documentsCount,
+          resources: resourcesCount,
+          total: sbCount + breakdownCount + scheduleCount + callSheetsCount + documentsCount + resourcesCount
+        }
       };
     });
 }
@@ -292,6 +313,27 @@ function extractStoryboardObjectPathsForScript(scriptId) {
   return [...paths];
 }
 
+function collectAssetRefsForScriptId(targetScriptId, obj, refs) {
+  const baseUrl = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+  const prefix = baseUrl ? `${baseUrl}/storage/v1/object/public/storyboards/` : null;
+  if (!prefix || !obj) return;
+  const walk = (val) => {
+    if (!val) return;
+    if (typeof val === 'string') {
+      if (val.startsWith(prefix)) refs.add(val.slice(prefix.length));
+      return;
+    }
+    if (Array.isArray(val)) {
+      for (const x of val) walk(x);
+      return;
+    }
+    if (typeof val === 'object') {
+      for (const v of Object.values(val)) walk(v);
+    }
+  };
+  walk(obj);
+}
+
 function isStoragePathStillReferencedElsewhere(storagePath, deletedScriptId) {
   const baseUrl = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
   if (!baseUrl) return false;
@@ -317,6 +359,12 @@ function isStoragePathStillReferencedElsewhere(storagePath, deletedScriptId) {
     for (const shot of rb?.data?.shots || []) {
       if (shot.imageUrl === fullUrl || shot.url === fullUrl) return true;
     }
+  }
+  for (const doc of db.productionDocuments || []) {
+    if (doc.scriptId === deletedScriptId) continue;
+    const refs = new Set();
+    collectAssetRefsForScriptId(doc.scriptId, doc, refs);
+    if (refs.has(storagePath)) return true;
   }
   return false;
 }
@@ -346,13 +394,130 @@ export function softDeleteScript(id, actor = null) {
 
   const wasCurrentDraft = script.isCurrentDraft;
   const ownerId = script.ownerId;
+  const deletionGroupId = `delgrp_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  const deletedAt = new Date().toISOString();
+  const deletedBy = actor?.id || ownerId || null;
+  const childrenManifest = [];
+
+  // 1. Cascade active storyboards (scenes + all shots & image references) to Storyboard Recycle Bin
+  if (!Array.isArray(db.storyboardRecycleBin)) db.storyboardRecycleBin = [];
+  const activeStoryboards = (db.storyboards || []).filter(sb => sb.scriptId === id);
+  db.storyboards = (db.storyboards || []).filter(sb => sb.scriptId !== id);
+  for (const sb of activeStoryboards) {
+    const sbCopy = JSON.parse(JSON.stringify(sb));
+    const binId = `rb-scene-${sb.sceneId || sb.id || 'scene'}-${deletionGroupId.slice(-6)}-${Math.random().toString(36).slice(2, 6)}`;
+    const storageRefs = [];
+    for (const sh of sbCopy.shots || []) {
+      if (sh?.imageUrl) storageRefs.push(sh.imageUrl);
+      if (sh?.storagePath) storageRefs.push(sh.storagePath);
+    }
+    db.storyboardRecycleBin.unshift({
+      id: binId,
+      type: 'scene',
+      itemType: 'scene',
+      scriptId: id,
+      cascadeFromScriptId: id,
+      parentScriptTitle: script.title,
+      ownerId: ownerId || null,
+      deletionGroupId,
+      sceneId: sbCopy.sceneId,
+      originalSceneId: sbCopy.sceneId,
+      sceneNumber: sbCopy.sceneNumber,
+      sceneHeading: sbCopy.sceneHeading,
+      title: sbCopy.sceneHeading || `Scene ${sbCopy.sceneNumber || ''}`,
+      storyboard: sbCopy,
+      data: sbCopy,
+      deletedAt,
+      deletedBy
+    });
+    childrenManifest.push({
+      binEntryId: binId,
+      childId: sbCopy.sceneId || sbCopy.id,
+      module: 'storyboard',
+      title: sbCopy.sceneHeading || `Scene ${sbCopy.sceneNumber || ''}`,
+      storageRefs
+    });
+  }
+
+  // 2. Cascade all Pre-production collections (breakdown, schedule, call-sheets, resources, documents)
+  if (!Array.isArray(db.productionRecycleBin)) db.productionRecycleBin = [];
+  const cascadeProdModule = (arrName, moduleType, getMeta) => {
+    const list = Array.isArray(db[arrName]) ? db[arrName] : [];
+    const matching = list.filter(item => item.scriptId === id);
+    db[arrName] = list.filter(item => item.scriptId !== id);
+    for (const rec of matching) {
+      const snap = JSON.parse(JSON.stringify(rec));
+      const meta = getMeta(snap);
+      const binId = `prb-${moduleType}-${deletionGroupId.slice(-6)}-${Math.random().toString(36).slice(2, 6)}`;
+      db.productionRecycleBin.unshift({
+        id: binId,
+        scriptId: id,
+        cascadeFromScriptId: id,
+        parentScriptTitle: script.title,
+        ownerId: ownerId || null,
+        deletionGroupId,
+        moduleType,
+        entityId: String(meta.entityId || snap.id || ''),
+        title: String(meta.title || 'Deleted Record'),
+        subtitle: String(meta.subtitle || ''),
+        deletedAt,
+        deletedBy,
+        snapshot: snap
+      });
+      childrenManifest.push({
+        binEntryId: binId,
+        childId: meta.entityId || snap.id,
+        module: moduleType,
+        title: meta.title || 'Deleted Record',
+        storageRefs: []
+      });
+    }
+  };
+
+  cascadeProdModule('productionBreakdown', 'breakdown', (r) => ({
+    entityId: r.id,
+    title: r.name || 'Breakdown Element',
+    subtitle: `${r.category || 'Element'} · Scene ${r.sceneNumber || 1}`
+  }));
+  cascadeProdModule('productionSchedule', 'schedule', (r) => ({
+    entityId: String(r.dayNumber || r.id || ''),
+    title: `Day ${r.dayNumber}: ${r.title || 'Shoot Day'}`,
+    subtitle: `${r.date || 'Unscheduled'} · ${Array.isArray(r.scenes) ? r.scenes.length : 0} scene(s)`
+  }));
+  cascadeProdModule('productionCallSheets', 'call-sheets', (r) => ({
+    entityId: r.id,
+    title: `Call Sheet #${r.callSheetNumber || ''} (${r.date || 'Draft'})`,
+    subtitle: `${r.location || 'Basecamp'} · Call ${r.callTime || 'TBD'}`
+  }));
+  cascadeProdModule('productionResources', 'resources', (r) => ({
+    entityId: r.id,
+    title: r.name || 'Resource',
+    subtitle: `${r.category || 'Resource'} · ${r.role || ''}`.replace(/\s*·\s*$/, '')
+  }));
+  cascadeProdModule('productionDocuments', 'documents', (r) => ({
+    entityId: r.id,
+    title: r.title || 'Production Document',
+    subtitle: `${r.type || 'Document'} · ${r.version || ''}`.replace(/\s*·\s*$/, '')
+  }));
+
   script.inRecycleBin = true;
-  script.deletedAt = new Date().toISOString();
-  script.deletedBy = actor?.id || ownerId || null;
+  script.deletedAt = deletedAt;
+  script.deletedBy = deletedBy;
+  script.deletionGroupId = deletionGroupId;
+  script.recycleDependencyMap = {
+    parentProjectId: id,
+    ownerId: ownerId || null,
+    deletionGroupId,
+    deletedAt,
+    deletedBy,
+    children: childrenManifest
+  };
   script.isCurrentDraft = false;
   script.updated = 'Just now';
-  script.updatedAt = new Date().toISOString();
+  script.updatedAt = deletedAt;
+
   persistScriptState(id);
+  persistStoryboardState(id);
 
   if (wasCurrentDraft && ownerId) {
     const nextOwned = db.scripts.find(s => s.ownerId === ownerId && !s.inRecycleBin && !s.deletedAt && s.id !== id);
@@ -364,13 +529,16 @@ export function softDeleteScript(id, actor = null) {
   return script;
 }
 
-export function restoreScriptFromRecycleBin(id, actor = null) {
+export function restoreScriptEcosystem(id, actor = null, { restoreChildren = true } = {}) {
   const script = db.scripts.find(s => s.id === id);
   if (!script) return null;
 
+  const groupId = script.deletionGroupId || null;
   script.inRecycleBin = false;
   script.deletedAt = null;
   script.deletedBy = null;
+  delete script.deletionGroupId;
+  delete script.recycleDependencyMap;
   script.updated = 'Just now';
   script.updatedAt = new Date().toISOString();
 
@@ -381,8 +549,175 @@ export function restoreScriptFromRecycleBin(id, actor = null) {
   if (!hasOtherActiveCurrent) {
     script.isCurrentDraft = true;
   }
+
+  const restoredCounts = {
+    storyboards: 0,
+    breakdown: 0,
+    schedule: 0,
+    callSheets: 0,
+    resources: 0,
+    documents: 0,
+    total: 0
+  };
+
+  if (restoreChildren) {
+    // 1. Restore cascade-deleted storyboard scenes & shots
+    const sbBin = Array.isArray(db.storyboardRecycleBin) ? db.storyboardRecycleBin : [];
+    const sbKeep = [];
+    for (const rawItem of sbBin) {
+      const belongsToCascade = rawItem.scriptId === id &&
+        (groupId ? rawItem.deletionGroupId === groupId : rawItem.cascadeFromScriptId === id);
+      if (!belongsToCascade) {
+        sbKeep.push(rawItem);
+        continue;
+      }
+
+      const rawSb = rawItem.storyboard || rawItem.data || {};
+      const targetSceneId = rawSb.sceneId || rawItem.sceneId || rawItem.originalSceneId || 'scene-1';
+      const rawShots = Array.isArray(rawSb.shots) ? rawSb.shots : (Array.isArray(rawItem.shots) ? rawItem.shots : []);
+      const existingIdx = (db.storyboards || []).findIndex(s => s.scriptId === id && s.sceneId === targetSceneId);
+
+      if (existingIdx !== -1) {
+        const existingSb = db.storyboards[existingIdx];
+        const mergedMap = new Map((existingSb.shots || []).map(sh => [sh.id, sh]));
+        for (const sh of rawShots) {
+          const clean = { ...sh };
+          delete clean.isDeleted;
+          delete clean.deletedAt;
+          if (!mergedMap.has(clean.id)) mergedMap.set(clean.id, clean);
+        }
+        existingSb.shots = Array.from(mergedMap.values()).map((sh, idx) => ({ ...sh, order: idx + 1 }));
+        existingSb.updatedAt = new Date().toISOString();
+      } else {
+        if (!Array.isArray(db.storyboards)) db.storyboards = [];
+        db.storyboards.push({
+          ...JSON.parse(JSON.stringify(rawSb)),
+          scriptId: id,
+          sceneId: targetSceneId,
+          shots: rawShots.map((sh, idx) => {
+            const clean = { ...sh };
+            delete clean.isDeleted;
+            delete clean.deletedAt;
+            clean.order = idx + 1;
+            return clean;
+          }),
+          restoredAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString()
+        });
+      }
+      restoredCounts.storyboards += 1;
+      restoredCounts.total += 1;
+    }
+    db.storyboardRecycleBin = sbKeep;
+
+    // 2. Restore cascade-deleted Pre-production items preserving original IDs & preventing duplicates
+    const prodBin = Array.isArray(db.productionRecycleBin) ? db.productionRecycleBin : [];
+    const prodKeep = [];
+    for (const entry of prodBin) {
+      const belongsToCascade = entry.scriptId === id &&
+        (groupId ? entry.deletionGroupId === groupId : entry.cascadeFromScriptId === id);
+      if (!belongsToCascade) {
+        prodKeep.push(entry);
+        continue;
+      }
+
+      const snap = JSON.parse(JSON.stringify(entry.snapshot || {}));
+      snap.scriptId = id;
+      if (entry.moduleType === 'breakdown') {
+        if (!db.productionBreakdown.some(b => b.scriptId === id && b.id === snap.id)) {
+          db.productionBreakdown.push(snap);
+        }
+        restoredCounts.breakdown += 1;
+        restoredCounts.total += 1;
+      } else if (entry.moduleType === 'schedule') {
+        if (!db.productionSchedule.some(d => d.scriptId === id && Number(d.dayNumber) === Number(snap.dayNumber))) {
+          db.productionSchedule.push(snap);
+          db.productionSchedule.sort((a, b) => Number(a.dayNumber || 0) - Number(b.dayNumber || 0));
+        }
+        restoredCounts.schedule += 1;
+        restoredCounts.total += 1;
+      } else if (entry.moduleType === 'call-sheets') {
+        if (!db.productionCallSheets.some(c => c.scriptId === id && c.id === snap.id)) {
+          db.productionCallSheets.push(snap);
+        }
+        restoredCounts.callSheets += 1;
+        restoredCounts.total += 1;
+      } else if (entry.moduleType === 'resources') {
+        if (!db.productionResources.some(r => r.scriptId === id && r.id === snap.id)) {
+          db.productionResources.push(snap);
+        }
+        restoredCounts.resources += 1;
+        restoredCounts.total += 1;
+      } else if (entry.moduleType === 'documents') {
+        if (!db.productionDocuments.some(d => d.scriptId === id && d.id === snap.id)) {
+          db.productionDocuments.push(snap);
+        }
+        restoredCounts.documents += 1;
+        restoredCounts.total += 1;
+      }
+    }
+    db.productionRecycleBin = prodKeep;
+  }
+
   persistScriptState(id);
-  return script;
+  persistStoryboardState(id);
+  return { script, restoredCounts };
+}
+
+export function restoreScriptFromRecycleBin(id, actor = null) {
+  const res = restoreScriptEcosystem(id, actor, { restoreChildren: true });
+  return res ? res.script : null;
+}
+
+export function restoreAllScriptsForUser(user) {
+  const recycled = getScriptRecycleBinForUser(user);
+  const restoredScripts = [];
+  const failures = [];
+  let totalChildrenRestored = 0;
+
+  for (const entry of recycled) {
+    try {
+      const res = restoreScriptEcosystem(entry.id, user, { restoreChildren: true });
+      if (res?.script) {
+        restoredScripts.push(res.script);
+        totalChildrenRestored += res.restoredCounts?.total || 0;
+      } else {
+        failures.push({ scriptId: entry.id, error: 'Script record not found' });
+      }
+    } catch (err) {
+      failures.push({ scriptId: entry.id, error: err?.message || 'Failed to restore' });
+    }
+  }
+  return {
+    restoredCount: restoredScripts.length,
+    totalChildrenRestored,
+    scripts: restoredScripts,
+    failures
+  };
+}
+
+export function bulkDeleteScriptsForUser(user, scriptIds = []) {
+  const uid = user?.id ? String(user.id) : null;
+  const email = (user?.email || '').toLowerCase().trim();
+  const ids = Array.isArray(scriptIds) ? [...new Set(scriptIds.map(String).filter(Boolean))] : [];
+  const deletedIds = [];
+  const deniedIds = [];
+  const notFoundIds = [];
+
+  for (const id of ids) {
+    const s = db.scripts.find(x => x.id === id);
+    if (!s) {
+      notFoundIds.push(id);
+      continue;
+    }
+    const isOwner = (uid && String(s.ownerId) === uid) || (email && (s.ownerEmail || '').toLowerCase().trim() === email);
+    if (!isOwner) {
+      deniedIds.push(id);
+      continue;
+    }
+    if (permanentlyDeleteScript(id)) deletedIds.push(id);
+  }
+  return { deletedCount: deletedIds.length, deletedIds, deniedIds, notFoundIds };
 }
 
 export function permanentlyDeleteScript(id) {

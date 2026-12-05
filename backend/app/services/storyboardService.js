@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { db, persistStoryboardState, getPersistenceMode } from '../models/db.js';
+import { db, persistStoryboardState, persistScriptState, getPersistenceMode } from '../models/db.js';
 import { buildStoryboardGenerationPrompt } from './promptBuilder.js';
 
 // Pre-Production Service: Storyboard Studio Data & Operations
@@ -660,10 +660,38 @@ function collectShotAssetRefs(shot) {
   return refs;
 }
 
-function isFilenameReferencedElsewhere(scriptId, filename) {
+function annotateStoryboardBinEntry(item) {
+  const parent = (db.scripts || []).find(s => s.id === item.scriptId);
+  return {
+    ...normalizeRecycleBinEntry(item),
+    parentScriptId: item.scriptId,
+    parentScriptTitle: parent?.title || item.parentScriptTitle || 'Untitled Screenplay',
+    parentInRecycleBin: Boolean(parent && (parent.inRecycleBin || parent.deletedAt))
+  };
+}
+
+function reactivateParentScriptForStoryboard(scriptId) {
+  const parent = (db.scripts || []).find(s => s.id === scriptId);
+  if (parent && (parent.inRecycleBin || parent.deletedAt)) {
+    parent.inRecycleBin = false;
+    parent.deletedAt = null;
+    parent.deletedBy = null;
+    parent.updated = 'Just now';
+    parent.updatedAt = new Date().toISOString();
+    const hasOtherActiveCurrent = (db.scripts || []).some(s =>
+      s.ownerId === parent.ownerId && s.id !== scriptId && !s.inRecycleBin && !s.deletedAt && s.isCurrentDraft
+    );
+    if (!hasOtherActiveCurrent) {
+      parent.isCurrentDraft = true;
+    }
+    persistScriptState(scriptId);
+  }
+  return parent || null;
+}
+
+function isFilenameReferencedElsewhere(_scriptId, filename) {
   if (!filename) return false;
   for (const sb of (db.storyboards || [])) {
-    if (sb.scriptId !== scriptId) continue;
     for (const shot of (sb.shots || [])) {
       if (collectShotAssetRefs(shot).some(ref => ref.includes(filename))) {
         return true;
@@ -671,12 +699,19 @@ function isFilenameReferencedElsewhere(scriptId, filename) {
     }
   }
   for (const binItem of (db.storyboardRecycleBin || [])) {
-    if (binItem.scriptId !== scriptId) continue;
     const candidateShots = binItem.shot
       ? [binItem.shot]
       : (Array.isArray(binItem.storyboard?.shots) ? binItem.storyboard.shots : (Array.isArray(binItem.shots) ? binItem.shots : []));
     if (candidateShots.some(sh => collectShotAssetRefs(sh).some(ref => ref.includes(filename)))) {
       return true;
+    }
+  }
+  for (const sp of Object.values(db.screenplays || {})) {
+    for (const sc of sp?.scenes || []) {
+      for (const b of sc?.blocks || []) {
+        const ref = b?.url || b?.content || '';
+        if (typeof ref === 'string' && ref.includes(filename)) return true;
+      }
     }
   }
   return false;
@@ -793,18 +828,26 @@ export function getRecycleBin(scriptId = null) {
   if (!scriptId) return [];
   return db.storyboardRecycleBin
     .filter(item => item.scriptId === scriptId)
-    .map(normalizeRecycleBinEntry);
+    .map(annotateStoryboardBinEntry);
 }
 
-export function restoreRecycleBinItem(scriptId, itemId) {
+export function getUserRecycleBin(user, checkAccessFn = null) {
   if (!Array.isArray(db.storyboardRecycleBin)) {
     db.storyboardRecycleBin = [];
   }
-  const idx = db.storyboardRecycleBin.findIndex(item => item.id === itemId && item.scriptId === scriptId);
-  if (idx === -1) throw new Error("Item not found in Recycle Bin");
+  if (!user || !user.id) return [];
+  return db.storyboardRecycleBin
+    .filter(item => {
+      if (typeof checkAccessFn === 'function') {
+        return checkAccessFn(user, item.scriptId, 'Viewer').allowed;
+      }
+      return true;
+    })
+    .sort((a, b) => new Date(b.deletedAt || 0) - new Date(a.deletedAt || 0))
+    .map(annotateStoryboardBinEntry);
+}
 
-  const item = normalizeRecycleBinEntry(db.storyboardRecycleBin.splice(idx, 1)[0]);
-
+function restoreNormalizedStoryboardBinItem(scriptId, item) {
   if (item.type === 'shot') {
     const targetSceneId = item.sceneId || item.originalSceneId || 'scene-1';
     const sb = getStoryboardByScene(scriptId, targetSceneId);
@@ -832,11 +875,31 @@ export function restoreRecycleBinItem(scriptId, itemId) {
   } else if (item.type === 'scene') {
     ensureStoryboardsInitialized(scriptId);
     const rawSb = item.storyboard || item.data || {};
+    const targetSceneId = rawSb.sceneId || item.sceneId || item.originalSceneId || 'scene-1';
+    const existingIdx = db.storyboards.findIndex(s => s.scriptId === scriptId && s.sceneId === targetSceneId);
+    const rawShots = (Array.isArray(rawSb.shots) ? rawSb.shots : (Array.isArray(item.shots) ? item.shots : []));
+
+    if (existingIdx !== -1) {
+      const existingSb = db.storyboards[existingIdx];
+      const mergedMap = new Map((existingSb.shots || []).map(s => [s.id, s]));
+      for (const s of rawShots) {
+        const clean = { ...s };
+        delete clean.isDeleted;
+        delete clean.deletedAt;
+        clean.restoredAt = new Date().toISOString();
+        if (!mergedMap.has(clean.id)) mergedMap.set(clean.id, clean);
+      }
+      existingSb.shots = Array.from(mergedMap.values()).map((s, i) => ({ ...s, order: i + 1 }));
+      existingSb.updatedAt = new Date().toISOString();
+      persistStoryboardDb(scriptId);
+      return { success: true, type: 'scene', restored: existingSb, storyboard: existingSb };
+    }
+
     const restoredSb = {
       ...rawSb,
       scriptId,
-      sceneId: rawSb.sceneId || item.sceneId || item.originalSceneId || 'scene-1',
-      shots: (Array.isArray(rawSb.shots) ? rawSb.shots : (Array.isArray(item.shots) ? item.shots : [])).map((s, i) => {
+      sceneId: targetSceneId,
+      shots: rawShots.map((s, i) => {
         const clean = { ...s };
         delete clean.isDeleted;
         delete clean.deletedAt;
@@ -846,17 +909,149 @@ export function restoreRecycleBinItem(scriptId, itemId) {
       restoredAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     };
-    const existingIdx = db.storyboards.findIndex(s => s.scriptId === scriptId && s.sceneId === restoredSb.sceneId);
-    if (existingIdx !== -1) {
-      db.storyboards[existingIdx] = restoredSb;
-    } else {
-      db.storyboards.push(restoredSb);
-    }
+    db.storyboards.push(restoredSb);
     persistStoryboardDb(scriptId);
     return { success: true, type: 'scene', restored: restoredSb, storyboard: restoredSb };
   }
 
   throw new Error("Unknown item type in Recycle Bin");
+}
+
+export function restoreRecycleBinItem(scriptId, itemId, { restoreParent = false } = {}) {
+  if (!Array.isArray(db.storyboardRecycleBin)) {
+    db.storyboardRecycleBin = [];
+  }
+  const idx = db.storyboardRecycleBin.findIndex(item => item.id === itemId && item.scriptId === scriptId);
+  if (idx === -1) throw new Error("Item not found in Recycle Bin");
+
+  const parent = (db.scripts || []).find(s => s.id === scriptId);
+  const wasParentDeleted = Boolean(parent && (parent.inRecycleBin || parent.deletedAt));
+  if (wasParentDeleted && !restoreParent) {
+    const err = new Error(
+      `Parent screenplay "${parent.title}" is currently in the Recycle Bin. Restore "${parent.title}" together with this storyboard item?`
+    );
+    err.status = 409;
+    err.code = 'PARENT_SCRIPT_IN_RECYCLE_BIN';
+    err.parentScriptId = parent.id;
+    err.parentScriptTitle = parent.title;
+    throw err;
+  }
+
+  if (wasParentDeleted && restoreParent) {
+    reactivateParentScriptForStoryboard(scriptId);
+  }
+
+  const item = normalizeRecycleBinEntry(db.storyboardRecycleBin.splice(idx, 1)[0]);
+  const res = restoreNormalizedStoryboardBinItem(scriptId, item);
+  return {
+    ...res,
+    scriptId,
+    parentRestored: Boolean(wasParentDeleted && restoreParent),
+    restoredParentTitle: wasParentDeleted && restoreParent ? parent.title : null
+  };
+}
+
+export function restoreAllStoryboardRecycleBin({ user = null, scriptId = null, restoreParent = false, checkAccessFn = null } = {}) {
+  if (!Array.isArray(db.storyboardRecycleBin)) db.storyboardRecycleBin = [];
+  const targets = db.storyboardRecycleBin.filter(item => {
+    if (scriptId && item.scriptId !== scriptId) return false;
+    if (user && typeof checkAccessFn === 'function') {
+      return checkAccessFn(user, item.scriptId, 'Editor').allowed;
+    }
+    return true;
+  });
+
+  if (targets.length === 0) {
+    return { success: true, restoredCount: 0, restoredParents: [], failures: [] };
+  }
+
+  const missingParents = new Map();
+  for (const item of targets) {
+    const parent = (db.scripts || []).find(s => s.id === item.scriptId);
+    if (parent && (parent.inRecycleBin || parent.deletedAt)) {
+      missingParents.set(parent.id, { scriptId: parent.id, title: parent.title });
+    }
+  }
+  if (missingParents.size > 0 && !restoreParent) {
+    const parentList = [...missingParents.values()];
+    const names = parentList.map(p => `"${p.title}"`).join(', ');
+    const err = new Error(`Parent screenplay (${names}) is in the Recycle Bin. Restore required parent screenplay(s) together with these storyboard items?`);
+    err.status = 409;
+    err.code = 'PARENT_SCRIPT_IN_RECYCLE_BIN';
+    err.parentScripts = parentList;
+    err.parentScriptId = parentList[0]?.scriptId;
+    err.parentScriptTitle = parentList[0]?.title;
+    throw err;
+  }
+
+  const restoredParents = [];
+  if (restoreParent) {
+    for (const pInfo of missingParents.values()) {
+      const parent = reactivateParentScriptForStoryboard(pInfo.scriptId);
+      if (parent) restoredParents.push({ id: parent.id, title: parent.title });
+    }
+  }
+
+  const targetIds = new Set(targets.map(t => t.id));
+  const remaining = [];
+  let restoredCount = 0;
+  const failures = [];
+
+  for (const rawItem of db.storyboardRecycleBin) {
+    if (!targetIds.has(rawItem.id)) {
+      remaining.push(rawItem);
+      continue;
+    }
+    try {
+      const item = normalizeRecycleBinEntry(rawItem);
+      restoreNormalizedStoryboardBinItem(rawItem.scriptId, item);
+      restoredCount += 1;
+    } catch (err) {
+      remaining.push(rawItem);
+      failures.push({ itemId: rawItem.id, error: err?.message || 'Failed to restore' });
+    }
+  }
+  db.storyboardRecycleBin = remaining;
+  for (const sid of new Set(targets.map(t => t.scriptId))) {
+    persistStoryboardDb(sid);
+  }
+  return { success: true, restoredCount, restoredParents, failures };
+}
+
+export function bulkDeleteStoryboardRecycleBinItems(items = [], { user = null, checkAccessFn = null } = {}) {
+  if (!Array.isArray(db.storyboardRecycleBin)) db.storyboardRecycleBin = [];
+  const normalized = Array.isArray(items) ? items : [];
+  const deletedIds = [];
+  const deniedIds = [];
+  const touchedScripts = new Set();
+
+  for (const pair of normalized) {
+    const itemId = typeof pair === 'string' ? pair : pair?.itemId;
+    const reqScriptId = typeof pair === 'object' ? pair?.scriptId : null;
+    if (!itemId) continue;
+
+    const idx = db.storyboardRecycleBin.findIndex(
+      entry => entry.id === itemId && (!reqScriptId || entry.scriptId === reqScriptId)
+    );
+    if (idx === -1) continue;
+    const target = db.storyboardRecycleBin[idx];
+    if (user && typeof checkAccessFn === 'function') {
+      const access = checkAccessFn(user, target.scriptId, 'Editor');
+      if (!access.allowed) {
+        deniedIds.push(itemId);
+        continue;
+      }
+    }
+    const removed = db.storyboardRecycleBin.splice(idx, 1)[0];
+    cleanupUnreferencedLocalAssetsForBinItem(removed.scriptId, removed);
+    deletedIds.push(itemId);
+    touchedScripts.add(removed.scriptId);
+  }
+
+  for (const sid of touchedScripts) {
+    persistStoryboardDb(sid);
+  }
+  return { success: true, deletedCount: deletedIds.length, deletedIds, deniedIds };
 }
 
 export function permanentlyDeleteRecycleBinItem(scriptId, itemId) {
@@ -872,17 +1067,31 @@ export function permanentlyDeleteRecycleBinItem(scriptId, itemId) {
   return { success: true, removedId: itemId };
 }
 
-export function emptyRecycleBin(scriptId) {
+export function emptyRecycleBin(scriptId, { user = null, checkAccessFn = null } = {}) {
   if (!Array.isArray(db.storyboardRecycleBin)) {
     db.storyboardRecycleBin = [];
   }
-  const toRemove = db.storyboardRecycleBin.filter(item => item.scriptId === scriptId);
-  db.storyboardRecycleBin = db.storyboardRecycleBin.filter(item => item.scriptId !== scriptId);
-  const purgedCount = toRemove.length;
-  for (const item of toRemove) {
-    cleanupUnreferencedLocalAssetsForBinItem(scriptId, item);
+  const toRemove = [];
+  const keep = [];
+  for (const item of db.storyboardRecycleBin) {
+    const matchesScript = scriptId ? item.scriptId === scriptId : true;
+    const hasPerm = !user || typeof checkAccessFn !== 'function' || checkAccessFn(user, item.scriptId, 'Editor').allowed;
+    if (matchesScript && hasPerm) {
+      toRemove.push(item);
+    } else {
+      keep.push(item);
+    }
   }
-  persistStoryboardDb(scriptId);
+  db.storyboardRecycleBin = keep;
+  const purgedCount = toRemove.length;
+  const touchedScripts = new Set();
+  for (const item of toRemove) {
+    cleanupUnreferencedLocalAssetsForBinItem(item.scriptId, item);
+    touchedScripts.add(item.scriptId);
+  }
+  for (const sid of touchedScripts) {
+    persistStoryboardDb(sid);
+  }
   return { success: true, purgedCount };
 }
 

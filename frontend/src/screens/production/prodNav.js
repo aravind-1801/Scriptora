@@ -9,13 +9,13 @@ export function cleanScriptParam(val) {
   return val;
 }
 
-export function renderRequiresScriptScreen(sectionSubtitle, toolName, iconName = 'movie_creation', backUrl = '/production') {
+export function renderRequiresScriptScreen(sectionSubtitle, toolName, iconName = 'movie_creation', backUrl = '/production', extraActionsHtml = '') {
   return `
     <div class="min-h-screen bg-surface flex flex-col font-body text-slate-800 pb-20 select-none">
       ${renderHeader('Pre-Production', sectionSubtitle)}
 
       <main class="flex-1 w-full max-w-2xl mx-auto px-4 pt-16 pb-20 flex flex-col">
-        ${renderProdSubNav(toolName, iconName, backUrl, '', null, 'Screenplay required from Workspace.')}
+        ${renderProdSubNav(toolName, iconName, backUrl, extraActionsHtml, null, 'Screenplay required from Workspace.')}
         <div class="flex flex-col items-center justify-center flex-1 max-w-md mx-auto px-4 text-center py-12">
           <div class="w-16 h-16 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 mb-4">
             <span class="material-symbols-outlined text-3xl">${iconName}</span>

@@ -655,6 +655,7 @@ export function createProductionDocument(scriptId, docData) {
     location: docData.location || "Production Basecamp",
     scenes: docData.scenes || [],
     status: docData.status || "Draft",
+    notes: docData.notes || "",
     published: docData.published || false,
     version: docData.version || "v0.9"
   };
@@ -706,25 +707,70 @@ function pushToProductionRecycleBin(scriptId, moduleType, { entityId, title, sub
   return entry;
 }
 
+function annotateProductionBinEntry(item) {
+  const parent = db.scripts.find(s => s.id === item.scriptId);
+  return {
+    ...item,
+    parentScriptId: item.scriptId,
+    parentScriptTitle: parent?.title || item.parentScriptTitle || 'Untitled Screenplay',
+    parentInRecycleBin: Boolean(parent && (parent.inRecycleBin || parent.deletedAt))
+  };
+}
+
+function reactivateParentScriptOnly(scriptId) {
+  const parent = db.scripts.find(s => s.id === scriptId);
+  if (!parent) {
+    const err = new Error('Parent screenplay no longer exists');
+    err.status = 404;
+    throw err;
+  }
+  if (parent.inRecycleBin || parent.deletedAt) {
+    parent.inRecycleBin = false;
+    parent.deletedAt = null;
+    parent.deletedBy = null;
+    parent.updated = 'Just now';
+    parent.updatedAt = new Date().toISOString();
+    const hasOtherActiveCurrent = db.scripts.some(s =>
+      s.ownerId === parent.ownerId && s.id !== scriptId && !s.inRecycleBin && !s.deletedAt && s.isCurrentDraft
+    );
+    if (!hasOtherActiveCurrent) {
+      parent.isCurrentDraft = true;
+    }
+    persistScriptState(scriptId);
+  }
+  return parent;
+}
+
 export function getProductionRecycleBin(scriptId, moduleType = null) {
   if (!scriptId) return [];
   return (db.productionRecycleBin || [])
     .filter(item => item.scriptId === scriptId && (!moduleType || item.moduleType === moduleType))
-    .sort((a, b) => new Date(b.deletedAt || 0) - new Date(a.deletedAt || 0));
+    .sort((a, b) => new Date(b.deletedAt || 0) - new Date(a.deletedAt || 0))
+    .map(annotateProductionBinEntry);
 }
 
-export function restoreProductionRecycleBinItem(scriptId, binId) {
-  if (!db.productionRecycleBin) db.productionRecycleBin = [];
-  const idx = db.productionRecycleBin.findIndex(item => item.scriptId === scriptId && item.id === binId);
-  if (idx === -1) throw new Error('Recycled production item not found');
-  const entry = db.productionRecycleBin.splice(idx, 1)[0];
+export function getUserProductionRecycleBin(user, moduleType = null, checkAccessFn = null) {
+  if (!user || !user.id) return [];
+  return (db.productionRecycleBin || [])
+    .filter(item => {
+      if (moduleType && item.moduleType !== moduleType) return false;
+      if (typeof checkAccessFn === 'function') {
+        return checkAccessFn(user, item.scriptId, 'Viewer').allowed;
+      }
+      return true;
+    })
+    .sort((a, b) => new Date(b.deletedAt || 0) - new Date(a.deletedAt || 0))
+    .map(annotateProductionBinEntry);
+}
+
+function restoreSingleEntryIntoModule(scriptId, entry) {
   const snap = JSON.parse(JSON.stringify(entry.snapshot || {}));
   snap.scriptId = scriptId;
 
   let restored = snap;
   if (entry.moduleType === 'breakdown') {
     if (db.productionBreakdown.some(b => b.scriptId === scriptId && b.id === snap.id)) {
-      snap.id = `${snap.id}-restored-${Date.now().toString(36)}`;
+      return { restored: snap, duplicateSkipped: true };
     }
     db.productionBreakdown.unshift(snap);
   } else if (entry.moduleType === 'schedule') {
@@ -736,28 +782,189 @@ export function restoreProductionRecycleBinItem(scriptId, binId) {
     db.productionSchedule.sort((a, b) => Number(a.dayNumber || 0) - Number(b.dayNumber || 0));
   } else if (entry.moduleType === 'call-sheets') {
     if (db.productionCallSheets.some(c => c.scriptId === scriptId && c.id === snap.id)) {
-      snap.id = `${snap.id}-restored-${Date.now().toString(36)}`;
+      return { restored: snap, duplicateSkipped: true };
     }
     db.productionCallSheets.push(snap);
   } else if (entry.moduleType === 'resources') {
     if (db.productionResources.some(r => r.scriptId === scriptId && r.id === snap.id)) {
-      snap.id = `${snap.id}-restored-${Date.now().toString(36)}`;
+      return { restored: snap, duplicateSkipped: true };
     }
     db.productionResources.push(snap);
   } else if (entry.moduleType === 'documents') {
     if (db.productionDocuments.some(d => d.scriptId === scriptId && d.id === snap.id)) {
-      snap.id = `${snap.id}-restored-${Date.now().toString(36)}`;
+      return { restored: snap, duplicateSkipped: true };
     }
     db.productionDocuments.unshift(snap);
   }
+  return { restored, duplicateSkipped: false };
+}
+
+export function restoreProductionRecycleBinItem(scriptId, binId, { restoreParent = false } = {}) {
+  if (!db.productionRecycleBin) db.productionRecycleBin = [];
+  const idx = db.productionRecycleBin.findIndex(item => item.scriptId === scriptId && item.id === binId);
+  if (idx === -1) {
+    const err = new Error('Recycled production item not found');
+    err.status = 404;
+    throw err;
+  }
+
+  const parent = db.scripts.find(s => s.id === scriptId);
+  if (!parent) {
+    const err = new Error('Parent screenplay no longer exists');
+    err.status = 404;
+    throw err;
+  }
+  const wasParentDeleted = Boolean(parent.inRecycleBin || parent.deletedAt);
+  if (wasParentDeleted && !restoreParent) {
+    const err = new Error(
+      `Parent screenplay "${parent.title}" is currently in the Recycle Bin. Restore "${parent.title}" together with this item to prevent orphaned records.`
+    );
+    err.status = 409;
+    err.code = 'PARENT_SCRIPT_IN_RECYCLE_BIN';
+    err.parentScriptId = parent.id;
+    err.parentScriptTitle = parent.title;
+    throw err;
+  }
+
+  if (wasParentDeleted && restoreParent) {
+    reactivateParentScriptOnly(scriptId);
+  }
+
+  const entry = db.productionRecycleBin.splice(idx, 1)[0];
+  const { restored } = restoreSingleEntryIntoModule(scriptId, entry);
 
   logProductionAudit(scriptId, {
     action: "RESTORE_FROM_RECYCLE_BIN",
     category: entry.moduleType.toUpperCase(),
-    details: `Restored "${entry.title}" (${entry.moduleType}) from Pre-production Recycle Bin`,
+    details: `Restored "${entry.title}" (${entry.moduleType}) from Recycle Bin`,
     sourceVersion: "Draft 1.0"
   });
-  return { success: true, moduleType: entry.moduleType, restored };
+  return {
+    success: true,
+    moduleType: entry.moduleType,
+    restored,
+    scriptId,
+    parentRestored: Boolean(wasParentDeleted && restoreParent),
+    restoredParentTitle: wasParentDeleted && restoreParent ? parent.title : null
+  };
+}
+
+export function restoreAllProductionRecycleBin({ user = null, scriptId = null, moduleType = null, restoreParent = false, checkAccessFn = null } = {}) {
+  if (!moduleType || !VALID_PRODUCTION_BIN_MODULES.has(moduleType)) {
+    const err = new Error('Valid moduleType is required');
+    err.status = 400;
+    throw err;
+  }
+  if (!db.productionRecycleBin) db.productionRecycleBin = [];
+
+  const targets = db.productionRecycleBin.filter(item => {
+    if (item.moduleType !== moduleType) return false;
+    if (scriptId && item.scriptId !== scriptId) return false;
+    if (user && typeof checkAccessFn === 'function') {
+      return checkAccessFn(user, item.scriptId, 'Editor').allowed;
+    }
+    return true;
+  });
+
+  if (targets.length === 0) {
+    return { success: true, moduleType, restoredCount: 0, restoredParents: [], failures: [] };
+  }
+
+  // Check for deleted parent scripts across targeted items
+  const missingParents = new Map();
+  for (const item of targets) {
+    const parent = db.scripts.find(s => s.id === item.scriptId);
+    if (!parent || parent.inRecycleBin || parent.deletedAt) {
+      missingParents.set(item.scriptId, {
+        scriptId: item.scriptId,
+        title: parent?.title || item.parentScriptTitle || 'Deleted Screenplay'
+      });
+    }
+  }
+  if (missingParents.size > 0 && !restoreParent) {
+    const parentList = [...missingParents.values()];
+    const names = parentList.map(p => `"${p.title}"`).join(', ');
+    const err = new Error(`Parent screenplay (${names}) is in the Recycle Bin. Restore required parent screenplay(s) together with these items?`);
+    err.status = 409;
+    err.code = 'PARENT_SCRIPT_IN_RECYCLE_BIN';
+    err.parentScripts = parentList;
+    err.parentScriptId = parentList[0]?.scriptId;
+    err.parentScriptTitle = parentList[0]?.title;
+    throw err;
+  }
+
+  const restoredParents = [];
+  if (restoreParent) {
+    for (const pInfo of missingParents.values()) {
+      const parent = db.scripts.find(s => s.id === pInfo.scriptId);
+      if (parent && (parent.inRecycleBin || parent.deletedAt)) {
+        reactivateParentScriptOnly(parent.id);
+        restoredParents.push({ id: parent.id, title: parent.title });
+      }
+    }
+  }
+
+  const targetIds = new Set(targets.map(t => t.id));
+  const remaining = [];
+  let restoredCount = 0;
+  const touchedScripts = new Set();
+  const failures = [];
+
+  for (const item of db.productionRecycleBin) {
+    if (!targetIds.has(item.id)) {
+      remaining.push(item);
+      continue;
+    }
+    const parent = db.scripts.find(s => s.id === item.scriptId);
+    if (!parent || parent.inRecycleBin || parent.deletedAt) {
+      remaining.push(item);
+      failures.push({ binId: item.id, error: 'Parent screenplay unavailable' });
+      continue;
+    }
+    restoreSingleEntryIntoModule(item.scriptId, item);
+    restoredCount += 1;
+    touchedScripts.add(item.scriptId);
+  }
+  db.productionRecycleBin = remaining;
+  for (const sid of touchedScripts) {
+    persistScriptState(sid);
+  }
+  return { success: true, moduleType, restoredCount, restoredParents, failures };
+}
+
+export function bulkDeleteProductionRecycleBinItems(items = [], { user = null, checkAccessFn = null } = {}) {
+  if (!db.productionRecycleBin) db.productionRecycleBin = [];
+  const normalized = Array.isArray(items) ? items : [];
+  const deletedIds = [];
+  const deniedIds = [];
+  const touchedScripts = new Set();
+
+  for (const pair of normalized) {
+    const binId = typeof pair === 'string' ? pair : pair?.binId;
+    const reqScriptId = typeof pair === 'object' ? pair?.scriptId : null;
+    if (!binId) continue;
+
+    const idx = db.productionRecycleBin.findIndex(
+      entry => entry.id === binId && (!reqScriptId || entry.scriptId === reqScriptId)
+    );
+    if (idx === -1) continue;
+    const target = db.productionRecycleBin[idx];
+    if (user && typeof checkAccessFn === 'function') {
+      const access = checkAccessFn(user, target.scriptId, 'Editor');
+      if (!access.allowed) {
+        deniedIds.push(binId);
+        continue;
+      }
+    }
+    db.productionRecycleBin.splice(idx, 1);
+    deletedIds.push(binId);
+    touchedScripts.add(target.scriptId);
+  }
+
+  for (const sid of touchedScripts) {
+    persistScriptState(sid);
+  }
+  return { success: true, deletedCount: deletedIds.length, deletedIds, deniedIds };
 }
 
 export function permanentlyDeleteProductionRecycleBinItem(scriptId, binId) {
@@ -774,22 +981,35 @@ export function permanentlyDeleteProductionRecycleBinItem(scriptId, binId) {
   return { success: true, removedId: binId, moduleType: removed.moduleType };
 }
 
-export function emptyProductionRecycleBin(scriptId, moduleType) {
+export function emptyProductionRecycleBin(scriptId, moduleType, { user = null, checkAccessFn = null } = {}) {
   if (!moduleType || !VALID_PRODUCTION_BIN_MODULES.has(moduleType)) {
-    throw new Error('Valid moduleType is required to empty Pre-production Recycle Bin');
+    throw new Error('Valid moduleType is required to empty Recycle Bin');
   }
   if (!db.productionRecycleBin) db.productionRecycleBin = [];
-  const before = db.productionRecycleBin.length;
-  db.productionRecycleBin = db.productionRecycleBin.filter(
-    item => !(item.scriptId === scriptId && item.moduleType === moduleType)
-  );
-  const removedCount = before - db.productionRecycleBin.length;
-  logProductionAudit(scriptId, {
-    action: "EMPTY_MODULE_RECYCLE_BIN",
-    category: moduleType.toUpperCase(),
-    details: `Emptied ${removedCount} item(s) from ${moduleType} Recycle Bin`,
-    sourceVersion: "Draft 1.0"
-  });
+  const touchedScripts = new Set();
+  const kept = [];
+  let removedCount = 0;
+
+  for (const item of db.productionRecycleBin) {
+    const matchesModule = item.moduleType === moduleType;
+    const matchesScript = scriptId ? item.scriptId === scriptId : true;
+    const hasPerm = !user || typeof checkAccessFn !== 'function' || checkAccessFn(user, item.scriptId, 'Editor').allowed;
+    if (matchesModule && matchesScript && hasPerm) {
+      removedCount += 1;
+      touchedScripts.add(item.scriptId);
+    } else {
+      kept.push(item);
+    }
+  }
+  db.productionRecycleBin = kept;
+  for (const sid of touchedScripts) {
+    logProductionAudit(sid, {
+      action: "EMPTY_MODULE_RECYCLE_BIN",
+      category: moduleType.toUpperCase(),
+      details: `Emptied ${moduleType} Recycle Bin (parent screenplay preserved)`,
+      sourceVersion: "Draft 1.0"
+    });
+  }
   return { success: true, moduleType, removedCount };
 }
 

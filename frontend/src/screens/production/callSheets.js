@@ -17,7 +17,13 @@ export function renderCallSheetsScreen(fromParam = null, scriptParam = null, csI
   const from = fromParam || urlParams.get('from');
 
   if (!scriptId) {
-    return renderRequiresScriptScreen('Call Sheets Workspace', 'Call Sheets', 'assignment', from || '/production');
+    return renderRequiresScriptScreen('Call Sheets Workspace', 'Call Sheets', 'assignment', from || '/production', `
+      <button type="button" id="btn-callsheets-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Recycle Bin">
+        <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
+        <span class="hidden sm:inline">Recycle Bin</span>
+        <span id="callsheets-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
+      </button>
+    `);
   }
   const csId = csIdParam || urlParams.get('csId');
   const isNew = urlParams.get('action') === 'new';
@@ -75,7 +81,23 @@ export async function attachCallSheetsEvents(navigate, fromParam = null, scriptP
   const requestedId = cleanScriptParam(scriptParam) || cleanScriptParam(urlParams.get('scriptId')) || cleanScriptParam(store.state.selectedScriptId);
   const activeScript = scripts.find(s => s.id === requestedId) || scripts[0] || null;
   const scriptId = activeScript?.id || null;
-  if (!scriptId) return;
+  if (!scriptId) {
+    mountProductionRecycleBin({
+      buttonId: 'btn-callsheets-recycle-bin',
+      badgeId: 'callsheets-rb-badge',
+      scriptId: null,
+      moduleType: 'call-sheets',
+      title: 'Recycle Bin',
+      subtitle: 'Restore deleted call sheets, crew calls & shoot details',
+      emptyLabel: 'Deleted call sheets appear here until restored or deleted forever.',
+      onRestored: async (res) => {
+        if (res?.parentRestored || res?.restoredParents?.length) {
+          navigate('/production/call-sheets', true);
+        }
+      }
+    });
+    return;
+  }
   const csId = csIdParam || urlParams.get('csId');
   const isNew = urlParams.get('action') === 'new';
   const isEdit = urlParams.get('action') === 'edit';
@@ -88,7 +110,11 @@ export async function attachCallSheetsEvents(navigate, fromParam = null, scriptP
     title: 'Recycle Bin',
     subtitle: 'Restore deleted call sheets, crew calls & shoot details',
     emptyLabel: 'Deleted call sheets appear here until restored or deleted forever.',
-    onRestored: async () => {
+    onRestored: async (res) => {
+      if (res?.parentRestored || res?.restoredParents?.length) {
+        navigate(`/production/call-sheets?scriptId=${scriptId}`, true);
+        return;
+      }
       attachCallSheetsEvents(navigate, fromParam, scriptParam, csIdParam, lifecycle);
     }
   });
