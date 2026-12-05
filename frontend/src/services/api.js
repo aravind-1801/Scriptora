@@ -1236,20 +1236,60 @@ export async function updateScript(id, updates) {
   return { id, ...updates, updated: "Just now" };
 }
 
+function readLocalRecycleBinFallback() {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(getUserStorageKey('workspace_recycle_bin_cache'));
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeLocalRecycleBinFallback(items) {
+  if (typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(getUserStorageKey('workspace_recycle_bin_cache'), JSON.stringify(items));
+  } catch {}
+}
+
 export async function deleteScript(id) {
   if (isLocalMode()) {
     return await localRepo.deleteScript(id);
   }
+  const scriptsBefore = await getScripts().catch(() => []);
+  const deletedScript = scriptsBefore.find(s => s.id === id);
+  let cachedScreenplay = null;
   try {
-    await request(`/scripts/${id}`, { method: 'DELETE' });
+    const spRaw = localStorage.getItem(getUserStorageKey(`screenplay_${id}`));
+    cachedScreenplay = spRaw ? JSON.parse(spRaw) : null;
+  } catch {}
+
+  let serverSoftDeleted = false;
+  try {
+    const res = await request(`/scripts/${id}`, { method: 'DELETE' });
+    serverSoftDeleted = Boolean(res?.softDeleted);
   } catch (err) {
     if (!shouldFallbackToOfflineCache(err)) throw err;
   }
 
-  const scripts = await getScripts();
-  const deletedScript = scripts.find(s => s.id === id);
+  // Keep a local fallback snapshot only when backend did not confirm server-side Recycle Bin persistence
+  if (!serverSoftDeleted && deletedScript) {
+    const fallbackItems = readLocalRecycleBinFallback().filter(item => item.id !== id);
+    fallbackItems.unshift({
+      ...deletedScript,
+      deletedAt: new Date().toISOString(),
+      scenesCount: Array.isArray(cachedScreenplay?.scenes) ? cachedScreenplay.scenes.length : (deletedScript.scenesCount || 1),
+      wordCount: cachedScreenplay?.wordCount ?? deletedScript.wordCount ?? 0,
+      importedFromPdf: cachedScreenplay?.importMetadata?.sourceFormat === 'pdf' || Boolean(deletedScript.importedFromPdf),
+      _fallbackScreenplay: cachedScreenplay
+    });
+    writeLocalRecycleBinFallback(fallbackItems);
+  }
+
   const wasCurrentDraft = deletedScript?.isCurrentDraft;
-  let updated = scripts.filter(s => s.id !== id);
+  let updated = scriptsBefore.filter(s => s.id !== id);
   if (wasCurrentDraft && updated.length > 0) {
     updated[0].isCurrentDraft = true;
   }
@@ -1264,53 +1304,107 @@ export async function deleteScript(id) {
       localStorage.removeItem(getUserStorageKey('selected_script'));
     }
   }
-  return { success: true };
+  return { success: true, softDeleted: true };
 }
 
 export async function getWorkspaceRecycleBin() {
   if (isLocalMode()) {
     return await localRepo.getScriptRecycleBin();
   }
-  const data = await request('/scripts/recycle-bin', { method: 'GET', moduleName: 'workspace-recycle-bin' });
-  return Array.isArray(data?.items) ? data.items : [];
+  const fallback = readLocalRecycleBinFallback();
+  try {
+    const data = await request('/scripts/recycle-bin', { method: 'GET', moduleName: 'workspace-recycle-bin' });
+    const serverItems = Array.isArray(data?.items) ? data.items : [];
+    const seenIds = new Set(serverItems.map(i => i.id));
+    return [...serverItems, ...fallback.filter(f => !seenIds.has(f.id))];
+  } catch (err) {
+    // Graceful fallback if backend is older deploy (returning 401/403/404 for '/scripts/recycle-bin') or offline
+    if (err?.status === 404 || err?.status === 403 || err?.status === 401 || shouldFallbackToOfflineCache(err)) {
+      if (fallback.length > 0 || err?.status === 404) return fallback;
+    }
+    throw err;
+  }
 }
 
 export async function restoreWorkspaceScript(id) {
   if (isLocalMode()) {
     return await localRepo.restoreScriptFromRecycleBin(id);
   }
-  const data = await request(`/scripts/${id}/recycle-bin/restore`, {
-    method: 'POST',
-    moduleName: 'workspace-recycle-bin'
-  });
-  if (data?.script) {
-    const scripts = await getScripts().catch(() => []);
-    const merged = [data.script, ...scripts.filter(s => s.id !== id)];
-    localStorage.setItem(getUserStorageKey('scripts'), JSON.stringify(merged));
+  const fallback = readLocalRecycleBinFallback();
+  const fallbackEntry = fallback.find(i => i.id === id);
+
+  let restoredScript = null;
+  try {
+    const data = await request(`/scripts/${id}/recycle-bin/restore`, {
+      method: 'POST',
+      moduleName: 'workspace-recycle-bin'
+    });
+    restoredScript = data?.script || null;
+  } catch (err) {
+    const canRestoreFromFallback = Boolean(fallbackEntry) &&
+      (err?.status === 404 || err?.status === 403 || shouldFallbackToOfflineCache(err));
+    if (!canRestoreFromFallback) throw err;
+
+    // Recreate deleted project via standard stable POST /scripts + PUT /screenplay/:id endpoints
+    const { _fallbackScreenplay, deletedAt, inRecycleBin, deletedBy, ...scriptMeta } = fallbackEntry;
+    const recreated = await createScript({
+      title: scriptMeta.title || 'Restored Screenplay',
+      format: scriptMeta.format || 'Feature',
+      genre: scriptMeta.genre || 'Drama'
+    });
+    if (_fallbackScreenplay && recreated?.id) {
+      await saveScreenplay(recreated.id, {
+        ..._fallbackScreenplay,
+        title: recreated.title
+      }).catch(() => {});
+    }
+    restoredScript = recreated;
   }
-  return data?.script || data;
+
+  writeLocalRecycleBinFallback(fallback.filter(i => i.id !== id));
+
+  if (restoredScript) {
+    const scripts = await getScripts().catch(() => []);
+    const merged = [restoredScript, ...scripts.filter(s => s.id !== restoredScript.id && s.id !== id)];
+    localStorage.setItem(getUserStorageKey('scripts'), JSON.stringify(merged));
+    if (restoredScript.isCurrentDraft) {
+      localStorage.setItem(getUserStorageKey('selected_script'), restoredScript.id);
+    }
+  }
+  return restoredScript;
 }
 
 export async function permanentlyDeleteWorkspaceScript(id) {
   if (isLocalMode()) {
     return await localRepo.permanentlyDeleteScript(id);
   }
-  const data = await request(`/scripts/recycle-bin/${id}`, {
-    method: 'DELETE',
-    moduleName: 'workspace-recycle-bin'
-  });
+  writeLocalRecycleBinFallback(readLocalRecycleBinFallback().filter(i => i.id !== id));
   localStorage.removeItem(getUserStorageKey(`screenplay_${id}`));
-  return data;
+  try {
+    return await request(`/scripts/recycle-bin/${id}`, {
+      method: 'DELETE',
+      moduleName: 'workspace-recycle-bin'
+    });
+  } catch (err) {
+    if (err?.status === 404 || err?.status === 403) return { success: true };
+    throw err;
+  }
 }
 
 export async function emptyWorkspaceRecycleBin() {
   if (isLocalMode()) {
     return await localRepo.emptyScriptRecycleBin();
   }
-  return await request('/scripts/recycle-bin/empty', {
-    method: 'POST',
-    moduleName: 'workspace-recycle-bin'
-  });
+  writeLocalRecycleBinFallback([]);
+  try {
+    return await request('/scripts/recycle-bin/empty', {
+      method: 'POST',
+      moduleName: 'workspace-recycle-bin'
+    });
+  } catch (err) {
+    if (err?.status === 404 || err?.status === 403) return { success: true };
+    throw err;
+  }
 }
 
 export async function duplicateScript(id) {
@@ -1370,13 +1464,22 @@ export async function parsePdfForImport(file, { includeTitlePage = true, enableO
     includeTitlePage: String(Boolean(includeTitlePage)),
     enableOcr: String(Boolean(enableOcr))
   });
-  return await request(`/scripts/import-pdf/parse?${qs.toString()}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/pdf' },
-    body: arrayBuffer,
-    timeoutMs: 120000,
-    moduleName: 'pdf-import'
-  });
+  try {
+    return await request(`/scripts/import-pdf/parse?${qs.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/pdf' },
+      body: arrayBuffer,
+      timeoutMs: 120000,
+      moduleName: 'pdf-import'
+    });
+  } catch (err) {
+    // Seamless browser PDF.js fallback when backend upload endpoint is unreachable or not yet updated (404/405/501)
+    if (err?.status === 404 || err?.status === 405 || err?.status === 501 || shouldFallbackToOfflineCache(err)) {
+      const localImp = await import('./pdfLocalImporter.js');
+      return await localImp.parseLocalPdfFile(file, { includeTitlePage, onProgress });
+    }
+    throw err;
+  }
 }
 
 export async function confirmPdfImport({ previewToken, title, format, genre, draft, titlePage, scenes }) {
@@ -1384,6 +1487,51 @@ export async function confirmPdfImport({ previewToken, title, format, genre, dra
     const localImp = await import('./pdfLocalImporter.js');
     return await localImp.confirmLocalPdfImport({ previewToken, title, format, genre, draft, titlePage, scenes });
   }
+
+  // If preview was parsed client-side (loc_imp_*), persist natively via standard Cloud endpoints
+  if (String(previewToken || '').startsWith('loc_imp_')) {
+    const finalTitle = String(title || titlePage?.title || 'Imported Screenplay').trim();
+    const cleanedScenes = (scenes || []).map((sc, sIdx) => ({
+      id: sc.id || `scene-${sIdx + 1}`,
+      number: sc.number || sIdx + 1,
+      slugline: sc.slugline ?? sc.blocks?.find(b => b.type === 'scene')?.content ?? '',
+      blocks: (sc.blocks || []).map((b, bIdx) => {
+        const next = { ...b, id: b.id || `imp-s${sIdx + 1}-b${bIdx + 1}` };
+        delete next.uncertain;
+        delete next.uncertainReason;
+        return next;
+      })
+    }));
+    const createdScript = await createScript({ title: finalTitle, format, genre });
+    let wordCount = 0;
+    for (const sc of cleanedScenes) {
+      for (const b of sc.blocks) {
+        const t = b.type === 'dual' ? `${b.char1 || ''} ${b.dia1 || ''} ${b.char2 || ''} ${b.dia2 || ''}` : (b.content || '');
+        if (t.trim()) wordCount += t.trim().split(/\s+/).length;
+      }
+    }
+    const screenplayPayload = {
+      title: finalTitle,
+      draft: draft || 'Draft 1.0',
+      pageCount: Math.max(1, Math.ceil(wordCount / 200)),
+      wordCount,
+      titlePage: { ...(titlePage || {}), title: finalTitle },
+      scenes: cleanedScenes,
+      importMetadata: { sourceFormat: 'pdf', importedAt: new Date().toISOString() }
+    };
+    await saveScreenplay(createdScript.id, screenplayPayload);
+    await updateScript(createdScript.id, {
+      title: finalTitle,
+      draft: draft || 'Draft 1.0',
+      pages: screenplayPayload.pageCount,
+      wordCount,
+      currentScene: cleanedScenes[0]?.slugline || 'Scene 1'
+    }).catch(() => {});
+    const localImp = await import('./pdfLocalImporter.js');
+    localImp.cancelLocalPdfImport(previewToken);
+    return { script: { ...createdScript, title: finalTitle, pages: screenplayPayload.pageCount }, screenplay: screenplayPayload };
+  }
+
   const data = await request('/scripts/import-pdf/confirm', {
     method: 'POST',
     body: JSON.stringify({ previewToken, title, format, genre, draft, titlePage, scenes }),
@@ -1404,7 +1552,7 @@ export async function confirmPdfImport({ previewToken, title, format, genre, dra
 
 export async function cancelPdfImport(previewToken) {
   if (!previewToken) return { cancelled: true };
-  if (isLocalMode()) {
+  if (isLocalMode() || String(previewToken).startsWith('loc_imp_')) {
     const localImp = await import('./pdfLocalImporter.js');
     return localImp.cancelLocalPdfImport(previewToken);
   }

@@ -236,8 +236,43 @@ async function runTests() {
 
     await cdp.evaluate(`document.getElementById('btn-workspace-recycle-bin').click()`);
     await waitFor(cdp, `document.querySelector('.ws-rb-restore')`, 10000);
+    const rbHeading = await cdp.evaluate(`document.querySelector('#workspace-recycle-bin-modal h3')?.textContent?.trim()`);
+    assert.strictEqual(rbHeading, 'Recycle Bin', 'Recycle bin heading must simply read Recycle Bin');
     await cdp.evaluate(`document.querySelector('.ws-rb-restore').click()`);
-    await waitFor(cdp, `document.querySelectorAll('.script-item-row').length === 1`, 10000);
+    await waitFor(cdp, `document.querySelectorAll('.script-item-row').length === 1 && document.getElementById('workspace-recycle-bin-modal')?.classList.contains('hidden')`, 10000);
+
+    console.log('3b. Testing PDF import resilience fallback when /scripts/import-pdf/parse returns 404...');
+    await cdp.evaluate(`(() => {
+      const origFetch = window.fetch.bind(window);
+      window.__origFetchForTest = origFetch;
+      window.fetch = async (url, opts) => {
+        if (String(url).includes('/scripts/import-pdf/parse')) {
+          return new Response(JSON.stringify({ error: 'Endpoint not found: POST /scripts/import-pdf/parse' }), {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        return origFetch(url, opts);
+      };
+      document.getElementById('btn-import-pdf-card').click();
+      const b64 = ${JSON.stringify(pdfB64)};
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const file = new File([bytes], 'fallback_beacon.pdf', { type: 'application/pdf' });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      const inp = document.getElementById('import-pdf-file-input');
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      document.getElementById('btn-parse-pdf-import').click();
+    })()`);
+    await waitFor(cdp, `document.getElementById('imp-meta-title')?.value === 'THE BEACON' && !document.getElementById('import-pdf-step-preview')?.classList.contains('hidden')`, 15000);
+    await cdp.evaluate(`document.getElementById('btn-confirm-pdf-import').click()`);
+    await waitFor(cdp, `window.location.href.includes('/editor/') && document.querySelectorAll('.screenplay-block').length >= 4`, 15000);
+    await cdp.evaluate(`(() => {
+      if (window.__origFetchForTest) window.fetch = window.__origFetchForTest;
+    })()`);
 
     console.log('4. Verifying independent Pre-production Recycle Bins in Breakdown, Schedule & Call Sheets...');
     await cdp.evaluate(`window.scriptoraRouter.navigate('/production/breakdown')`);

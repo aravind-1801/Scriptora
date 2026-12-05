@@ -16,11 +16,30 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { createCanvas } from '@napi-rs/canvas';
-import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { structureExtractedPdfToScreenplay, buildNativeScreenplayFromClassified } from './screenplayPdfStructurer.js';
 import * as scriptService from './scriptService.js';
 import * as screenplayService from './screenplayService.js';
+
+let cachedPdfjsLib = null;
+let cachedCreateCanvas = undefined;
+
+async function getPdfJsLib() {
+  if (!cachedPdfjsLib) {
+    cachedPdfjsLib = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  }
+  return cachedPdfjsLib;
+}
+
+async function getCreateCanvas() {
+  if (cachedCreateCanvas !== undefined) return cachedCreateCanvas;
+  try {
+    const mod = await import('@napi-rs/canvas');
+    cachedCreateCanvas = mod.createCanvas || mod.default?.createCanvas || null;
+  } catch {
+    cachedCreateCanvas = null;
+  }
+  return cachedCreateCanvas;
+}
 
 export const MAX_PDF_BYTES = 25 * 1024 * 1024; // 25 MB
 export const MAX_PDF_PAGES = 250;
@@ -225,8 +244,8 @@ async function resolvePdfObjWithTimeout(store, name, timeoutMs = 1500) {
   });
 }
 
-function encodePdfImageObjToPng(imgObj) {
-  if (!imgObj || !imgObj.data || !imgObj.width || !imgObj.height) return null;
+function encodePdfImageObjToPng(imgObj, createCanvasFn) {
+  if (!createCanvasFn || !imgObj || !imgObj.data || !imgObj.width || !imgObj.height) return null;
   const { width, height, data, kind } = imgObj;
   // Filter tiny spacer pixels / vector divider strips
   if (width < 48 || height < 48) return null;
@@ -264,7 +283,7 @@ function encodePdfImageObjToPng(imgObj) {
   const targetW = Math.max(1, Math.round(width * scale));
   const targetH = Math.max(1, Math.round(height * scale));
 
-  const srcCanvas = createCanvas(width, height);
+  const srcCanvas = createCanvasFn(width, height);
   const srcCtx = srcCanvas.getContext('2d');
   const imgData = srcCtx.createImageData(width, height);
   imgData.data.set(rgba);
@@ -272,7 +291,7 @@ function encodePdfImageObjToPng(imgObj) {
 
   let outBuffer;
   if (scale < 1) {
-    const dstCanvas = createCanvas(targetW, targetH);
+    const dstCanvas = createCanvasFn(targetW, targetH);
     const dstCtx = dstCanvas.getContext('2d');
     dstCtx.drawImage(srcCanvas, 0, 0, targetW, targetH);
     outBuffer = dstCanvas.toBuffer('image/jpeg', 85);
@@ -308,11 +327,12 @@ function multiplyTransform(m1, m2) {
   ];
 }
 
-async function extractPageImages(page, viewport, pageNumber, skipLargeFullPageBg = false) {
+async function extractPageImages(page, viewport, pageNumber, skipLargeFullPageBg = false, pdfjsLib = null, createCanvasFn = null) {
+  if (!createCanvasFn) return [];
   const opList = await page.getOperatorList().catch(() => null);
   if (!opList) return [];
 
-  const OPS = pdfjsLib.OPS || {};
+  const OPS = pdfjsLib?.OPS || {};
   const ctmStack = [];
   let ctm = [1, 0, 0, 1, 0, 0];
   const images = [];
@@ -345,7 +365,7 @@ async function extractPageImages(page, viewport, pageNumber, skipLargeFullPageBg
         ? await resolvePdfObjWithTimeout(page.commonObjs, objName)
         : await resolvePdfObjWithTimeout(page.objs, objName);
 
-      const encoded = encodePdfImageObjToPng(rawObj);
+      const encoded = encodePdfImageObjToPng(rawObj, createCanvasFn);
       if (!encoded) continue;
 
       const pdfBottomY = ctm[5] ?? 0;
@@ -362,7 +382,7 @@ async function extractPageImages(page, viewport, pageNumber, skipLargeFullPageBg
       if (skipLargeFullPageBg && drawWidth >= viewport.width * 0.82 && drawHeight >= viewport.height * 0.82) {
         continue;
       }
-      const encoded = encodePdfImageObjToPng(args[0]);
+      const encoded = encodePdfImageObjToPng(args[0], createCanvasFn);
       if (!encoded) continue;
       const topY = Math.max(0, (viewport.height || 792) - ((ctm[5] ?? 0) + drawHeight));
       images.push({
@@ -380,9 +400,12 @@ async function extractPageImages(page, viewport, pageNumber, skipLargeFullPageBg
 /**
  * Renders a scanned/sparse page to PNG and runs Tesseract OCR retaining bbox coordinates.
  */
-async function ocrPageViaCanvas(page, worker, pageNumber, scale = 2.0) {
+async function ocrPageViaCanvas(page, worker, pageNumber, scale = 2.0, createCanvasFn = null) {
+  if (!createCanvasFn) {
+    throw new Error('Server raster canvas unavailable for OCR rendering.');
+  }
   const viewport = page.getViewport({ scale });
-  const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+  const canvas = createCanvasFn(Math.ceil(viewport.width), Math.ceil(viewport.height));
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -443,6 +466,9 @@ export async function parsePdfForImportPreview({
   const ocrErrors = [];
 
   try {
+    const pdfjsLib = await getPdfJsLib();
+    const createCanvasFn = await getCreateCanvas();
+
     const loadingTask = pdfjsLib.getDocument({
       data: new Uint8Array(buffer),
       verbosity: 0,
@@ -505,20 +531,27 @@ export async function parsePdfForImportPreview({
           if (typeof onProgress === 'function') {
             onProgress({ stage: 'ocr', page: pageNum, totalPages });
           }
-          if (!ocrWorker) {
-            const tess = await import('tesseract.js');
-            const createWorkerFn = tess.createWorker || tess.default?.createWorker;
-            const cachePath = path.join(os.tmpdir(), 'scriptora-tesseract-cache');
-            fs.mkdirSync(cachePath, { recursive: true });
-            ocrWorker = await createWorkerFn('eng', 1, {
-              cachePath,
-              logger: () => {}
+          if (createCanvasFn) {
+            if (!ocrWorker) {
+              const tess = await import('tesseract.js');
+              const createWorkerFn = tess.createWorker || tess.default?.createWorker;
+              const cachePath = path.join(os.tmpdir(), 'scriptora-tesseract-cache');
+              fs.mkdirSync(cachePath, { recursive: true });
+              ocrWorker = await createWorkerFn('eng', 1, {
+                cachePath,
+                logger: () => {}
+              });
+            }
+            const ocrLines = await ocrPageViaCanvas(page, ocrWorker, pageNum, 2.0, createCanvasFn);
+            if (ocrLines.length > 0) {
+              lines = ocrLines;
+              usedOcr = true;
+            }
+          } else {
+            ocrErrors.push({
+              pageNumber: pageNum,
+              reason: 'Canvas rendering unavailable on server host'
             });
-          }
-          const ocrLines = await ocrPageViaCanvas(page, ocrWorker, pageNum, 2.0);
-          if (ocrLines.length > 0) {
-            lines = ocrLines;
-            usedOcr = true;
           }
         } catch (ocrErr) {
           ocrErrors.push({
@@ -529,7 +562,7 @@ export async function parsePdfForImportPreview({
       }
 
       // Extract non-full-page embedded images
-      const pageImages = await extractPageImages(page, viewport, pageNum, usedOcr || isSparseText);
+      const pageImages = await extractPageImages(page, viewport, pageNum, usedOcr || isSparseText, pdfjsLib, createCanvasFn);
       for (const img of pageImages) {
         imageHashCount.set(img.hash, (imageHashCount.get(img.hash) || 0) + 1);
       }

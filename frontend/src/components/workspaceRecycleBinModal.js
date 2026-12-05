@@ -28,7 +28,7 @@ function formatDeletedAt(iso) {
 
 export function renderWorkspaceRecycleBinModalHtml() {
   return `
-    <!-- Workspace Script Recycle Bin Modal (Separate from Storyboard Studio Recycle Bin) -->
+    <!-- Recycle Bin Modal (Separate from Storyboard Studio Recycle Bin) -->
     <div id="workspace-recycle-bin-modal" class="scriptora-modal-overlay fixed inset-0 z-50 bg-black/50 backdrop-blur-sm hidden flex">
       <div class="scriptora-modal-card w-full sm:max-w-lg bg-white rounded-2xl p-5 shadow-xl flex flex-col gap-3.5 max-h-[85vh]">
         <div class="flex items-center justify-between border-b border-slate-100 pb-3 shrink-0">
@@ -37,7 +37,7 @@ export function renderWorkspaceRecycleBinModalHtml() {
               <span class="material-symbols-outlined text-[20px]">delete_sweep</span>
             </div>
             <div class="min-w-0">
-              <h3 class="font-bold text-base text-slate-900 truncate">Workspace Script Recycle Bin</h3>
+              <h3 class="font-bold text-base text-slate-900 truncate">Recycle Bin</h3>
               <p class="text-[11px] text-slate-500 truncate">Restore deleted screenplays &amp; imported PDF projects or delete permanently</p>
             </div>
           </div>
@@ -66,6 +66,12 @@ export function renderWorkspaceRecycleBinModalHtml() {
 }
 
 export function attachWorkspaceRecycleBinEvents(navigate) {
+  const existingModals = Array.from(document.querySelectorAll('#workspace-recycle-bin-modal'));
+  if (existingModals.length > 1) {
+    existingModals.slice(0, -1).forEach(el => {
+      try { el.remove(); } catch (_) {}
+    });
+  }
   const modal = document.getElementById('workspace-recycle-bin-modal');
   const openBtn = document.getElementById('btn-workspace-recycle-bin');
   const closeBtn = document.getElementById('close-workspace-rb-modal');
@@ -101,7 +107,7 @@ export function attachWorkspaceRecycleBinEvents(navigate) {
         listEl.innerHTML = `
           <div class="p-8 flex flex-col items-center justify-center text-center gap-1.5">
             <span class="material-symbols-outlined text-[28px] text-slate-300">recycling</span>
-            <p class="text-xs font-semibold text-slate-600">Workspace Recycle Bin is empty</p>
+            <p class="text-xs font-semibold text-slate-600">Recycle Bin is empty</p>
             <p class="text-[11px] text-slate-400">Deleted screenplays remain here until restored or permanently removed.</p>
           </div>
         `;
@@ -139,9 +145,9 @@ export function attachWorkspaceRecycleBinEvents(navigate) {
           try {
             await api.restoreWorkspaceScript(id);
             await store.refreshScripts();
-            showToast('Screenplay restored to Workspace');
-            await loadAndRenderBin();
-            navigate('/workspace');
+            showToast('Screenplay restored');
+            closeModal(modal);
+            navigate('/workspace', true);
           } catch (err) {
             showToast(err?.message || 'Unable to restore script', 'error');
             btn.disabled = false;
@@ -187,13 +193,13 @@ export function attachWorkspaceRecycleBinEvents(navigate) {
 
   if (emptyBtn) {
     emptyBtn.onclick = async () => {
-      if (!confirm('Empty the Workspace Script Recycle Bin? All deleted screenplays inside it will be permanently destroyed.')) {
+      if (!confirm('Empty the Recycle Bin? All deleted screenplays inside it will be permanently destroyed.')) {
         return;
       }
       emptyBtn.disabled = true;
       try {
         await api.emptyWorkspaceRecycleBin();
-        showToast('Workspace Recycle Bin emptied');
+        showToast('Recycle Bin emptied');
         await loadAndRenderBin();
       } catch (err) {
         showToast(err?.message || 'Failed emptying recycle bin', 'error');

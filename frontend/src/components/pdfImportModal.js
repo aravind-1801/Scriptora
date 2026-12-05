@@ -164,6 +164,12 @@ export function renderPdfImportModalHtml() {
 }
 
 export function attachPdfImportModalEvents(navigate) {
+  const existingModals = Array.from(document.querySelectorAll('#import-pdf-modal'));
+  if (existingModals.length > 1) {
+    existingModals.slice(0, -1).forEach(el => {
+      try { el.remove(); } catch (_) {}
+    });
+  }
   const modal = document.getElementById('import-pdf-modal');
   const openBtn = document.getElementById('btn-import-pdf-card');
   const closeBtn = document.getElementById('close-import-pdf-modal');

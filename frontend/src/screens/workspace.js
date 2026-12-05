@@ -72,7 +72,7 @@ export function renderWorkspaceScreen() {
             <p class="text-xs text-slate-500 mt-0.5 truncate">Your writing space.</p>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
-            <button type="button" id="btn-workspace-recycle-bin" class="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs px-2.5 py-1.5 rounded-full font-semibold shadow-2xs transition-colors cursor-pointer" title="Workspace Script Recycle Bin">
+            <button type="button" id="btn-workspace-recycle-bin" class="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs px-2.5 py-1.5 rounded-full font-semibold shadow-2xs transition-colors cursor-pointer" title="Recycle Bin">
               <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
               <span class="hidden sm:inline">Recycle Bin</span>
               <span id="workspace-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
@@ -457,11 +457,11 @@ export function attachWorkspaceEvents(navigate) {
 
   document.getElementById('menu-opt-delete')?.addEventListener('click', async () => {
     menuPopover.classList.add('hidden');
-    if (confirm("Move this screenplay to Workspace Recycle Bin? You can restore it or delete it forever inside Recycle Bin.")) {
+    if (confirm("Move this screenplay to Recycle Bin? You can restore it or delete it forever inside Recycle Bin.")) {
       await api.deleteScript(targetScriptId);
       await store.refreshScripts();
-      showToast('Screenplay moved to Workspace Recycle Bin');
-      navigate('/workspace');
+      showToast('Screenplay moved to Recycle Bin');
+      navigate('/workspace', true);
     }
   });
 
