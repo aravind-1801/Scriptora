@@ -28,6 +28,10 @@ import {
   confirmFirebasePhoneOtp,
   clearPhoneRecaptcha
 } from './firebase.js';
+import {
+  recordDiagnostic,
+  createCorrelationId
+} from './diagnostics.js';
 import * as localRepo from './localRepository.js';
 
 export {
@@ -66,7 +70,25 @@ const rawBase = (typeof import.meta !== 'undefined' && import.meta.env && import
 const BASE_ASSET_URL = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
 
 function shouldFallbackToOfflineCache(err) {
-  return !err || (!err.status && !(err.message && /^HTTP error (400|401|403|404|409|422)/.test(err.message)));
+  if (!err) return true;
+  if (err.isAborted) return false;
+  if (err.isTimeout || err.isNetworkError || err.isTransientSessionError) return true;
+  if (typeof err.status === 'number') {
+    return err.status >= 500 || err.status === 429 || err.status === 408;
+  }
+  return !(err.message && /^HTTP error (400|401|403|404|409|422)/.test(err.message));
+}
+
+async function fetchExternalWithTimeout(url, options = {}, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const composed = composeAbortSignals([options.signal, controller.signal]);
+  const timer = setTimeout(() => controller.abort(new Error(`Timeout after ${timeoutMs}ms`)), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: composed.signal });
+  } finally {
+    clearTimeout(timer);
+    composed.cleanup();
+  }
 }
 
 function getAuthToken() {
@@ -99,11 +121,90 @@ function getRefreshToken() {
   return localStorage.getItem('scriptora_refresh_token') || null;
 }
 
+let sessionStateHandler = null;
+export function setSessionStateHandler(handler) {
+  sessionStateHandler = typeof handler === 'function' ? handler : null;
+}
+
+function notifySessionState(status, detail = {}) {
+  if (typeof sessionStateHandler === 'function') {
+    try {
+      sessionStateHandler(status, detail);
+    } catch (_) {}
+  }
+}
+
+export function clearAuthTokensOnly() {
+  if (typeof localStorage === 'undefined') return;
+  localStorage.removeItem('scriptora_auth_token');
+  localStorage.removeItem('scriptora_refresh_token');
+  localStorage.removeItem('scriptora_token');
+}
+
+function composeAbortSignals(signals = []) {
+  const activeSignals = signals.filter(Boolean);
+  if (activeSignals.length === 0) return { signal: undefined, cleanup: () => {} };
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
+    return { signal: AbortSignal.any(activeSignals), cleanup: () => {} };
+  }
+  const controller = new AbortController();
+  const cleanups = [];
+  for (const sig of activeSignals) {
+    if (sig.aborted) {
+      controller.abort(sig.reason);
+      return { signal: controller.signal, cleanup: () => {} };
+    }
+    const onAbort = () => controller.abort(sig.reason);
+    sig.addEventListener('abort', onAbort, { once: true });
+    cleanups.push(() => sig.removeEventListener('abort', onAbort));
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => cleanups.forEach(fn => fn())
+  };
+}
+
+function resolveRequestTimeoutMs(cleanEndpoint, method = 'GET', customTimeoutMs = null) {
+  if (typeof customTimeoutMs === 'number' && customTimeoutMs > 0) return customTimeoutMs;
+  const upperMethod = String(method || 'GET').toUpperCase();
+  if (cleanEndpoint.includes('/auth/refresh')) return 12000;
+  if (cleanEndpoint.includes('/storyboard/upload') || cleanEndpoint.includes('/generate-shot') || cleanEndpoint.includes('/generate-sequence')) {
+    return 45000;
+  }
+  if (upperMethod !== 'GET' && upperMethod !== 'HEAD') {
+    return 25000;
+  }
+  return 15000;
+}
+
+function createTypedRequestError(message, extras = {}) {
+  const err = new Error(message);
+  Object.assign(err, extras);
+  return err;
+}
+
+function getCachedUserSafely() {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const saved = localStorage.getItem('scriptora_user');
+    if (!saved) return null;
+    const parsed = JSON.parse(saved);
+    return parsed && parsed.id ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function saveAuthenticatedSessionBundle(res, fallbackToken = null) {
   const user = res?.user || res;
   const accessToken = res?.token || user?.token || fallbackToken || null;
   const refreshToken = res?.refreshToken || user?.refreshToken || null;
-  clearLocalUserData();
+  const previousUserId = getCachedUserSafely()?.id || null;
+  if (previousUserId && user?.id && previousUserId !== user.id) {
+    clearLocalUserData();
+  } else {
+    clearAuthTokensOnly();
+  }
   if (accessToken && typeof localStorage !== 'undefined') {
     localStorage.setItem('scriptora_auth_token', accessToken);
   }
@@ -115,6 +216,7 @@ function saveAuthenticatedSessionBundle(res, fallbackToken = null) {
     delete safeUser.token;
     delete safeUser.refreshToken;
     localStorage.setItem('scriptora_user', JSON.stringify(safeUser));
+    notifySessionState('authenticated', { user: safeUser });
     return safeUser;
   }
   return null;
@@ -122,38 +224,106 @@ function saveAuthenticatedSessionBundle(res, fallbackToken = null) {
 
 let refreshInFlight = null;
 
-export async function refreshAccessSession() {
-  if (isLocalMode()) return null;
+async function refreshAccessSessionDetailed() {
+  if (isLocalMode()) return { ok: false, outcome: 'local_mode', user: null };
   const rt = getRefreshToken();
-  if (!rt) return null;
+  if (!rt) return { ok: false, outcome: 'no_refresh_token', user: null };
   if (refreshInFlight) return refreshInFlight;
 
+  const correlationId = createCorrelationId('refresh');
+  const startTime = Date.now();
+  notifySessionState('refreshing', { correlationId });
+
   refreshInFlight = (async () => {
+    const timeoutController = new AbortController();
+    const timer = setTimeout(() => timeoutController.abort(new Error('Refresh request timed out')), 12000);
     try {
       const baseUrl = getApiBaseUrl();
       const res = await fetch(`${baseUrl}/auth/refresh`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refreshToken: rt })
+        body: JSON.stringify({ refreshToken: rt }),
+        signal: timeoutController.signal
       });
+      clearTimeout(timer);
+
+      if (res.status === 401 || res.status === 403) {
+        clearAuthTokensOnly();
+        notifySessionState('reauthentication_required', { status: res.status, correlationId });
+        recordDiagnostic({
+          correlationId,
+          module: 'auth',
+          operation: 'refreshAccessSession',
+          endpoint: '/auth/refresh',
+          method: 'POST',
+          status: res.status,
+          durationMs: Date.now() - startTime,
+          outcome: 'revoked'
+        });
+        return { ok: false, outcome: 'revoked', status: res.status, user: null };
+      }
+
       if (!res.ok) {
-        clearLocalUserData();
-        return null;
+        // Server 5xx / 429 / transient gateway failure: keep tokens and enter temporarily_offline
+        notifySessionState('temporarily_offline', { status: res.status, correlationId });
+        recordDiagnostic({
+          correlationId,
+          module: 'auth',
+          operation: 'refreshAccessSession',
+          endpoint: '/auth/refresh',
+          method: 'POST',
+          status: res.status,
+          durationMs: Date.now() - startTime,
+          outcome: 'transient_http_error'
+        });
+        return { ok: false, outcome: 'transient_error', status: res.status, user: null };
       }
-      const data = await res.json();
+
+      const data = await res.json().catch(() => null);
       if (data?.user) {
-        return saveAuthenticatedSessionBundle(data);
+        const user = saveAuthenticatedSessionBundle(data);
+        recordDiagnostic({
+          correlationId,
+          module: 'auth',
+          operation: 'refreshAccessSession',
+          endpoint: '/auth/refresh',
+          method: 'POST',
+          status: res.status,
+          durationMs: Date.now() - startTime,
+          outcome: 'success'
+        });
+        return { ok: true, outcome: 'success', user };
       }
-      clearLocalUserData();
-      return null;
-    } catch (_) {
-      return null;
+
+      notifySessionState('temporarily_offline', { correlationId, detail: 'Empty refresh payload' });
+      return { ok: false, outcome: 'transient_error', status: res.status, user: null };
+    } catch (err) {
+      clearTimeout(timer);
+      const timedOut = err?.name === 'AbortError';
+      notifySessionState('temporarily_offline', { correlationId, timedOut });
+      recordDiagnostic({
+        correlationId,
+        module: 'auth',
+        operation: 'refreshAccessSession',
+        endpoint: '/auth/refresh',
+        method: 'POST',
+        durationMs: Date.now() - startTime,
+        timedOut,
+        outcome: 'network_error',
+        detail: err?.message || 'Refresh network failure'
+      });
+      return { ok: false, outcome: 'transient_error', timedOut, error: err, user: null };
     } finally {
       refreshInFlight = null;
     }
   })();
 
   return refreshInFlight;
+}
+
+export async function refreshAccessSession() {
+  const outcome = await refreshAccessSessionDetailed();
+  return outcome?.ok ? outcome.user : null;
 }
 
 async function request(endpoint, options = {}) {
@@ -165,44 +335,99 @@ async function request(endpoint, options = {}) {
   const baseUrl = getApiBaseUrl();
   const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
   const url = `${baseUrl}${cleanEndpoint}`;
+  const method = (options.method || 'GET').toUpperCase();
+  const moduleName = options.moduleName || cleanEndpoint.split('/').filter(Boolean)[0] || 'api';
+  const correlationId = options.correlationId || createCorrelationId('req');
   const token = getAuthToken();
   const authHeader = token ? { 'Authorization': `Bearer ${token}` } : {};
 
+  const {
+    timeoutMs: customTimeoutMs,
+    signal: externalSignal,
+    _retriedAfterRefresh,
+    moduleName: _ignoredModuleName,
+    correlationId: _ignoredCorrId,
+    ...fetchOptions
+  } = options;
+
+  const timeoutMs = resolveRequestTimeoutMs(cleanEndpoint, method, customTimeoutMs);
+  const timeoutController = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    timeoutController.abort(new Error(`Request timeout after ${timeoutMs}ms`));
+  }, timeoutMs);
+
+  const composed = composeAbortSignals([externalSignal, timeoutController.signal]);
+
   const config = {
+    ...fetchOptions,
+    method,
     headers: {
       'Content-Type': 'application/json',
       ...authHeader,
-      ...options.headers
+      ...fetchOptions.headers
     },
-    ...options
+    signal: composed.signal
   };
+
+  const startTime = Date.now();
 
   try {
     const res = await fetch(url, config);
+    clearTimeout(timer);
+    composed.cleanup();
+
     if (!res.ok) {
       if (
         res.status === 401 &&
-        !options._retriedAfterRefresh &&
+        !_retriedAfterRefresh &&
         !cleanEndpoint.startsWith('/auth/') &&
         getRefreshToken()
       ) {
-        const refreshed = await refreshAccessSession();
-        if (refreshed) {
-          return await request(cleanEndpoint, { ...options, _retriedAfterRefresh: true });
+        const refreshOutcome = await refreshAccessSessionDetailed();
+        if (refreshOutcome.ok) {
+          return await request(cleanEndpoint, { ...options, _retriedAfterRefresh: true, correlationId });
+        }
+        if (refreshOutcome.outcome === 'transient_error') {
+          // Transient outage while refreshing: keep session alive and let module recover cleanly!
+          throw createTypedRequestError('Connection interrupted while verifying session. Your account is still signed in.', {
+            status: 503,
+            code: 'TEMP_OFFLINE',
+            isTransientSessionError: true,
+            correlationId
+          });
         }
       }
 
       const errorData = await res.json().catch(() => ({}));
-      const err = new Error(errorData.error || `HTTP error ${res.status}`);
-      err.status = res.status;
+      const err = createTypedRequestError(errorData.error || `HTTP error ${res.status}`, {
+        status: res.status,
+        correlationId
+      });
       if (errorData.code) err.code = errorData.code;
       if (errorData.email) err.email = errorData.email;
       if (errorData.existingProviders) err.existingProviders = errorData.existingProviders;
       if (errorData.pendingLinkToken) err.pendingLinkToken = errorData.pendingLinkToken;
 
-      if (res.status === 401) {
-        clearLocalUserData();
-        if (!cleanEndpoint.startsWith('/auth/') && typeof window !== 'undefined') {
+      recordDiagnostic({
+        correlationId,
+        module: moduleName,
+        operation: 'http_error',
+        endpoint: cleanEndpoint,
+        method,
+        status: res.status,
+        durationMs: Date.now() - startTime,
+        outcome: 'http_error',
+        detail: err.message
+      });
+
+      // Only redirect on confirmed invalid/revoked auth session (401 on non-auth routes when refresh is absent or revoked)
+      if (res.status === 401 && !cleanEndpoint.startsWith('/auth/')) {
+        err.isAuthRevoked = true;
+        clearAuthTokensOnly();
+        notifySessionState('reauthentication_required', { status: 401, endpoint: cleanEndpoint, correlationId });
+        if (typeof window !== 'undefined') {
           if (window.scriptoraRouter?.navigate) {
             window.scriptoraRouter.navigate('/auth', true);
           } else if (window.location && !window.location.pathname.endsWith('/auth')) {
@@ -212,11 +437,101 @@ async function request(endpoint, options = {}) {
       }
       throw err;
     }
-    return await res.json();
-  } catch (err) {
-    if (shouldFallbackToOfflineCache(err)) {
-      console.warn(`API call ${endpoint} unreachable, network fallback check:`, err.message);
+
+    let parsed;
+    try {
+      parsed = await res.json();
+    } catch (parseErr) {
+      recordDiagnostic({
+        correlationId,
+        module: moduleName,
+        operation: 'json_parse',
+        endpoint: cleanEndpoint,
+        method,
+        status: res.status,
+        durationMs: Date.now() - startTime,
+        outcome: 'parse_error',
+        detail: parseErr?.message || 'Malformed JSON response'
+      });
+      throw createTypedRequestError('Unable to read response from server. Your account is still signed in.', {
+        status: res.status,
+        isParseError: true,
+        correlationId
+      });
     }
+
+    // If any authenticated backend call succeeded while previously temporarily offline, restore authenticated state
+    if (!cleanEndpoint.startsWith('/auth/') && getAuthToken()) {
+      const cached = getCachedUserSafely();
+      if (cached) {
+        notifySessionState('authenticated', { user: cached, recoveredFromOffline: true });
+      }
+    }
+
+    recordDiagnostic({
+      correlationId,
+      module: moduleName,
+      operation: 'http_ok',
+      endpoint: cleanEndpoint,
+      method,
+      status: res.status,
+      durationMs: Date.now() - startTime,
+      outcome: 'success'
+    });
+    return parsed;
+  } catch (err) {
+    clearTimeout(timer);
+    composed.cleanup();
+
+    const wasCallerAborted = Boolean(externalSignal?.aborted);
+    const isAbort = err?.name === 'AbortError' || timedOut || wasCallerAborted;
+    if (isAbort && !err.isTimeout && !err.isAborted) {
+      if (timedOut) {
+        err = createTypedRequestError('Request timed out. Your account is still signed in.', {
+          isTimeout: true,
+          isTransientSessionError: true,
+          correlationId
+        });
+      } else {
+        err = createTypedRequestError('Request cancelled during navigation.', {
+          isAborted: true,
+          correlationId
+        });
+      }
+    } else if (!err.status && !err.isParseError && !err.isAuthRevoked) {
+      err.isNetworkError = true;
+      err.isTransientSessionError = true;
+    }
+
+    if (err.isNetworkError || err.isTimeout) {
+      if (getCachedUserSafely() && (getAuthToken() || getRefreshToken())) {
+        notifySessionState('temporarily_offline', { endpoint: cleanEndpoint, correlationId, timedOut: Boolean(err.isTimeout) });
+      }
+      recordDiagnostic({
+        correlationId,
+        module: moduleName,
+        operation: err.isTimeout ? 'timeout' : 'network_failure',
+        endpoint: cleanEndpoint,
+        method,
+        durationMs: Date.now() - startTime,
+        timedOut: Boolean(err.isTimeout),
+        aborted: Boolean(err.isAborted),
+        outcome: err.isTimeout ? 'timeout' : 'network_error',
+        detail: err?.message
+      });
+    } else if (err.isAborted) {
+      recordDiagnostic({
+        correlationId,
+        module: moduleName,
+        operation: 'aborted',
+        endpoint: cleanEndpoint,
+        method,
+        durationMs: Date.now() - startTime,
+        aborted: true,
+        outcome: 'aborted'
+      });
+    }
+
     throw err;
   }
 }
@@ -234,46 +549,72 @@ export async function getCurrentUser() {
   const rt = getRefreshToken();
   if (!token && !rt) {
     clearLocalUserData();
+    notifySessionState('unauthenticated');
     return null;
   }
   if (!token && rt) {
-    return await refreshAccessSession();
+    const refreshOutcome = await refreshAccessSessionDetailed();
+    if (refreshOutcome.ok) return refreshOutcome.user;
+    if (refreshOutcome.outcome === 'transient_error') {
+      const cached = getCachedUserSafely();
+      if (cached) {
+        notifySessionState('temporarily_offline', { user: cached });
+        return cached;
+      }
+    }
+    return null;
   }
   try {
-    const data = await request('/auth/me');
+    const data = await request('/auth/me', { moduleName: 'auth' });
     if (data && 'user' in data) {
       if (data.user && data.user.id) {
         localStorage.setItem('scriptora_user', JSON.stringify(data.user));
+        notifySessionState('authenticated', { user: data.user });
         return data.user;
       }
     }
     if (rt) {
-      const refreshed = await refreshAccessSession();
-      if (refreshed) return refreshed;
+      const refreshOutcome = await refreshAccessSessionDetailed();
+      if (refreshOutcome.ok) return refreshOutcome.user;
+      if (refreshOutcome.outcome === 'transient_error') {
+        const cached = getCachedUserSafely();
+        if (cached) {
+          notifySessionState('temporarily_offline', { user: cached });
+          return cached;
+        }
+      }
     }
-    clearLocalUserData();
+    clearAuthTokensOnly();
+    notifySessionState('reauthentication_required');
     return null;
   } catch (err) {
-    if (err?.status === 401 || err?.status === 403 || !shouldFallbackToOfflineCache(err)) {
+    if (err?.status === 401 || err?.status === 403) {
       if (rt) {
-        const refreshed = await refreshAccessSession();
-        if (refreshed) return refreshed;
+        const refreshOutcome = await refreshAccessSessionDetailed();
+        if (refreshOutcome.ok) return refreshOutcome.user;
+        if (refreshOutcome.outcome === 'transient_error') {
+          const cached = getCachedUserSafely();
+          if (cached) {
+            notifySessionState('temporarily_offline', { user: cached });
+            return cached;
+          }
+        }
       }
-      clearLocalUserData();
+      clearAuthTokensOnly();
+      notifySessionState('reauthentication_required');
       return null;
     }
-    const payload = decodeJwtPayloadClientSide(token);
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (!payload || !payload.sub || !payload.exp || payload.exp <= nowSec) {
-      clearLocalUserData();
-      return null;
-    }
-    const saved = localStorage.getItem('scriptora_user');
-    if (saved) {
-      try {
-        const u = JSON.parse(saved);
-        if (u && u.id === payload.sub) return u;
-      } catch {}
+
+    // Transient network disconnect, timeout, 5xx, or parse error:
+    // Keep signed-in user session intact instead of logging out!
+    const cached = getCachedUserSafely();
+    if (cached && (rt || token)) {
+      const payload = token ? decodeJwtPayloadClientSide(token) : null;
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (rt || (payload && payload.sub === cached.id && payload.exp > nowSec)) {
+        notifySessionState('temporarily_offline', { user: cached });
+        return cached;
+      }
     }
     return null;
   }
@@ -563,6 +904,7 @@ export async function signOut() {
     window.google?.accounts?.id?.disableAutoSelect?.();
   } catch (_) {}
   clearLocalUserData();
+  notifySessionState('signed_out');
   return { success: true };
 }
 
@@ -592,6 +934,7 @@ export async function deleteAccount(confirmation) {
     window.google?.accounts?.id?.disableAutoSelect?.();
   } catch (_) {}
   clearLocalUserData();
+  notifySessionState('signed_out');
   return res;
 }
 
@@ -3475,7 +3818,7 @@ export async function downloadStoryboardImage(imageUrl, options = {}) {
   } else if (!blob) {
     // 2. Direct HTTP or asset path fetch
     try {
-      const res = await fetch(resolved, { mode: 'cors' });
+      const res = await fetchExternalWithTimeout(resolved, { mode: 'cors' }, 15000);
       if (res.ok) {
         blob = await res.blob();
       }
@@ -3488,7 +3831,7 @@ export async function downloadStoryboardImage(imageUrl, options = {}) {
       try {
         const freshUrl = await getStoryboardSignedUrl(scriptId, storagePath);
         if (freshUrl) {
-          const res = await fetch(freshUrl, { mode: 'cors' });
+          const res = await fetchExternalWithTimeout(freshUrl, { mode: 'cors' }, 15000);
           if (res.ok) {
             blob = await res.blob();
           }
@@ -3505,7 +3848,7 @@ export async function downloadStoryboardImage(imageUrl, options = {}) {
         const authHeader = token ? { 'Authorization': `Bearer ${token}` } : {};
         const filenameParam = resolved.split('/').pop();
         const proxyUrl = `${getApiBaseUrl()}/production/${scriptId}/storyboard/download?${storagePath ? `storagePath=${encodeURIComponent(storagePath)}` : `filename=${encodeURIComponent(filenameParam)}`}`;
-        const res = await fetch(proxyUrl, { headers: authHeader });
+        const res = await fetchExternalWithTimeout(proxyUrl, { headers: authHeader }, 15000);
         if (res.ok) {
           blob = await res.blob();
         }
@@ -3589,34 +3932,36 @@ export async function getStoryboard(scriptId, sceneId = 'scene-1') {
     try { cachedSb = sanitizeStoryboard(JSON.parse(cachedRaw)); } catch (_) {}
   }
 
-  // 1. Try Cloud Database (Firestore) if configured
+  // 1. Query authoritative SCRIPTORA backend server first
+  try {
+    const data = await request(`/production/${scriptId}/storyboard?sceneId=${sceneId}`, {
+      moduleName: 'storyboard'
+    });
+    if (data?.storyboard) {
+      safeSetStoredStoryboard(scriptId, sceneId, data.storyboard);
+      if (data.storyboard.sceneId && data.storyboard.sceneId !== sceneId) {
+        safeSetStoredStoryboard(scriptId, data.storyboard.sceneId, data.storyboard);
+      }
+      return sanitizeStoryboard(data.storyboard);
+    }
+  } catch (e) {
+    if (!shouldFallbackToOfflineCache(e) && e?.status !== 404) {
+      throw e;
+    }
+  }
+
+  // 2. Fallback to Cloud Database (Firestore / RTDB) only when backend server is unreachable
   try {
     const cloudSb = await fetchStoryboardFromFirestore(scriptId, sceneId);
     if (cloudSb) {
-      const cloudShots = Array.isArray(cloudSb.shots) ? cloudSb.shots : [];
-      const localShots = Array.isArray(cachedSb?.shots) ? cachedSb.shots : [];
-      if (cloudShots.length >= localShots.length || localShots.length === 0) {
+      const cloudTime = Date.parse(cloudSb.updatedAt || cloudSb.syncedAt || 0) || 0;
+      const localTime = Date.parse(cachedSb?.updatedAt || 0) || 0;
+      if (!cachedSb || cloudTime >= localTime) {
         safeSetStoredStoryboard(scriptId, sceneId, cloudSb);
         return sanitizeStoryboard(cloudSb);
       }
     }
   } catch (_) {}
-
-  // 2. Try SCRIPTORA backend server
-  try {
-    const data = await request(`/production/${scriptId}/storyboard?sceneId=${sceneId}`);
-    if (data?.storyboard) {
-      const serverShots = Array.isArray(data.storyboard.shots) ? data.storyboard.shots : [];
-      const localShots = Array.isArray(cachedSb?.shots) ? cachedSb.shots : [];
-      if (serverShots.length >= localShots.length || localShots.length === 0) {
-        safeSetStoredStoryboard(scriptId, sceneId, data.storyboard);
-        return sanitizeStoryboard(data.storyboard);
-      } else {
-        data.storyboard.shots = localShots;
-        return sanitizeStoryboard(data.storyboard);
-      }
-    }
-  } catch (e) {}
 
   // 3. Fall back to local browser storage
   if (cachedSb) {
@@ -3789,41 +4134,81 @@ export async function deleteStoryboardShot(scriptId, sceneId, shotId) {
   if (!isLocalMode()) {
     try {
       const res = await request(`/production/${scriptId}/storyboard/${sceneId}/shots/${shotId}`, {
-        method: 'DELETE'
+        method: 'DELETE',
+        moduleName: 'storyboard'
       });
       if (res?.success) {
         if (res.storyboard) {
           safeSetStoredStoryboard(scriptId, sceneId, res.storyboard);
-          syncStoryboardToFirestore(scriptId, sceneId, res.storyboard).catch(() => {});
+          if (res.storyboard.sceneId && res.storyboard.sceneId !== sceneId) {
+            safeSetStoredStoryboard(scriptId, res.storyboard.sceneId, res.storyboard);
+          }
+          await syncStoryboardToFirestore(scriptId, res.storyboard.sceneId || sceneId, res.storyboard).catch(() => {});
         }
+        recordDiagnostic({
+          module: 'storyboard',
+          operation: 'deleteStoryboardShot',
+          endpoint: `/production/${scriptId}/storyboard/${sceneId}/shots/${shotId}`,
+          method: 'DELETE',
+          status: 200,
+          outcome: 'success'
+        });
         return res;
       }
-    } catch (e) {}
+    } catch (e) {
+      if (!shouldFallbackToOfflineCache(e) && e?.status !== 404) {
+        throw e;
+      }
+    }
   }
 
-  const sb = await getStoryboard(scriptId, sceneId);
-  const idx = sb.shots.findIndex(s => s.id === shotId);
+  let sb = await getStoryboard(scriptId, sceneId);
+  let targetSceneId = sb.sceneId || sceneId;
+  let idx = (sb.shots || []).findIndex(s => s.id === shotId);
+  if (idx === -1 && isLocalMode()) {
+    const allLocalSbs = await localRepo.getStoryboards(scriptId);
+    const matchingSb = allLocalSbs.find(s => Array.isArray(s.shots) && s.shots.some(sh => sh.id === shotId));
+    if (matchingSb) {
+      sb = matchingSb;
+      targetSceneId = matchingSb.sceneId || sceneId;
+      idx = sb.shots.findIndex(s => s.id === shotId);
+    }
+  }
   if (idx !== -1) {
     const [removed] = sb.shots.splice(idx, 1);
+    const cleanRemoved = { ...removed };
+    delete cleanRemoved.isDeleted;
+    delete cleanRemoved.deletedAt;
+    if (cleanRemoved.blobId && (!cleanRemoved.imageUrl || String(cleanRemoved.imageUrl).startsWith('blob:'))) {
+      cleanRemoved.imageUrl = `idb-blob://${cleanRemoved.blobId}`;
+    } else if (typeof cleanRemoved.imageUrl === 'string' && cleanRemoved.imageUrl.startsWith('blob:')) {
+      cleanRemoved.imageUrl = localRepo.canonicalizeBlobUri(cleanRemoved.imageUrl);
+    }
     sb.shots.forEach((s, i) => { s.order = i + 1; });
     sb.updatedAt = new Date().toISOString();
     if (isLocalMode()) {
       const bin = await localRepo.getStoryboardRecycleBin(scriptId);
       const binEntry = {
-        id: `bin-shot-${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        id: `bin-shot-${cleanRemoved.id || Date.now()}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
         type: 'shot',
+        itemType: 'shot',
         scriptId,
-        sceneId,
+        sceneId: targetSceneId,
+        originalSceneId: targetSceneId,
         sceneHeading: sb.sceneHeading || `Scene ${sb.sceneNumber || 1}`,
-        shot: removed,
+        shotNumber: cleanRemoved.shotNumber || '',
+        title: cleanRemoved.title || `Shot ${cleanRemoved.shotNumber || ''}`,
+        shot: cleanRemoved,
+        data: cleanRemoved,
         deletedAt: new Date().toISOString()
       };
       await localRepo.saveStoryboardRecycleBin(scriptId, [binEntry, ...bin]);
-      const savedSb = await localRepo.saveStoryboard(scriptId, sceneId, sb);
-      return { success: true, removedId: shotId, storyboard: savedSb };
+      const savedSb = await localRepo.saveStoryboard(scriptId, targetSceneId, sb);
+      recordDiagnostic({ module: 'storyboard', operation: 'deleteStoryboardShot_local', outcome: 'success' });
+      return { success: true, removedId: shotId, storyboard: savedSb, recycleItem: binEntry };
     }
-    safeSetStoredStoryboard(scriptId, sceneId, sb);
-    syncStoryboardToFirestore(scriptId, sceneId, sb).catch(() => {});
+    safeSetStoredStoryboard(scriptId, targetSceneId, sb);
+    await syncStoryboardToFirestore(scriptId, targetSceneId, sb).catch(() => {});
   }
   return { success: true, removedId: shotId, storyboard: sb };
 }
@@ -4472,121 +4857,200 @@ export async function getStoryboardRecycleBin(scriptId) {
   return [];
 }
 
+function localBlobIdReferencedAnywhere(blobId, allStoryboards = [], remainingBin = []) {
+  if (!blobId) return false;
+  const checkShotRefs = (shot) => {
+    if (!shot) return false;
+    if (shot.blobId === blobId) return true;
+    if (localRepo.extractBlobId(shot.imageUrl) === blobId) return true;
+    if (Array.isArray(shot.history)) {
+      return shot.history.some(h => h?.blobId === blobId || localRepo.extractBlobId(h?.previousImageUrl || h?.imageUrl) === blobId);
+    }
+    return false;
+  };
+  for (const sb of (allStoryboards || [])) {
+    if (Array.isArray(sb?.shots) && sb.shots.some(checkShotRefs)) return true;
+  }
+  for (const entry of (remainingBin || [])) {
+    if (entry?.shot && checkShotRefs(entry.shot)) return true;
+    if (entry?.data && checkShotRefs(entry.data)) return true;
+    if (Array.isArray(entry?.shots) && entry.shots.some(checkShotRefs)) return true;
+    if (Array.isArray(entry?.storyboard?.shots) && entry.storyboard.shots.some(checkShotRefs)) return true;
+  }
+  return false;
+}
+
 export async function restoreStoryboardRecycleBinItem(scriptId, itemId) {
   if (isLocalMode()) {
     const bin = await localRepo.getStoryboardRecycleBin(scriptId);
     const target = bin.find(i => i.id === itemId);
     if (!target) return { success: false, error: 'Recycle bin item not found' };
 
-    if (target.type === 'scene' && Array.isArray(target.shots)) {
-      const sb = await getStoryboard(scriptId, target.sceneId);
-      sb.shots = [...(sb.shots || []), ...target.shots];
+    const targetSceneId = target.sceneId || target.originalSceneId || target.storyboard?.sceneId || 'scene-1';
+    const itemType = target.itemType || target.type || (Array.isArray(target.shots) || target.storyboard ? 'scene' : 'shot');
+    let savedStoryboard = null;
+
+    if (itemType === 'scene') {
+      const sb = await getStoryboard(scriptId, targetSceneId);
+      const rawShots = Array.isArray(target.shots)
+        ? target.shots
+        : (Array.isArray(target.storyboard?.shots) ? target.storyboard.shots : (Array.isArray(target.data?.shots) ? target.data.shots : []));
+      const mergedMap = new Map((sb.shots || []).map(s => [s.id, s]));
+      for (const s of rawShots) {
+        const clean = { ...s };
+        delete clean.isDeleted;
+        delete clean.deletedAt;
+        clean.restoredAt = new Date().toISOString();
+        if (!clean.id) clean.id = `shot-${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        mergedMap.set(clean.id, clean);
+      }
+      sb.shots = Array.from(mergedMap.values()).map((s, idx) => ({ ...s, order: idx + 1 }));
+      savedStoryboard = await saveStoryboard(scriptId, sb);
+    } else if (target.shot || target.data) {
+      const sb = await getStoryboard(scriptId, targetSceneId);
+      const cleanShot = { ...(target.shot || target.data) };
+      delete cleanShot.isDeleted;
+      delete cleanShot.deletedAt;
+      cleanShot.restoredAt = new Date().toISOString();
+      cleanShot.updatedAt = cleanShot.restoredAt;
+      if (!cleanShot.id) {
+        cleanShot.id = `shot-${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      }
+      if (cleanShot.blobId && (!cleanShot.imageUrl || String(cleanShot.imageUrl).startsWith('blob:'))) {
+        cleanShot.imageUrl = `idb-blob://${cleanShot.blobId}`;
+      }
+      const existingIdx = (sb.shots || []).findIndex(s => s.id === cleanShot.id);
+      if (existingIdx !== -1) {
+        sb.shots[existingIdx] = cleanShot;
+      } else {
+        sb.shots = [...(sb.shots || []), cleanShot];
+      }
       sb.shots.forEach((s, idx) => { s.order = idx + 1; });
-      await saveStoryboard(scriptId, sb);
-    } else if (target.shot) {
-      const sb = await getStoryboard(scriptId, target.sceneId || 'scene-1');
-      sb.shots = [...(sb.shots || []), target.shot];
-      sb.shots.forEach((s, idx) => { s.order = idx + 1; });
-      await saveStoryboard(scriptId, sb);
+      savedStoryboard = await saveStoryboard(scriptId, sb);
     }
 
     const remaining = bin.filter(i => i.id !== itemId);
     await localRepo.saveStoryboardRecycleBin(scriptId, remaining);
-    return { success: true };
+    recordDiagnostic({ module: 'storyboard', operation: 'restoreRecycleBinItem_local', outcome: 'success' });
+    return { success: true, storyboard: savedStoryboard, restoredSceneId: targetSceneId };
   }
   const rbKey = getUserStorageKey(`storyboard_rb_${scriptId}`);
-  try {
-    const res = await request(`/production/${scriptId}/storyboard/recycle-bin/restore`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ itemId })
-    });
-    if (res?.success) {
-      const rb = await getStoryboardRecycleBin(scriptId);
-      const filtered = rb.filter(i => i.id !== itemId);
-      localStorage.setItem(rbKey, JSON.stringify(filtered));
-      return res;
+  const res = await request(`/production/${scriptId}/storyboard/recycle-bin/restore`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ itemId }),
+    moduleName: 'storyboard'
+  });
+  if (res?.success) {
+    if (res.storyboard) {
+      const sceneKeyId = res.storyboard.sceneId || 'scene-1';
+      safeSetStoredStoryboard(scriptId, sceneKeyId, res.storyboard);
+      await syncStoryboardToFirestore(scriptId, sceneKeyId, res.storyboard).catch(() => {});
     }
-  } catch (err) {
-    if (!shouldFallbackToOfflineCache(err)) throw err;
+    const cachedRaw = localStorage.getItem(rbKey);
+    if (cachedRaw) {
+      try {
+        const parsed = JSON.parse(cachedRaw);
+        if (Array.isArray(parsed)) {
+          localStorage.setItem(rbKey, JSON.stringify(parsed.filter(i => i.id !== itemId)));
+        }
+      } catch (_) {}
+    }
+    recordDiagnostic({ module: 'storyboard', operation: 'restoreRecycleBinItem', outcome: 'success' });
+    return res;
   }
-  return { success: true };
+  return res || { success: false, error: 'Failed to restore item' };
 }
 
 export async function permanentlyDeleteStoryboardRecycleBinItem(scriptId, itemId) {
   if (isLocalMode()) {
     const bin = await localRepo.getStoryboardRecycleBin(scriptId);
     const target = bin.find(i => i.id === itemId);
-    if (target?.shot) {
-      const bId = target.shot.blobId || localRepo.extractBlobId(target.shot.imageUrl);
-      if (bId) await localRepo.deleteStoryboardBlob(bId);
-    } else if (Array.isArray(target?.shots)) {
-      for (const s of target.shots) {
-        const bId = s?.blobId || localRepo.extractBlobId(s?.imageUrl);
-        if (bId) await localRepo.deleteStoryboardBlob(bId);
-      }
-    }
     const remaining = bin.filter(i => i.id !== itemId);
     await localRepo.saveStoryboardRecycleBin(scriptId, remaining);
+    const allStoryboards = await localRepo.getStoryboards(scriptId);
+
+    const candidateShots = [
+      target?.shot,
+      target?.data,
+      ...(Array.isArray(target?.shots) ? target.shots : []),
+      ...(Array.isArray(target?.storyboard?.shots) ? target.storyboard.shots : [])
+    ].filter(Boolean);
+    for (const s of candidateShots) {
+      const bId = s?.blobId || localRepo.extractBlobId(s?.imageUrl);
+      if (bId && !localBlobIdReferencedAnywhere(bId, allStoryboards, remaining)) {
+        await localRepo.deleteStoryboardBlob(bId);
+      }
+    }
     return { success: true, removedId: itemId };
   }
   const rbKey = getUserStorageKey(`storyboard_rb_${scriptId}`);
-  try {
-    const res = await request(`/production/${scriptId}/storyboard/recycle-bin/${itemId}`, {
-      method: 'DELETE'
-    });
-    if (res?.success) {
-      const rb = await getStoryboardRecycleBin(scriptId);
-      const filtered = rb.filter(i => i.id !== itemId);
-      localStorage.setItem(rbKey, JSON.stringify(filtered));
-      return res;
+  const res = await request(`/production/${scriptId}/storyboard/recycle-bin/${itemId}`, {
+    method: 'DELETE',
+    moduleName: 'storyboard'
+  });
+  if (res?.success) {
+    const cachedRaw = localStorage.getItem(rbKey);
+    if (cachedRaw) {
+      try {
+        const parsed = JSON.parse(cachedRaw);
+        if (Array.isArray(parsed)) {
+          localStorage.setItem(rbKey, JSON.stringify(parsed.filter(i => i.id !== itemId)));
+        }
+      } catch (_) {}
     }
-  } catch (err) {
-    if (!shouldFallbackToOfflineCache(err)) throw err;
+    return res;
   }
-  return { success: true, removedId: itemId };
+  return res || { success: false, error: 'Failed to permanently delete item' };
 }
 
 export async function emptyStoryboardRecycleBin(scriptId) {
   if (isLocalMode()) {
     const bin = await localRepo.getStoryboardRecycleBin(scriptId);
+    await localRepo.saveStoryboardRecycleBin(scriptId, []);
+    const allStoryboards = await localRepo.getStoryboards(scriptId);
     for (const item of bin) {
-      if (item?.shot) {
-        const bId = item.shot.blobId || localRepo.extractBlobId(item.shot.imageUrl);
-        if (bId) await localRepo.deleteStoryboardBlob(bId);
-      } else if (Array.isArray(item?.shots)) {
-        for (const s of item.shots) {
-          const bId = s?.blobId || localRepo.extractBlobId(s?.imageUrl);
-          if (bId) await localRepo.deleteStoryboardBlob(bId);
+      const candidateShots = [
+        item?.shot,
+        item?.data,
+        ...(Array.isArray(item?.shots) ? item.shots : []),
+        ...(Array.isArray(item?.storyboard?.shots) ? item.storyboard.shots : [])
+      ].filter(Boolean);
+      for (const s of candidateShots) {
+        const bId = s?.blobId || localRepo.extractBlobId(s?.imageUrl);
+        if (bId && !localBlobIdReferencedAnywhere(bId, allStoryboards, [])) {
+          await localRepo.deleteStoryboardBlob(bId);
         }
       }
     }
-    await localRepo.saveStoryboardRecycleBin(scriptId, []);
     return { success: true };
   }
   const rbKey = getUserStorageKey(`storyboard_rb_${scriptId}`);
-  try {
-    const res = await request(`/production/${scriptId}/storyboard/recycle-bin/empty`, {
-      method: 'POST'
-    });
-    localStorage.setItem(rbKey, JSON.stringify([]));
-    return res || { success: true };
-  } catch (err) {
-    if (!shouldFallbackToOfflineCache(err)) throw err;
-  }
+  const res = await request(`/production/${scriptId}/storyboard/recycle-bin/empty`, {
+    method: 'POST',
+    moduleName: 'storyboard'
+  });
   localStorage.setItem(rbKey, JSON.stringify([]));
-  return { success: true };
+  return res || { success: true };
 }
 
 export async function deleteStoryboardScene(scriptId, sceneId) {
   if (isLocalMode()) {
     return await localRepo.deleteStoryboardScene(scriptId, sceneId);
   }
-  try {
-    const res = await request(`/production/${scriptId}/storyboard/scenes/${sceneId}/soft-delete`, {
-      method: 'POST'
-    });
-    return res;
-  } catch (_) {}
-  return { success: true, removedId: sceneId };
+  const res = await request(`/production/${scriptId}/storyboard/scenes/${sceneId}/soft-delete`, {
+    method: 'POST',
+    moduleName: 'storyboard'
+  });
+  if (typeof localStorage !== 'undefined') {
+    try { localStorage.removeItem(getUserStorageKey(`storyboard_${scriptId}_${sceneId}`)); } catch (_) {}
+  }
+  await syncStoryboardToFirestore(scriptId, sceneId, {
+    id: `sb-${scriptId}-${sceneId}`,
+    scriptId,
+    sceneId,
+    shots: [],
+    updatedAt: new Date().toISOString()
+  }).catch(() => {});
+  return res;
 }

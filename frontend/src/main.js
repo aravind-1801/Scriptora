@@ -2,6 +2,7 @@ import { store } from './state/store.js';
 import { router } from './router.js';
 import { showToast } from './components/toast.js';
 import { isLocalMode } from './services/dataMode.js';
+import { recordDiagnostic } from './services/diagnostics.js';
 import * as api from './services/api.js';
 
 function renderFatalStorageError(err) {
@@ -46,14 +47,40 @@ async function bootstrap() {
         showToast('Online. Local workspace stays stored on this device; AI frame generation is ready.');
       } else {
         showToast('Back online. Synchronizing changes...');
-        await api.flushPendingCloudSync().catch(() => {});
-        await store.refreshScripts();
-        await store.refreshNotifications();
+        try {
+          await api.flushPendingCloudSync().catch(() => {});
+          if (store.state.currentUser?.id) {
+            await store.refreshScripts().catch(() => {});
+            await store.refreshNotifications().catch(() => {});
+            if (store.state.authStatus === 'temporarily_offline') {
+              store.setState({ authStatus: 'authenticated', authError: null });
+            }
+          }
+        } catch (err) {
+          recordDiagnostic({ module: 'app', operation: 'online_resync', outcome: 'error', detail: err?.message });
+        }
       }
     });
 
     window.addEventListener('offline', () => {
-      showToast('Offline mode active. Edits are saved to IndexedDB on this device.', 'info');
+      if (!isLocalMode() && store.state.currentUser?.id) {
+        store.setState({ authStatus: 'temporarily_offline', authError: 'Connection offline. Working with cached workspace.' });
+      }
+      showToast('Connection interrupted. Your account stays signed in locally.', 'info');
+    });
+
+    window.addEventListener('unhandledrejection', (event) => {
+      const reason = event?.reason;
+      if (reason?.isAborted) {
+        event.preventDefault();
+        return;
+      }
+      recordDiagnostic({
+        module: 'global',
+        operation: 'unhandledrejection',
+        outcome: 'captured',
+        detail: reason?.message || String(reason || 'Unhandled rejection')
+      });
     });
 
     console.log(`Scriptora initialized in ${isLocalMode() ? 'local-first (IndexedDB)' : 'cloud'} mode.`);

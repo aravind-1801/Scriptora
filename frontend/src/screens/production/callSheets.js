@@ -60,7 +60,8 @@ export function renderCallSheetsScreen(fromParam = null, scriptParam = null, csI
   `;
 }
 
-export async function attachCallSheetsEvents(navigate, fromParam = null, scriptParam = null, csIdParam = null) {
+export async function attachCallSheetsEvents(navigate, fromParam = null, scriptParam = null, csIdParam = null, lifecycle = {}) {
+  const modSignal = lifecycle?.signal || window.scriptoraRouter?.getActiveSignal?.();
   const urlParams = new URLSearchParams(window.location.search || '');
   const scripts = store.state.scripts || [];
   const requestedId = cleanScriptParam(scriptParam) || cleanScriptParam(urlParams.get('scriptId')) || cleanScriptParam(store.state.selectedScriptId);
@@ -74,6 +75,21 @@ export async function attachCallSheetsEvents(navigate, fromParam = null, scriptP
   const container = document.getElementById('callsheet-view-container');
   if (!container) return;
 
+  const renderCallSheetsLoadError = (err) => {
+    if (err?.isAborted || modSignal?.aborted || !container.isConnected) return;
+    container.innerHTML = `
+      <div class="bg-white rounded-2xl border border-amber-200 p-6 text-center flex flex-col items-center gap-2">
+        <span class="material-symbols-outlined text-2xl text-amber-500">cloud_off</span>
+        <h3 class="text-sm font-bold text-slate-900">Unable to load this content</h3>
+        <p class="text-xs text-slate-500">Your account is still signed in. ${err?.message || 'Please try again.'}</p>
+        <button type="button" id="btn-retry-callsheets" class="mt-1 px-3.5 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold cursor-pointer">Retry</button>
+      </div>
+    `;
+    document.getElementById('btn-retry-callsheets')?.addEventListener('click', () => {
+      attachCallSheetsEvents(navigate, fromParam, scriptParam, csIdParam, lifecycle);
+    });
+  };
+
   const resolvedScriptId = store.state.activeScript?.id || store.state.selectedScriptId;
   const userRole = isLocalMode()
     ? 'Owner'
@@ -86,7 +102,14 @@ export async function attachCallSheetsEvents(navigate, fromParam = null, scriptP
     // -------------------------------------------------------------------------
     // DEDICATED CALL SHEET EDIT SCREEN & REVISION WORKFLOW
     // -------------------------------------------------------------------------
-    const cs = await api.getProductionCallSheet(scriptId, csId);
+    let cs = null;
+    try {
+      cs = await api.getProductionCallSheet(scriptId, csId);
+    } catch (err) {
+      renderCallSheetsLoadError(err);
+      return;
+    }
+    if (modSignal?.aborted || !container.isConnected) return;
     if (!cs) {
       container.innerHTML = `<div class="p-8 text-center text-rose-500 text-xs">Call sheet not found.</div>`;
       return;
@@ -249,7 +272,14 @@ export async function attachCallSheetsEvents(navigate, fromParam = null, scriptP
     // -------------------------------------------------------------------------
     // 1. CREATE NEW CALL SHEET (SCHEDULE-LINKED VS MANUAL)
     // -------------------------------------------------------------------------
-    const schedule = await api.getProductionSchedule(scriptId);
+    let schedule = [];
+    try {
+      schedule = (await api.getProductionSchedule(scriptId)) || [];
+    } catch (err) {
+      renderCallSheetsLoadError(err);
+      return;
+    }
+    if (modSignal?.aborted || !container.isConnected) return;
 
     container.innerHTML = `
       <div class="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-2xs flex flex-col gap-4">
@@ -378,7 +408,14 @@ export async function attachCallSheetsEvents(navigate, fromParam = null, scriptP
     // -------------------------------------------------------------------------
     // 2. DEDICATED CALL SHEET DETAIL & OWNER PUBLISH WORKSPACE
     // -------------------------------------------------------------------------
-    const cs = await api.getProductionCallSheet(scriptId, csId);
+    let cs = null;
+    try {
+      cs = await api.getProductionCallSheet(scriptId, csId);
+    } catch (err) {
+      renderCallSheetsLoadError(err);
+      return;
+    }
+    if (modSignal?.aborted || !container.isConnected) return;
     if (!cs) {
       container.innerHTML = `<div class="p-8 text-center text-rose-500 text-xs">Call sheet not found.</div>`;
       return;
@@ -586,7 +623,14 @@ export async function attachCallSheetsEvents(navigate, fromParam = null, scriptP
     // -------------------------------------------------------------------------
     // 3. CALL SHEETS MASTER CATALOGUE
     // -------------------------------------------------------------------------
-    const sheets = await api.getProductionCallSheets(scriptId);
+    let sheets = [];
+    try {
+      sheets = (await api.getProductionCallSheets(scriptId)) || [];
+    } catch (err) {
+      renderCallSheetsLoadError(err);
+      return;
+    }
+    if (modSignal?.aborted || !container.isConnected) return;
 
     container.innerHTML = `
       <div class="flex items-center justify-between">

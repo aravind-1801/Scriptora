@@ -64,7 +64,8 @@ export function renderDialogueSidesScreen(fromParam = null, scriptParam = null) 
   `;
 }
 
-export async function attachDialogueSidesEvents(navigate, fromParam = null, scriptParam = null) {
+export async function attachDialogueSidesEvents(navigate, fromParam = null, scriptParam = null, lifecycle = {}) {
+  const modSignal = lifecycle?.signal || window.scriptoraRouter?.getActiveSignal?.();
   const urlParams = new URLSearchParams(window.location.search || '');
   const scripts = store.state.scripts || [];
   const requestedId = cleanScriptParam(scriptParam) || cleanScriptParam(urlParams.get('scriptId')) || cleanScriptParam(store.state.selectedScriptId);
@@ -390,6 +391,7 @@ export async function attachDialogueSidesEvents(navigate, fromParam = null, scri
   }
 
   await loadScriptDialogue();
+  if (modSignal?.aborted || (contentArea && !contentArea.isConnected)) return;
   renderFilters();
   renderContent();
 }

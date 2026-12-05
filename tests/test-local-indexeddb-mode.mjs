@@ -374,6 +374,33 @@ assert.ok(restoredScripts.some(s => s.title === 'DEVICE A TEST'), 'Restored back
 const restoredSb = await api.getStoryboard(created.id, 'scene-1');
 assert.ok(localRepo.resolveBlobUriSync(restoredSb.shots[0].imageUrl).startsWith('blob:mock-origin/'), 'Restored backup must rehydrate image Blob');
 
+// Test 7B: Local Mode Recycle Bin Delete -> Restore -> Delete again (x5) -> Permanent Delete
+const localShotId = restoredSb.shots[0].id;
+const localBlobId = restoredSb.shots[0].blobId;
+for (let cycle = 1; cycle <= 5; cycle++) {
+  const d = await api.deleteStoryboardShot(created.id, 'scene-1', localShotId);
+  assert.equal(d.success, true, `Local soft delete cycle ${cycle} must succeed`);
+  assert.equal((await api.getStoryboard(created.id, 'scene-1')).shots.length, 0, `Cycle ${cycle}: storyboard shots must be empty`);
+  const rb = await api.getStoryboardRecycleBin(created.id);
+  assert.equal(rb.length, 1, `Cycle ${cycle}: Recycle Bin must hold 1 item`);
+  assert.equal(rb[0].itemType, 'shot', `Cycle ${cycle}: Recycle Bin item must expose itemType=shot`);
+  // Binary Blob MUST stay intact while in Recycle Bin!
+  assert.ok(await localRepo.getStoryboardBlobRecord(localBlobId), `Cycle ${cycle}: Blob must remain recoverable in Recycle Bin`);
+  const r = await api.restoreStoryboardRecycleBinItem(created.id, rb[0].id);
+  assert.equal(r.success, true, `Cycle ${cycle}: Restore must succeed`);
+  const afterRestore = await api.getStoryboard(created.id, 'scene-1');
+  assert.equal(afterRestore.shots.length, 1, `Cycle ${cycle}: Shot must return to storyboard`);
+  assert.equal(afterRestore.shots[0].id, localShotId, `Cycle ${cycle}: Restored shot must retain canonical shot ID`);
+  assert.ok(localRepo.resolveBlobUriSync(afterRestore.shots[0].imageUrl).startsWith('blob:mock-origin/'), `Cycle ${cycle}: Restored shot Blob must resolve`);
+}
+// Final delete after 5th restoration + permanent delete
+await api.deleteStoryboardShot(created.id, 'scene-1', localShotId);
+const finalBin = await api.getStoryboardRecycleBin(created.id);
+assert.equal(finalBin.length, 1);
+await api.permanentlyDeleteStoryboardRecycleBinItem(created.id, finalBin[0].id);
+assert.equal((await api.getStoryboardRecycleBin(created.id)).length, 0, 'Recycle bin must be empty after permanent delete');
+assert.equal(await localRepo.getStoryboardBlobRecord(localBlobId), null, 'Unreferenced Blob must be purged on permanent delete');
+
 // Test 8: deleteAccount in local mode clears workspace and marks session signed out -> /auth gate
 await api.deleteAccount('DELETE MY ACCOUNT');
 assert.equal(localRepo.isLocalSignedOutSync(), true, 'deleteAccount must mark local session signed out');

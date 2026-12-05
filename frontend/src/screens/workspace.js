@@ -367,18 +367,23 @@ export function attachWorkspaceEvents(navigate) {
     };
   });
 
-  window.addEventListener('scroll', () => {
+  const onWindowScroll = () => {
     if (activeScriptMoreBtn && menuPopover && !menuPopover.classList.contains('hidden')) {
       positionPopup(activeScriptMoreBtn, menuPopover, { placement: 'bottom-end', offset: 4 });
     }
-  }, { passive: true });
-
-  window.onclick = (e) => {
+  };
+  const onDocClick = (e) => {
     if (!e.target.closest('#script-menu-popover') && !e.target.closest('.script-more-btn')) {
       menuPopover?.classList.add('hidden');
       activeScriptMoreBtn = null;
     }
   };
+  window.addEventListener('scroll', onWindowScroll, { passive: true });
+  document.addEventListener('click', onDocClick);
+  window.scriptoraRouter?.registerCleanup?.(() => {
+    window.removeEventListener('scroll', onWindowScroll);
+    document.removeEventListener('click', onDocClick);
+  });
 
   // Popover Actions
   document.getElementById('menu-opt-open')?.addEventListener('click', () => {

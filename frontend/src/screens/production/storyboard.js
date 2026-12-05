@@ -1711,6 +1711,10 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
   }
 
   async function reloadScenesList() {
+    if (isStandalone) {
+      await loadStoryboardData();
+      return;
+    }
     try {
       const fetchedScenes = await api.getProductionScenes(scriptId);
       allScenes = fetchedScenes || [];
@@ -1739,10 +1743,22 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
     if (!container) return;
 
     try {
-      const items = await api.getStoryboardRecycleBin(scriptId);
+      const rawItems = await api.getStoryboardRecycleBin(scriptId);
+      const items = (Array.isArray(rawItems) ? rawItems : []).map(item => {
+        const itemType = item.itemType || item.type || (item.storyboard || Array.isArray(item.shots) ? 'scene' : 'shot');
+        const shotObj = item.shot || item.data || {};
+        const sceneObj = item.storyboard || item.data || {};
+        return {
+          ...item,
+          _normalizedType: itemType,
+          _shotObj: shotObj,
+          _sceneObj: sceneObj
+        };
+      });
+
       const allCount = items.length;
-      const shotCount = items.filter(i => i.itemType === 'shot').length;
-      const sceneCount = items.filter(i => i.itemType === 'scene').length;
+      const shotCount = items.filter(i => i._normalizedType === 'shot').length;
+      const sceneCount = items.filter(i => i._normalizedType === 'scene').length;
 
       const cAll = document.getElementById('rb-count-all');
       const cShots = document.getElementById('rb-count-shots');
@@ -1752,8 +1768,8 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
       if (cScenes) cScenes.textContent = sceneCount;
 
       const filtered = items.filter(item => {
-        if (activeRecycleFilter === 'shots') return item.itemType === 'shot';
-        if (activeRecycleFilter === 'scenes') return item.itemType === 'scene';
+        if (activeRecycleFilter === 'shots') return item._normalizedType === 'shot';
+        if (activeRecycleFilter === 'scenes') return item._normalizedType === 'scene';
         return true;
       });
 
@@ -1769,17 +1785,26 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
       }
 
       container.innerHTML = filtered.map(item => {
-        const isScene = item.itemType === 'scene';
-        const title = isScene ? `Scene: ${item.data?.sceneHeading || item.title || 'Scene'}` : (item.title || `Shot ${item.shotNumber || ''}`);
-        const subtitle = isScene ? `${item.data?.shots?.length || 0} shots included` : `Original Scene: ${item.originalSceneId || 'Scene'}`;
+        const isScene = item._normalizedType === 'scene';
+        const shotObj = item._shotObj;
+        const sceneObj = item._sceneObj;
+        const shotNum = shotObj?.shotNumber || item.shotNumber || '';
+        const title = isScene
+          ? `Scene: ${item.sceneHeading || sceneObj?.sceneHeading || item.title || 'Scene'}`
+          : (item.title || shotObj?.title || `Shot ${shotNum || ''}`);
+        const sceneShotCount = Array.isArray(sceneObj?.shots) ? sceneObj.shots.length : (Array.isArray(item.shots) ? item.shots.length : 0);
+        const subtitle = isScene
+          ? `${sceneShotCount} shots included`
+          : `Original Scene: ${item.originalSceneId || item.sceneId || item.sceneHeading || 'Scene'}`;
         const dateStr = item.deletedAt ? new Date(item.deletedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-        const thumb = !isScene && item.data?.imageUrl ? item.data.imageUrl : null;
+        const rawThumb = !isScene ? (shotObj?.imageUrl || item.data?.imageUrl || null) : null;
+        const thumb = rawThumb ? resolveAssetUrl(rawThumb, shotNum) : null;
 
         return `
           <div class="flex items-center justify-between p-2.5 rounded-xl border border-slate-200 bg-white hover:border-slate-300 transition-colors gap-2.5">
             <div class="flex items-center gap-2.5 min-w-0">
               <div class="w-10 h-10 rounded-lg bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0 overflow-hidden text-slate-500">
-                ${thumb ? `<img src="${thumb}" alt="" class="w-full h-full object-cover" />` : (isScene ? '<span class="material-symbols-outlined text-lg text-blue-600">movie_filter</span>' : '<span class="material-symbols-outlined text-lg text-slate-400">crop_original</span>')}
+                ${thumb ? `<img src="${thumb}" alt="" onerror="this.onerror=null;this.src='${NEUTRAL_STORYBOARD_FALLBACK_SVG}';" class="w-full h-full object-cover" />` : (isScene ? '<span class="material-symbols-outlined text-lg text-blue-600">movie_filter</span>' : '<span class="material-symbols-outlined text-lg text-slate-400">crop_original</span>')}
               </div>
               <div class="min-w-0">
                 <div class="flex items-center gap-1.5">
@@ -1805,30 +1830,42 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
 
       container.querySelectorAll('.rb-item-restore').forEach(btn => {
         btn.onclick = async () => {
+          if (btn.disabled) return;
+          btn.disabled = true;
           const itemId = btn.getAttribute('data-item-id');
           try {
-            await api.restoreStoryboardRecycleBinItem(scriptId, itemId);
+            const res = await api.restoreStoryboardRecycleBinItem(scriptId, itemId);
+            if (res?.success === false) {
+              throw new Error(res.error || 'Failed to restore item');
+            }
+            if (res?.storyboard?.sceneId && (!currentSceneId || currentSceneId === res.storyboard.sceneId)) {
+              currentSceneId = res.storyboard.sceneId;
+            }
             showToast('Item restored successfully');
             await renderRecycleBinItems();
             await updateRecycleBinBadge();
             await reloadScenesList();
           } catch (err) {
-            showToast('Failed to restore item');
+            btn.disabled = false;
+            showToast(err?.message || 'Failed to restore item');
           }
         };
       });
 
       container.querySelectorAll('.rb-item-delete').forEach(btn => {
         btn.onclick = async () => {
+          if (btn.disabled) return;
           const itemId = btn.getAttribute('data-item-id');
           if (!confirm('Permanently delete this item? This action cannot be undone.')) return;
+          btn.disabled = true;
           try {
             await api.permanentlyDeleteStoryboardRecycleBinItem(scriptId, itemId);
             showToast('Item permanently deleted');
             await renderRecycleBinItems();
             await updateRecycleBinBadge();
           } catch (err) {
-            showToast('Failed to delete item');
+            btn.disabled = false;
+            showToast(err?.message || 'Failed to delete item');
           }
         };
       });
@@ -2601,8 +2638,10 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
       if (e.key === 'ArrowRight' && lbNext) lbNext.click();
     }
   };
-  document.removeEventListener('keydown', keyHandler);
   document.addEventListener('keydown', keyHandler);
+  window.scriptoraRouter?.registerCleanup?.(() => {
+    document.removeEventListener('keydown', keyHandler);
+  });
 
 
   // =========================================================================
@@ -3583,15 +3622,31 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
   // 3. ASYNC INITIALIZATION & DATA LOADING
   // =========================================================================
 
+  let sbLoadGeneration = 0;
+
   async function loadStoryboardData() {
     if (!viewContainer) return;
+    const reqGen = ++sbLoadGeneration;
+    const modSignal = window.scriptoraRouter?.getActiveSignal?.();
     viewContainer.innerHTML = `<div class="p-16 text-center text-slate-400 text-xs">Loading storyboard shots...</div>`;
 
     try {
-      currentStoryboard = await api.getStoryboard(scriptId, currentSceneId);
+      const sb = await api.getStoryboard(scriptId, currentSceneId);
+      if (reqGen !== sbLoadGeneration || modSignal?.aborted || !viewContainer.isConnected) return;
+      currentStoryboard = sb;
     } catch (err) {
+      if (reqGen !== sbLoadGeneration || err?.isAborted || modSignal?.aborted || !viewContainer.isConnected) return;
       console.error(err);
-      currentStoryboard = { sceneId: currentSceneId, shots: [] };
+      viewContainer.innerHTML = `
+        <div class="bg-white rounded-2xl border border-amber-200 p-8 text-center flex flex-col items-center gap-2">
+          <span class="material-symbols-outlined text-2xl text-amber-500">cloud_off</span>
+          <h4 class="font-heading font-bold text-sm text-slate-900">Unable to load this content</h4>
+          <p class="text-xs text-slate-500">Your account is still signed in. ${err?.message || 'Please retry loading the storyboard.'}</p>
+          <button type="button" id="btn-retry-storyboard" class="mt-1 px-3.5 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold cursor-pointer">Retry</button>
+        </div>
+      `;
+      document.getElementById('btn-retry-storyboard')?.addEventListener('click', () => loadStoryboardData());
+      return;
     }
 
     updateSceneContextUI();
@@ -4258,22 +4313,35 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
     }
   }
 
+  const deletingShotIds = new Set();
+
   async function deleteShot(shotId) {
-    if (!shotId) return;
+    if (!shotId || deletingShotIds.has(shotId)) return;
     const shot = currentStoryboard?.shots?.find(s => s.id === shotId);
     const label = shot ? `Shot ${shot.shotNumber}` : 'this shot';
     if (!confirm(`Move ${label} to the Storyboard Recycle Bin?`)) return;
 
+    deletingShotIds.add(shotId);
     try {
-      await api.deleteStoryboardShot(scriptId, currentSceneId, shotId);
+      const targetSceneId = currentStoryboard?.sceneId || currentSceneId;
+      const res = await api.deleteStoryboardShot(scriptId, targetSceneId, shotId);
+      sequenceSelectedShotIds.delete(shotId);
+      if (activeEditingShotId === shotId) {
+        activeEditingShotId = null;
+      }
+      if (res?.storyboard) {
+        currentStoryboard = res.storyboard;
+      }
       showToast(`${label} moved to Recycle Bin`);
       if (inspectorModal && !inspectorModal.classList.contains('hidden')) {
         closeModal(inspectorModal);
       }
       await updateRecycleBinBadge();
-      loadStoryboardData();
+      await loadStoryboardData();
     } catch (err) {
-      showToast('Failed to delete shot');
+      showToast(err?.message || 'Failed to delete shot');
+    } finally {
+      deletingShotIds.delete(shotId);
     }
   }
 
@@ -4621,8 +4689,11 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
       ];
     }
 
-    // Populate scene dropdown
+    // Populate scene dropdown & synchronize currentSceneId with actual first scene when default isn't matched
     if (sceneSelect && allScenes.length) {
+      if (!isStandalone && !allScenes.some(s => s.id === currentSceneId)) {
+        currentSceneId = allScenes[0].id;
+      }
       sceneSelect.innerHTML = allScenes.map(s => `
         <option value="${s.id}" ${s.id === currentSceneId ? 'selected' : ''}>
           ${isStandalone ? 'Prompt Board (No Screenplay Required)' : `Scene ${s.sceneNumber}: ${s.heading}`}

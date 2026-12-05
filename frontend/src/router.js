@@ -1,6 +1,7 @@
-import { store } from './state/store.js';
+import { store, isSessionUsableStatus } from './state/store.js';
 import { isLocalMode } from './services/dataMode.js';
 import { hasLocalAuthenticatedSessionSync } from './services/localRepository.js';
+import { recordDiagnostic } from './services/diagnostics.js';
 import { renderHeader } from './components/header.js';
 import { renderBottomNav, updateBottomNav } from './components/bottomNav.js';
 import { renderAuthScreen, attachAuthEvents } from './screens/auth.js';
@@ -22,7 +23,7 @@ import { renderCallSheetsScreen, attachCallSheetsEvents } from './screens/produc
 import { renderDialogueSidesScreen, attachDialogueSidesEvents } from './screens/production/dialogueSides.js';
 import { renderScheduleScreen, attachScheduleEvents } from './screens/production/schedule.js';
 import { renderStoryboardScreen, attachStoryboardEvents } from './screens/production/storyboard.js';
-import { unlockBodyScroll, closeModal } from './utils/popupPosition.js';
+import { unlockBodyScroll, closeModal, pruneDetachedModals } from './utils/popupPosition.js';
 
 
 class Router {
@@ -35,6 +36,36 @@ class Router {
     this.backHandlers = [];
     this.scrollPositions = {};
     this.historyIndex = 0;
+    this.activeModuleController = null;
+    this.moduleCleanups = [];
+  }
+
+  registerCleanup(fn) {
+    if (typeof fn !== 'function') return () => {};
+    this.moduleCleanups.push(fn);
+    return () => {
+      const idx = this.moduleCleanups.indexOf(fn);
+      if (idx !== -1) this.moduleCleanups.splice(idx, 1);
+    };
+  }
+
+  getActiveSignal() {
+    return this.activeModuleController ? this.activeModuleController.signal : undefined;
+  }
+
+  cleanupActiveModule() {
+    if (this.activeModuleController) {
+      try {
+        this.activeModuleController.abort(new Error('Navigated away from module'));
+      } catch (_) {}
+      this.activeModuleController = null;
+    }
+    if (Array.isArray(this.moduleCleanups) && this.moduleCleanups.length > 0) {
+      for (const fn of this.moduleCleanups) {
+        try { fn(); } catch (_) {}
+      }
+      this.moduleCleanups = [];
+    }
   }
 
   clearHistory() {
@@ -416,12 +447,13 @@ class Router {
     }
 
     // Check authentication for protected routes:
-    // Preserve existing authenticated/active sessions, while sending genuinely new visitors to /auth first.
+    // Preserve existing authenticated/refreshing/temporarily_offline sessions,
+    // while sending genuinely unauthenticated/signed_out/reauthentication_required visitors to /auth.
     const localMode = isLocalMode();
     const isResolved = store.state.authStatus !== 'initializing';
     const isAuth = isResolved && (localMode
       ? hasLocalAuthenticatedSessionSync()
-      : (store.state.authStatus === 'authenticated' && Boolean(store.state.currentUser?.id)));
+      : (isSessionUsableStatus(store.state.authStatus) && Boolean(store.state.currentUser?.id)));
     const publicPaths = ['/welcome', '/auth'];
 
     if (!isAuth && !publicPaths.includes(path)) {
@@ -612,7 +644,7 @@ class Router {
       const csId = callSheetMatch[1] || query.get('csId');
       this.render(
         renderCallSheetsScreen(fromParam, scriptParam, csId),
-        () => attachCallSheetsEvents(this.navigate.bind(this), fromParam, scriptParam, csId),
+        (lifecycle) => attachCallSheetsEvents(this.navigate.bind(this), fromParam, scriptParam, csId, lifecycle),
         { activeTab: 'production', sectionTitle: 'Pre-Production', subtitle: csId ? 'Call Sheet Inspector' : 'Call Sheets Workspace' }
       );
       return;
@@ -624,7 +656,7 @@ class Router {
       const scriptParam = query.get('scriptId');
       this.render(
         renderDialogueSidesScreen(fromParam, scriptParam),
-        () => attachDialogueSidesEvents(this.navigate.bind(this), fromParam, scriptParam),
+        (lifecycle) => attachDialogueSidesEvents(this.navigate.bind(this), fromParam, scriptParam, lifecycle),
         { activeTab: 'production', sectionTitle: 'Pre-Production', subtitle: 'Dialogue Sheets & Actor Sides' }
       );
       return;
@@ -636,7 +668,7 @@ class Router {
       const scriptParam = query.get('scriptId');
       this.render(
         renderScheduleScreen(fromParam, scriptParam),
-        () => attachScheduleEvents(this.navigate.bind(this), fromParam, scriptParam),
+        (lifecycle) => attachScheduleEvents(this.navigate.bind(this), fromParam, scriptParam, lifecycle),
         { activeTab: 'production', sectionTitle: 'Pre-Production', subtitle: 'Master Shooting Schedule & Stripboard' }
       );
       return;
@@ -708,6 +740,10 @@ class Router {
     }
 
     if (contentSlot) {
+      // Cancel in-flight reads from the previous module and run screen-scoped cleanups
+      this.cleanupActiveModule();
+      this.activeModuleController = new AbortController();
+
       // Clear screen-scoped back handlers so previous screens cannot block navigation
       this.backHandlers = [];
 
@@ -716,6 +752,7 @@ class Router {
       if (modalPortal) {
         modalPortal.innerHTML = '';
       }
+      pruneDetachedModals();
       unlockBodyScroll();
 
       // Clean up any rogue floating editor overlays attached anywhere in DOM
@@ -747,10 +784,30 @@ class Router {
       contentSlot.classList.add('fade-in');
 
       if (typeof attachEventsFn === 'function') {
+        const routeAtRender = this.normalizePath(this.currentPath);
+        const modSignal = this.activeModuleController?.signal;
         try {
-          attachEventsFn();
+          const maybePromise = attachEventsFn({ signal: modSignal });
+          if (maybePromise && typeof maybePromise.then === 'function') {
+            maybePromise.catch((err) => {
+              if (err?.isAborted || modSignal?.aborted) return;
+              console.error(`Async module error on ${routeAtRender}:`, err);
+              recordDiagnostic({
+                module: routeAtRender || 'router',
+                operation: 'attachEventsAsync',
+                outcome: 'module_error',
+                detail: err?.message || 'Module initialization failed'
+              });
+            });
+          }
         } catch (err) {
           console.error("Error attaching screen events:", err);
+          recordDiagnostic({
+            module: routeAtRender || 'router',
+            operation: 'attachEventsSync',
+            outcome: 'module_error',
+            detail: err?.message || 'Screen attachEvents error'
+          });
         }
       }
     }

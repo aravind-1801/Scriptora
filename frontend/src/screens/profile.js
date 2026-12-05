@@ -1268,6 +1268,7 @@ export function attachProfileEvents(navigate, fromParam = null, scriptParam = nu
           return;
         }
         await restoreWorkspaceBackupPayload(validated, { merge: false });
+        await localRepo.reloadLocalRepository();
         await store.init();
         showToast(`Restored ${scriptCount} script(s) from backup`);
         closeAllSettingModals();

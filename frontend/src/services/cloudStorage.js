@@ -190,28 +190,42 @@ export async function uploadImageToCloud(imageInput, scriptId = null, filename =
       if (typeof imageInput === 'string' && imageInput.startsWith('data:')) {
         base64Payload = imageInput;
       } else if (typeof imageInput === 'string' && imageInput.startsWith('http')) {
-        const resp = await fetch(imageInput);
-        const blob = await resp.blob();
-        base64Payload = await new Promise((resolve) => {
-          const reader = new FileReader();
-          reader.onloadend = () => resolve(reader.result);
-          reader.readAsDataURL(blob);
-        });
+        const imgCtrl = new AbortController();
+        const imgTimer = setTimeout(() => imgCtrl.abort(), 15000);
+        try {
+          const resp = await fetch(imageInput, { signal: imgCtrl.signal });
+          const blob = await resp.blob();
+          base64Payload = await new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onloadend = () => resolve(reader.result);
+            reader.readAsDataURL(blob);
+          });
+        } finally {
+          clearTimeout(imgTimer);
+        }
       }
 
       if (base64Payload) {
-        const res = await fetch(`${apiBase}/production/${targetScriptId}/storyboard/upload`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${authToken}`
-          },
-          body: JSON.stringify({
-            imageData: base64Payload,
-            filename: finalFilename,
-            extension: finalFilename.split('.').pop() || 'jpg'
-          })
-        });
+        const upCtrl = new AbortController();
+        const upTimer = setTimeout(() => upCtrl.abort(), 45000);
+        let res;
+        try {
+          res = await fetch(`${apiBase}/production/${targetScriptId}/storyboard/upload`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${authToken}`
+            },
+            body: JSON.stringify({
+              imageData: base64Payload,
+              filename: finalFilename,
+              extension: finalFilename.split('.').pop() || 'jpg'
+            }),
+            signal: upCtrl.signal
+          });
+        } finally {
+          clearTimeout(upTimer);
+        }
         if (res.ok) {
           const data = await res.json();
           return {
@@ -242,10 +256,18 @@ export async function uploadImageToCloud(imageInput, scriptId = null, filename =
         formData.append('file', imageInput, finalFilename);
       }
 
-      const res = await fetch(`https://api.cloudinary.com/v1_1/${CLOUDINARY_CONFIG.cloudName}/image/upload`, {
-        method: 'POST',
-        body: formData
-      });
+      const cldCtrl = new AbortController();
+      const cldTimer = setTimeout(() => cldCtrl.abort(), 30000);
+      let res;
+      try {
+        res = await fetch(`https://api.cloudinary.com/v1_1/${CLOUDINARY_CONFIG.cloudName}/image/upload`, {
+          method: 'POST',
+          body: formData,
+          signal: cldCtrl.signal
+        });
+      } finally {
+        clearTimeout(cldTimer);
+      }
 
       if (res.ok) {
         const data = await res.json();
@@ -356,11 +378,18 @@ export async function syncStoryboardToFirestore(scriptId, sceneId, storyboard) {
 
     const authQuery = authToken ? `?auth=${encodeURIComponent(authToken)}` : '';
     const rtdbUrl = `${firebaseConfig.databaseURL || `https://${firebaseConfig.projectId}-default-rtdb.firebaseio.com`}/users/${currentUserId}/storyboards/${scriptId}/${sceneId}.json${authQuery}`;
-    await fetch(rtdbUrl, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
+    const rtdbCtrl = new AbortController();
+    const rtdbTimer = setTimeout(() => rtdbCtrl.abort(), 5000);
+    try {
+      await fetch(rtdbUrl, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: rtdbCtrl.signal
+      });
+    } finally {
+      clearTimeout(rtdbTimer);
+    }
     return { success: true, provider: firestoreSynced ? 'firestore' : 'firebase-rtdb', id: `${scriptId}_${sceneId}` };
   } catch (rtdbErr) {
     if (firestoreSynced) return { success: true, provider: 'firestore', id: `${scriptId}_${sceneId}` };
@@ -405,7 +434,14 @@ export async function fetchStoryboardFromFirestore(scriptId, sceneId) {
 
     const authQuery = authToken ? `?auth=${encodeURIComponent(authToken)}` : '';
     const rtdbUrl = `${firebaseConfig.databaseURL || `https://${firebaseConfig.projectId}-default-rtdb.firebaseio.com`}/users/${currentUserId}/storyboards/${scriptId}/${sceneId}.json${authQuery}`;
-    const res = await fetch(rtdbUrl);
+    const rtdbCtrl = new AbortController();
+    const rtdbTimer = setTimeout(() => rtdbCtrl.abort(), 5000);
+    let res;
+    try {
+      res = await fetch(rtdbUrl, { signal: rtdbCtrl.signal });
+    } finally {
+      clearTimeout(rtdbTimer);
+    }
     if (res.ok) {
       const data = await res.json();
       if (data && typeof data === 'object' && data.shots) {

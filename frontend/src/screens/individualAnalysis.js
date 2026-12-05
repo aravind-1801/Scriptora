@@ -158,16 +158,11 @@ export function getAvailableCharacters(screenplay) {
 
   let cleanedNames = sanitizeCharacterList(candidates);
 
-  // Update screenplay model and persist to purge previous dirty prefixes from storage
   if (screenplay) {
     screenplay.characters = cleanedNames;
-    if (screenplay.id) {
+    if (screenplay.id && !isLocalMode()) {
       try {
-        if (isLocalMode()) {
-          api.saveScreenplay(screenplay.id, screenplay).catch(() => {});
-        } else {
-          localStorage.setItem(api.getUserStorageKey(`screenplay_${screenplay.id}`), JSON.stringify(screenplay));
-        }
+        localStorage.setItem(api.getUserStorageKey(`screenplay_${screenplay.id}`), JSON.stringify(screenplay));
       } catch (_) {}
     }
   }

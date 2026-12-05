@@ -55,7 +55,17 @@ export function getActiveModalStack() {
  * Self-healing scroll lock updater. Checks if any modal is currently visible
  * and applies or removes the scroll lock classes accordingly.
  */
+export function pruneDetachedModals() {
+  for (let i = activeModalStack.length - 1; i >= 0; i--) {
+    const el = activeModalStack[i];
+    if (!el || !el.isConnected || el.classList?.contains('hidden')) {
+      activeModalStack.splice(i, 1);
+    }
+  }
+}
+
 export function updateBodyScrollLock() {
+  pruneDetachedModals();
   const anyVisible = activeModalStack.length > 0 || !!document.querySelector(
     '#scriptora-modal-portal .scriptora-modal-overlay:not(.hidden), .scriptora-modal-overlay:not(.hidden)'
   );

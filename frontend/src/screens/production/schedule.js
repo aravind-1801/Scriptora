@@ -208,7 +208,8 @@ export function renderScheduleScreen(fromParam = null, scriptParam = null) {
   `;
 }
 
-export async function attachScheduleEvents(navigate, fromParam = null, scriptParam = null) {
+export async function attachScheduleEvents(navigate, fromParam = null, scriptParam = null, lifecycle = {}) {
+  const modSignal = lifecycle?.signal || window.scriptoraRouter?.getActiveSignal?.();
   const urlParams = new URLSearchParams(window.location.search || '');
   const scripts = store.state.scripts || [];
   const requestedId = cleanScriptParam(scriptParam) || cleanScriptParam(urlParams.get('scriptId')) || cleanScriptParam(store.state.selectedScriptId);
@@ -220,9 +221,34 @@ export async function attachScheduleEvents(navigate, fromParam = null, scriptPar
   const dayModal = document.getElementById('day-detail-modal');
   if (!calendarContainer) return;
 
-  let days = await api.getProductionSchedule(scriptId);
-  let scenes = await api.getProductionScenes(scriptId);
-  let breakdown = await api.getProductionBreakdown(scriptId);
+  let days = [];
+  let scenes = [];
+  let breakdown = [];
+  try {
+    const [d, s, b] = await Promise.all([
+      api.getProductionSchedule(scriptId),
+      api.getProductionScenes(scriptId),
+      api.getProductionBreakdown(scriptId)
+    ]);
+    if (modSignal?.aborted || !calendarContainer.isConnected) return;
+    days = Array.isArray(d) ? d : [];
+    scenes = Array.isArray(s) ? s : [];
+    breakdown = Array.isArray(b) ? b : [];
+  } catch (err) {
+    if (err?.isAborted || modSignal?.aborted || !calendarContainer.isConnected) return;
+    calendarContainer.innerHTML = `
+      <div class="bg-white rounded-2xl border border-amber-200 p-6 text-center flex flex-col items-center gap-2">
+        <span class="material-symbols-outlined text-2xl text-amber-500">cloud_off</span>
+        <h3 class="text-sm font-bold text-slate-900">Unable to load this content</h3>
+        <p class="text-xs text-slate-500">Your account is still signed in. ${err?.message || 'Please try again.'}</p>
+        <button type="button" id="btn-retry-schedule" class="mt-1 px-3.5 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold cursor-pointer">Retry</button>
+      </div>
+    `;
+    document.getElementById('btn-retry-schedule')?.addEventListener('click', () => {
+      attachScheduleEvents(navigate, fromParam, scriptParam, lifecycle);
+    });
+    return;
+  }
 
   // Track currently expanded inline scenes inside the day modal: Set of scene IDs
   const expandedSceneIds = new Set();

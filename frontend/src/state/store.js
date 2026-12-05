@@ -3,6 +3,10 @@ import * as api from '../services/api.js';
 import { isLocalMode, getDataMode } from '../services/dataMode.js';
 import * as localRepo from '../services/localRepository.js';
 
+export function isSessionUsableStatus(status) {
+  return status === 'authenticated' || status === 'refreshing' || status === 'temporarily_offline';
+}
+
 class Store {
   constructor() {
     try {
@@ -28,6 +32,40 @@ class Store {
     };
     this.listeners = new Set();
     this._localChangeUnsub = null;
+
+    if (typeof api.setSessionStateHandler === 'function') {
+      api.setSessionStateHandler((status, detail = {}) => {
+        if (status === 'signed_out') {
+          this.setState({ authStatus: 'signed_out', currentUser: null });
+          return;
+        }
+        if (status === 'reauthentication_required') {
+          this.setState({ authStatus: 'reauthentication_required', currentUser: null });
+          return;
+        }
+        if (status === 'authenticated') {
+          const nextUser = detail.user || this.state.currentUser;
+          if (nextUser) {
+            this.setState({
+              authStatus: 'authenticated',
+              authError: null,
+              currentUser: nextUser
+            });
+          }
+          return;
+        }
+        if (status === 'refreshing' || status === 'temporarily_offline') {
+          const preservedUser = detail.user || this.state.currentUser;
+          if (preservedUser) {
+            this.setState({
+              authStatus: status,
+              currentUser: preservedUser,
+              authError: status === 'temporarily_offline' ? 'Connection interrupted. Working with cached workspace.' : null
+            });
+          }
+        }
+      });
+    }
   }
 
   subscribe(listener) {
@@ -137,8 +175,9 @@ class Store {
     try {
       const user = await api.getCurrentUser();
       if (!user || !user.id) {
+        const nextStatus = (this.state.authStatus === 'reauthentication_required') ? 'reauthentication_required' : 'unauthenticated';
         this.setState({
-          authStatus: 'unauthenticated',
+          authStatus: nextStatus,
           authError: null,
           currentUser: null,
           scripts: [],
@@ -152,11 +191,14 @@ class Store {
       }
 
       await api.flushPendingCloudSync().catch(() => {});
-      const [scripts, unreadCount, settings] = await Promise.all([
+      const [scriptsRes, unreadRes, settingsRes] = await Promise.allSettled([
         api.getScripts(),
         api.getUnreadNotificationCount(),
         api.getSettings()
       ]);
+      const scripts = scriptsRes.status === 'fulfilled' ? (scriptsRes.value || []) : (this.state.scripts || []);
+      const unreadCount = unreadRes.status === 'fulfilled' ? unreadRes.value : (this.state.unreadNotifications || 0);
+      const settings = settingsRes.status === 'fulfilled' ? settingsRes.value : this.state.settings;
 
       let selectedId = localStorage.getItem(api.getUserStorageKey('selected_script'));
       const currentDraft = (scripts && scripts.length > 0) ? scripts.find(s => s.isCurrentDraft) : null;
@@ -180,9 +222,10 @@ class Store {
         ? (scripts.find(s => s.id === selectedId) || scripts[0])
         : null;
 
+      const resolvedStatus = this.state.authStatus === 'temporarily_offline' ? 'temporarily_offline' : 'authenticated';
       this.setState({
-        authStatus: user ? 'authenticated' : 'unauthenticated',
-        authError: null,
+        authStatus: resolvedStatus,
+        authError: resolvedStatus === 'temporarily_offline' ? 'Connection interrupted. Working with cached workspace.' : null,
         currentUser: user,
         scripts: scripts || [],
         selectedScriptId: selectedId,
@@ -192,10 +235,22 @@ class Store {
       });
     } catch (err) {
       console.error("Init store error:", err);
-      this.setState({
-        authStatus: 'error',
-        authError: err?.message || 'Authentication check failed'
-      });
+      const cachedUser = (() => {
+        try { return JSON.parse(localStorage.getItem('scriptora_user') || 'null'); } catch { return null; }
+      })();
+      if (cachedUser && cachedUser.id && (localStorage.getItem('scriptora_auth_token') || localStorage.getItem('scriptora_refresh_token'))) {
+        this.setState({
+          authStatus: 'temporarily_offline',
+          authError: err?.message || 'Connection interrupted',
+          currentUser: cachedUser
+        });
+      } else {
+        this.setState({
+          authStatus: 'unauthenticated',
+          authError: err?.message || 'Authentication check failed',
+          currentUser: null
+        });
+      }
     }
   }
 

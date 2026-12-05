@@ -618,9 +618,105 @@ export function restoreShotVersion(scriptId, sceneId, shotId, historyIndex, user
   return { storyboard: sb, shot };
 }
 
+function normalizeRecycleBinEntry(item) {
+  if (!item || typeof item !== 'object') return item;
+  const resolvedType = item.itemType || item.type || (item.storyboard || Array.isArray(item.shots) ? 'scene' : 'shot');
+  const shotObj = item.shot || item.data || null;
+  const sceneObj = item.storyboard || item.data || null;
+  const resolvedSceneId = item.sceneId || item.originalSceneId || shotObj?.sceneId || sceneObj?.sceneId || 'scene-1';
+  const normalizedShot = shotObj ? { ...shotObj } : null;
+  if (normalizedShot) {
+    delete normalizedShot.isDeleted;
+    delete normalizedShot.deletedAt;
+  }
+  return {
+    ...item,
+    type: resolvedType,
+    itemType: resolvedType,
+    sceneId: resolvedSceneId,
+    originalSceneId: item.originalSceneId || resolvedSceneId,
+    title: item.title || (resolvedType === 'scene'
+      ? (sceneObj?.sceneHeading || item.sceneHeading || 'Scene')
+      : (normalizedShot?.title || `Shot ${normalizedShot?.shotNumber || ''}`)),
+    shotNumber: item.shotNumber || normalizedShot?.shotNumber || '',
+    shot: resolvedType === 'shot' ? normalizedShot : item.shot,
+    data: resolvedType === 'shot' ? normalizedShot : (sceneObj || item.data)
+  };
+}
+
+function collectShotAssetRefs(shot) {
+  const refs = [];
+  if (!shot || typeof shot !== 'object') return refs;
+  [shot.imageUrl, shot.storagePath, shot.persistentUrl, shot.sourceUrl].forEach(v => {
+    if (typeof v === 'string' && v.trim()) refs.push(v.trim());
+  });
+  if (Array.isArray(shot.history)) {
+    shot.history.forEach(h => {
+      [h?.imageUrl, h?.previousImageUrl, h?.storagePath, h?.previousStoragePath].forEach(v => {
+        if (typeof v === 'string' && v.trim()) refs.push(v.trim());
+      });
+    });
+  }
+  return refs;
+}
+
+function isFilenameReferencedElsewhere(scriptId, filename) {
+  if (!filename) return false;
+  for (const sb of (db.storyboards || [])) {
+    if (sb.scriptId !== scriptId) continue;
+    for (const shot of (sb.shots || [])) {
+      if (collectShotAssetRefs(shot).some(ref => ref.includes(filename))) {
+        return true;
+      }
+    }
+  }
+  for (const binItem of (db.storyboardRecycleBin || [])) {
+    if (binItem.scriptId !== scriptId) continue;
+    const candidateShots = binItem.shot
+      ? [binItem.shot]
+      : (Array.isArray(binItem.storyboard?.shots) ? binItem.storyboard.shots : (Array.isArray(binItem.shots) ? binItem.shots : []));
+    if (candidateShots.some(sh => collectShotAssetRefs(sh).some(ref => ref.includes(filename)))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function cleanupUnreferencedLocalAssetsForBinItem(scriptId, binItem) {
+  const candidateShots = binItem?.shot
+    ? [binItem.shot]
+    : (Array.isArray(binItem?.storyboard?.shots) ? binItem.storyboard.shots : (Array.isArray(binItem?.shots) ? binItem.shots : []));
+  for (const shot of candidateShots) {
+    for (const ref of collectShotAssetRefs(shot)) {
+      if (!ref.includes('/storyboard/images/')) continue;
+      const cleanName = path.basename(ref.split('?')[0]);
+      if (!cleanName || !/^[a-zA-Z0-9_.-]+$/.test(cleanName)) continue;
+      if (isFilenameReferencedElsewhere(scriptId, cleanName)) continue;
+      [
+        path.resolve(STORAGE_DIR, cleanName),
+        path.resolve(BASE_PROJECT_DIR, 'frontend', 'public', 'assets', 'storyboard', 'generated', cleanName),
+        path.resolve(BASE_PROJECT_DIR, 'assets', 'storyboard', 'generated', cleanName)
+      ].forEach(targetPath => {
+        try {
+          if (fs.existsSync(targetPath) && fs.statSync(targetPath).isFile()) {
+            fs.unlinkSync(targetPath);
+          }
+        } catch (_) {}
+      });
+    }
+  }
+}
+
 export function deleteShot(scriptId, sceneId, shotId) {
-  const sb = getStoryboardByScene(scriptId, sceneId);
-  const idx = sb.shots.findIndex(s => s.id === shotId);
+  let sb = getStoryboardByScene(scriptId, sceneId);
+  let idx = sb.shots.findIndex(s => s.id === shotId);
+  if (idx === -1) {
+    const fallbackSb = (db.storyboards || []).find(s => s.scriptId === scriptId && Array.isArray(s.shots) && s.shots.some(sh => sh.id === shotId));
+    if (fallbackSb) {
+      sb = fallbackSb;
+      idx = sb.shots.findIndex(s => s.id === shotId);
+    }
+  }
   if (idx === -1) throw new Error("Shot not found");
 
   const removed = sb.shots.splice(idx, 1)[0];
@@ -629,22 +725,33 @@ export function deleteShot(scriptId, sceneId, shotId) {
     s.order = i + 1;
   });
   sb.updatedAt = new Date().toISOString();
+
+  const cleanShot = { ...removed };
+  delete cleanShot.isDeleted;
+  delete cleanShot.deletedAt;
+
   // Soft-delete to Recycle Bin preserving full image version history
   if (!Array.isArray(db.storyboardRecycleBin)) {
     db.storyboardRecycleBin = [];
   }
-  const recycleItem = {
-    id: `rb-shot-${removed.id}`,
+  const uniqueSuffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const recycleItem = normalizeRecycleBinEntry({
+    id: `rb-shot-${cleanShot.id}-${uniqueSuffix}`,
     type: 'shot',
+    itemType: 'shot',
     scriptId,
     sceneId: sb.sceneId,
+    originalSceneId: sb.sceneId,
     sceneNumber: sb.sceneNumber,
     sceneHeading: sb.sceneHeading,
-    shot: { ...removed },
+    shotNumber: cleanShot.shotNumber || '',
+    title: cleanShot.title || `Shot ${cleanShot.shotNumber || ''}`,
+    shot: cleanShot,
+    data: cleanShot,
     deletedAt: new Date().toISOString()
-  };
+  });
   db.storyboardRecycleBin.unshift(recycleItem);
-  persistStoryboardDb();
+  persistStoryboardDb(scriptId);
 
   return { success: true, removedId: shotId, storyboard: sb, recycleItem };
 }
@@ -658,18 +765,23 @@ export function softDeleteScene(scriptId, sceneId) {
   if (idx === -1) throw new Error("Scene storyboard not found");
 
   const removedSb = db.storyboards.splice(idx, 1)[0];
-  const recycleItem = {
-    id: `rb-scene-${removedSb.sceneId || removedSb.id}`,
+  const uniqueSuffix = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const recycleItem = normalizeRecycleBinEntry({
+    id: `rb-scene-${removedSb.sceneId || removedSb.id}-${uniqueSuffix}`,
     type: 'scene',
+    itemType: 'scene',
     scriptId,
     sceneId: removedSb.sceneId,
+    originalSceneId: removedSb.sceneId,
     sceneNumber: removedSb.sceneNumber,
     sceneHeading: removedSb.sceneHeading,
+    title: removedSb.sceneHeading || `Scene ${removedSb.sceneNumber || ''}`,
     storyboard: { ...removedSb },
+    data: { ...removedSb },
     deletedAt: new Date().toISOString()
-  };
+  });
   db.storyboardRecycleBin.unshift(recycleItem);
-  persistStoryboardDb();
+  persistStoryboardDb(scriptId);
 
   return { success: true, removedId: sceneId, recycleItem };
 }
@@ -679,7 +791,9 @@ export function getRecycleBin(scriptId = null) {
     db.storyboardRecycleBin = [];
   }
   if (!scriptId) return [];
-  return db.storyboardRecycleBin.filter(item => item.scriptId === scriptId);
+  return db.storyboardRecycleBin
+    .filter(item => item.scriptId === scriptId)
+    .map(normalizeRecycleBinEntry);
 }
 
 export function restoreRecycleBinItem(scriptId, itemId) {
@@ -689,26 +803,56 @@ export function restoreRecycleBinItem(scriptId, itemId) {
   const idx = db.storyboardRecycleBin.findIndex(item => item.id === itemId && item.scriptId === scriptId);
   if (idx === -1) throw new Error("Item not found in Recycle Bin");
 
-  const item = db.storyboardRecycleBin.splice(idx, 1)[0];
+  const item = normalizeRecycleBinEntry(db.storyboardRecycleBin.splice(idx, 1)[0]);
 
   if (item.type === 'shot') {
-    const sb = getStoryboardByScene(scriptId, item.sceneId);
-    const restoredShot = { ...item.shot };
-    restoredShot.order = sb.shots.length + 1;
-    sb.shots.push(restoredShot);
+    const targetSceneId = item.sceneId || item.originalSceneId || 'scene-1';
+    const sb = getStoryboardByScene(scriptId, targetSceneId);
+    const sourceShot = item.shot || item.data || {};
+    const restoredShot = { ...sourceShot };
+    delete restoredShot.isDeleted;
+    delete restoredShot.deletedAt;
+    restoredShot.restoredAt = new Date().toISOString();
+    restoredShot.updatedAt = restoredShot.restoredAt;
+    if (!restoredShot.id) {
+      restoredShot.id = `shot-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+    }
+    const existingShotIdx = sb.shots.findIndex(s => s.id === restoredShot.id);
+    if (existingShotIdx !== -1) {
+      sb.shots[existingShotIdx] = restoredShot;
+    } else {
+      sb.shots.push(restoredShot);
+    }
+    sb.shots.forEach((s, i) => {
+      s.order = i + 1;
+    });
     sb.updatedAt = new Date().toISOString();
-    persistStoryboardDb();
+    persistStoryboardDb(scriptId);
     return { success: true, type: 'shot', restored: restoredShot, storyboard: sb };
   } else if (item.type === 'scene') {
     ensureStoryboardsInitialized(scriptId);
-    const restoredSb = { ...item.storyboard, updatedAt: new Date().toISOString() };
+    const rawSb = item.storyboard || item.data || {};
+    const restoredSb = {
+      ...rawSb,
+      scriptId,
+      sceneId: rawSb.sceneId || item.sceneId || item.originalSceneId || 'scene-1',
+      shots: (Array.isArray(rawSb.shots) ? rawSb.shots : (Array.isArray(item.shots) ? item.shots : [])).map((s, i) => {
+        const clean = { ...s };
+        delete clean.isDeleted;
+        delete clean.deletedAt;
+        clean.order = i + 1;
+        return clean;
+      }),
+      restoredAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
     const existingIdx = db.storyboards.findIndex(s => s.scriptId === scriptId && s.sceneId === restoredSb.sceneId);
     if (existingIdx !== -1) {
       db.storyboards[existingIdx] = restoredSb;
     } else {
       db.storyboards.push(restoredSb);
     }
-    persistStoryboardDb();
+    persistStoryboardDb(scriptId);
     return { success: true, type: 'scene', restored: restoredSb, storyboard: restoredSb };
   }
 
@@ -722,7 +866,9 @@ export function permanentlyDeleteRecycleBinItem(scriptId, itemId) {
   const idx = db.storyboardRecycleBin.findIndex(item => item.id === itemId && item.scriptId === scriptId);
   if (idx === -1) throw new Error("Item not found in Recycle Bin");
 
-  db.storyboardRecycleBin.splice(idx, 1);
+  const removed = db.storyboardRecycleBin.splice(idx, 1)[0];
+  cleanupUnreferencedLocalAssetsForBinItem(scriptId, removed);
+  persistStoryboardDb(scriptId);
   return { success: true, removedId: itemId };
 }
 
@@ -730,9 +876,13 @@ export function emptyRecycleBin(scriptId) {
   if (!Array.isArray(db.storyboardRecycleBin)) {
     db.storyboardRecycleBin = [];
   }
-  const countBefore = db.storyboardRecycleBin.length;
+  const toRemove = db.storyboardRecycleBin.filter(item => item.scriptId === scriptId);
   db.storyboardRecycleBin = db.storyboardRecycleBin.filter(item => item.scriptId !== scriptId);
-  const purgedCount = countBefore - db.storyboardRecycleBin.length;
+  const purgedCount = toRemove.length;
+  for (const item of toRemove) {
+    cleanupUnreferencedLocalAssetsForBinItem(scriptId, item);
+  }
+  persistStoryboardDb(scriptId);
   return { success: true, purgedCount };
 }
 
@@ -1243,12 +1393,15 @@ export async function generateShotImage(params = {}) {
           while (Date.now() - startTime < 15000) {
             await new Promise(r => setTimeout(r, 2000));
             try {
+              const pollController = new AbortController();
+              const pollTimer = setTimeout(() => pollController.abort(), 6000);
               const pollRes = await fetch(pollUrl, {
                 headers: {
                   "Authorization": `Bearer ${apiKey}`,
                   "Accept": "application/json"
-                }
-              });
+                },
+                signal: pollController.signal
+              }).finally(() => clearTimeout(pollTimer));
               if (pollRes.status === 200) {
                 const pollData = await pollRes.json();
                 const b64 = pollData.artifacts?.[0]?.base64 || pollData.b64_json;

@@ -5186,9 +5186,11 @@ async function performSave(isManual = false) {
     saveResult = { success: false, error: err };
   } finally {
     isSaving = false;
-    if (pendingSaveRequested && canEditScreenplay) {
+    if (pendingSaveRequested && canEditScreenplay && saveResult.success) {
       pendingSaveRequested = false;
       performSave(false);
+    } else if (!saveResult.success) {
+      pendingSaveRequested = false;
     }
   }
   return saveResult;
