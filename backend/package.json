@@ -9,6 +9,10 @@
     "test": "node tests/test.js && node tests/test-two-account-isolation.js && node tests/test-clean-slate-fresh-user.js"
   },
   "dependencies": {
-    "pg": "^8.23.1"
+    "@napi-rs/canvas": "^1.2.1",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "pg": "^8.23.1",
+    "tesseract.js": "^7.0.0"
   }
 }

@@ -45,3 +45,5 @@ assets/storyboard/generated/*
 !assets/storyboard/generated/.gitkeep
 frontend/public/assets/storyboard/generated/*
 !frontend/public/assets/storyboard/generated/.gitkeep
+*.traineddata
+scriptora-pdf-imports/

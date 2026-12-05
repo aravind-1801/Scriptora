@@ -6,6 +6,8 @@ import { isLocalMode } from '../services/dataMode.js';
 import * as localRepo from '../services/localRepository.js';
 import { showToast } from '../components/toast.js';
 import { positionPopup, openModal, closeModal } from '../utils/popupPosition.js';
+import { renderPdfImportModalHtml, attachPdfImportModalEvents } from '../components/pdfImportModal.js';
+import { renderWorkspaceRecycleBinModalHtml, attachWorkspaceRecycleBinEvents } from '../components/workspaceRecycleBinModal.js';
 function getDraftSceneSnippet(draft) {
   if (!draft) return '';
   try {
@@ -64,14 +66,21 @@ export function renderWorkspaceScreen() {
       <div class="flex flex-col w-full max-w-2xl mx-auto px-4 pt-3 pb-8 space-y-5 fade-in">
         
         <!-- Header Title & Telemetry -->
-        <div class="flex items-center justify-between gap-3 py-1">
+        <div class="flex items-center justify-between gap-2 py-1">
           <div class="flex flex-col min-w-0">
             <h1 class="page-heading font-heading font-bold text-2xl sm:text-3xl text-slate-900 tracking-tight truncate">Workspace</h1>
             <p class="text-xs text-slate-500 mt-0.5 truncate">Your writing space.</p>
           </div>
-          <div class="inline-flex items-center gap-1.5 bg-blue-50 text-blue-600 text-xs px-2.5 py-1 rounded-full font-medium shrink-0">
-            <span class="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse"></span>
-            <span>Sync active</span>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" id="btn-workspace-recycle-bin" class="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs px-2.5 py-1.5 rounded-full font-semibold shadow-2xs transition-colors cursor-pointer" title="Workspace Script Recycle Bin">
+              <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
+              <span class="hidden sm:inline">Recycle Bin</span>
+              <span id="workspace-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
+            </button>
+            <div class="inline-flex items-center gap-1.5 bg-blue-50 text-blue-600 text-xs px-2.5 py-1.5 rounded-full font-medium">
+              <span class="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse"></span>
+              <span>Sync active</span>
+            </div>
           </div>
         </div>
 
@@ -105,27 +114,47 @@ export function renderWorkspaceScreen() {
           </div>
         ` : ''}
 
-        <!-- New Screenplay Creation Card -->
+        <!-- New / Import Screenplay Action Cards -->
         ${!hasScripts ? `
-          <!-- State A: Zero screenplays (Prominent 140px centered card) -->
-          <button type="button" id="btn-new-screenplay-card" aria-label="Create New Screenplay" class="w-full group bg-white hover:bg-blue-50/40 active:scale-[0.99] rounded-2xl border-2 border-dashed border-blue-200/90 hover:border-blue-400 p-7 sm:py-9 sm:px-6 flex flex-col items-center justify-center text-center transition-all shadow-xs focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer">
-            <div class="w-12 h-12 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center mb-2.5 group-hover:scale-105 group-hover:bg-blue-100 transition-all shadow-xs">
-              <span class="material-symbols-outlined text-[26px] font-bold">add</span>
-            </div>
-            <h3 class="font-heading font-bold text-base text-slate-900 tracking-tight">New Screenplay</h3>
-            <p class="text-xs text-slate-500 font-medium mt-1">Start your next story.</p>
-          </button>
+          <!-- State A: Zero screenplays -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button type="button" id="btn-new-screenplay-card" aria-label="Create New Screenplay" class="w-full group bg-white hover:bg-blue-50/40 active:scale-[0.99] rounded-2xl border-2 border-dashed border-blue-200/90 hover:border-blue-400 p-6 sm:py-8 sm:px-5 flex flex-col items-center justify-center text-center transition-all shadow-xs focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer">
+              <div class="w-12 h-12 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center mb-2.5 group-hover:scale-105 group-hover:bg-blue-100 transition-all shadow-xs">
+                <span class="material-symbols-outlined text-[26px] font-bold">add</span>
+              </div>
+              <h3 class="font-heading font-bold text-base text-slate-900 tracking-tight">New Screenplay</h3>
+              <p class="text-xs text-slate-500 font-medium mt-1">Start your next story.</p>
+            </button>
+            <button type="button" id="btn-import-pdf-card" aria-label="Import Script PDF" class="w-full group bg-white hover:bg-indigo-50/40 active:scale-[0.99] rounded-2xl border-2 border-dashed border-indigo-200/90 hover:border-indigo-400 p-6 sm:py-8 sm:px-5 flex flex-col items-center justify-center text-center transition-all shadow-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/20 cursor-pointer">
+              <div class="w-12 h-12 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center mb-2.5 group-hover:scale-105 group-hover:bg-indigo-100 transition-all shadow-xs">
+                <span class="material-symbols-outlined text-[24px] font-bold">upload_file</span>
+              </div>
+              <h3 class="font-heading font-bold text-base text-slate-900 tracking-tight">Import Script (PDF)</h3>
+              <p class="text-xs text-slate-500 font-medium mt-1">Parse PDF into editable scenes.</p>
+            </button>
+          </div>
         ` : `
-          <!-- State B: Screenplays exist (Sleek compact horizontal card) -->
-          <button type="button" id="btn-new-screenplay-card" aria-label="Create New Screenplay" class="w-full group bg-white hover:bg-blue-50/40 active:scale-[0.99] rounded-2xl border-2 border-dashed border-blue-200/90 hover:border-blue-400 px-4 py-3 sm:px-5 sm:py-3.5 flex items-center gap-3.5 transition-all shadow-xs focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer">
-            <div class="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-blue-100 transition-all shadow-xs">
-              <span class="material-symbols-outlined text-[22px] font-bold">add</span>
-            </div>
-            <div class="flex flex-col text-left min-w-0 flex-1">
-              <h3 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight leading-tight">New Screenplay</h3>
-              <p class="text-xs text-slate-500 font-medium mt-0.5 leading-snug">Start your next story.</p>
-            </div>
-          </button>
+          <!-- State B: Screenplays exist (Sleek compact horizontal cards) -->
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <button type="button" id="btn-new-screenplay-card" aria-label="Create New Screenplay" class="w-full group bg-white hover:bg-blue-50/40 active:scale-[0.99] rounded-2xl border-2 border-dashed border-blue-200/90 hover:border-blue-400 px-4 py-3 sm:px-4 sm:py-3.5 flex items-center gap-3 transition-all shadow-xs focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer">
+              <div class="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-blue-100 transition-all shadow-xs">
+                <span class="material-symbols-outlined text-[22px] font-bold">add</span>
+              </div>
+              <div class="flex flex-col text-left min-w-0 flex-1">
+                <h3 class="font-heading font-bold text-sm text-slate-900 tracking-tight leading-tight">New Screenplay</h3>
+                <p class="text-[11px] text-slate-500 font-medium mt-0.5 leading-snug">Start your next story.</p>
+              </div>
+            </button>
+            <button type="button" id="btn-import-pdf-card" aria-label="Import Script PDF" class="w-full group bg-white hover:bg-indigo-50/40 active:scale-[0.99] rounded-2xl border-2 border-dashed border-indigo-200/90 hover:border-indigo-400 px-4 py-3 sm:px-4 sm:py-3.5 flex items-center gap-3 transition-all shadow-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/20 cursor-pointer">
+              <div class="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0 group-hover:scale-105 group-hover:bg-indigo-100 transition-all shadow-xs">
+                <span class="material-symbols-outlined text-[21px] font-bold">upload_file</span>
+              </div>
+              <div class="flex flex-col text-left min-w-0 flex-1">
+                <h3 class="font-heading font-bold text-sm text-slate-900 tracking-tight leading-tight">Import Script (PDF)</h3>
+                <p class="text-[11px] text-slate-500 font-medium mt-0.5 leading-snug">Convert PDF into editable script.</p>
+              </div>
+            </button>
+          </div>
         `}
 
         <!-- All Screenplays (Shown when screenplays exist) -->
@@ -258,6 +287,9 @@ export function renderWorkspaceScreen() {
       </button>
     </div>
 
+    ${renderPdfImportModalHtml()}
+    ${renderWorkspaceRecycleBinModalHtml()}
+
     ${renderBottomNav('workspace')}
   `;
 }
@@ -304,7 +336,9 @@ export function attachWorkspaceEvents(navigate) {
     };
   }
 
-  // New script modal
+  // New script & Recycle bin modals
+  attachPdfImportModalEvents(navigate);
+  attachWorkspaceRecycleBinEvents(navigate);
   const newScreenplayCard = document.getElementById('btn-new-screenplay-card');
   const newScriptBtn = document.getElementById('btn-new-script');
   const newScriptModal = document.getElementById('new-script-modal');
@@ -423,10 +457,10 @@ export function attachWorkspaceEvents(navigate) {
 
   document.getElementById('menu-opt-delete')?.addEventListener('click', async () => {
     menuPopover.classList.add('hidden');
-    if (confirm("Are you sure you want to delete this screenplay? This action cannot be undone.")) {
+    if (confirm("Move this screenplay to Workspace Recycle Bin? You can restore it or delete it forever inside Recycle Bin.")) {
       await api.deleteScript(targetScriptId);
       await store.refreshScripts();
-      showToast('Screenplay deleted');
+      showToast('Screenplay moved to Workspace Recycle Bin');
       navigate('/workspace');
     }
   });

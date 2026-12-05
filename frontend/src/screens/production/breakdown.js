@@ -6,6 +6,7 @@ import * as api from '../../services/api.js';
 import { showToast } from '../../components/toast.js';
 import { exportBreakdownPdf } from '../../services/pdfExport.js';
 import { openModal, closeModal } from '../../utils/popupPosition.js';
+import { mountProductionRecycleBin } from '../../components/productionRecycleBinModal.js';
 
 // Category grouping configuration (Disciplined neutral palette matching Intelligence)
 const CATEGORY_CONFIG = {
@@ -39,6 +40,11 @@ export function renderBreakdownScreen(fromParam = null, scriptParam = null) {
       <main class="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-4 pt-16 pb-16 flex flex-col gap-3 fade-in">
         ${renderProdSubNav('Script Breakdown', 'dataset', from || '/production', `
           <div class="flex items-center gap-2">
+            <button type="button" id="btn-breakdown-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Script Breakdown Recycle Bin">
+              <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
+              <span class="hidden sm:inline">Recycle Bin</span>
+              <span id="breakdown-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
+            </button>
             <button id="btn-export-breakdown-pdf" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Export genuine Script Breakdown Report PDF">
               <span class="material-symbols-outlined text-[16px]">download</span>
               <span class="hidden sm:inline">Export PDF</span>
@@ -904,6 +910,19 @@ export async function attachBreakdownEvents(navigate, fromParam = null, scriptPa
 
   await renderList();
 
+  const breakdownBin = mountProductionRecycleBin({
+    buttonId: 'btn-breakdown-recycle-bin',
+    badgeId: 'breakdown-rb-badge',
+    scriptId,
+    moduleType: 'breakdown',
+    title: 'Script Breakdown Recycle Bin',
+    subtitle: 'Restore deleted breakdown elements back into scenes',
+    emptyLabel: 'Deleted props, cast, locations, and VFX items appear here.',
+    onRestored: async () => {
+      await renderList();
+    }
+  });
+
   // Category filter clicks
   document.querySelectorAll('.cat-btn').forEach(btn => {
     btn.onclick = () => {
@@ -1145,10 +1164,11 @@ export async function attachBreakdownEvents(navigate, fromParam = null, scriptPa
       try {
         const res = await api.deleteBreakdownItem(scriptId, item.id);
         if (res && (res.success || res.removedId)) {
-          showToast(`Deleted "${item.name}" from breakdown`);
+          showToast(`Moved "${item.name}" to Breakdown Recycle Bin`);
           handleCloseDeleteModal();
           activeEditingItemId = null;
           await renderList();
+          await breakdownBin.refreshBadge();
         } else {
           showToast(res?.message || 'Failed to delete element');
         }

@@ -734,10 +734,10 @@ export async function linkPhoneAccount(payload = {}) {
   return data;
 }
 
-export async function linkPasswordAccount({ email, password }) {
+export async function linkPasswordAccount({ email, password, firebaseToken = null }) {
   const data = await request('/auth/link/password', {
     method: 'POST',
-    body: JSON.stringify({ email, password })
+    body: JSON.stringify({ email, password, firebaseToken })
   });
   if (data?.user && typeof localStorage !== 'undefined') {
     localStorage.setItem('scriptora_user', JSON.stringify(data.user));
@@ -751,6 +751,36 @@ export async function changePassword({ currentPassword, newPassword }) {
     body: JSON.stringify({ currentPassword, newPassword })
   });
   if (data?.user && typeof localStorage !== 'undefined') {
+    localStorage.setItem('scriptora_user', JSON.stringify(data.user));
+  }
+  return data;
+}
+
+export async function requestEmailChange({ newEmail, currentPassword = null, firebaseToken = null, newEmailFirebaseToken = null }) {
+  if (isLocalMode()) {
+    const clean = String(newEmail || '').trim().toLowerCase();
+    if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
+      throw new Error('Please enter a valid email address.');
+    }
+    const updated = await localRepo.saveProfile({ email: clean, emailVerified: true });
+    return { completed: true, user: updated };
+  }
+  const data = await request('/auth/email-change/request', {
+    method: 'POST',
+    body: JSON.stringify({ newEmail, currentPassword, firebaseToken, newEmailFirebaseToken })
+  });
+  if (data?.completed && data?.user && typeof localStorage !== 'undefined') {
+    localStorage.setItem('scriptora_user', JSON.stringify(data.user));
+  }
+  return data;
+}
+
+export async function confirmEmailChange({ verificationCode = '', newEmailFirebaseToken = null }) {
+  const data = await request('/auth/email-change/confirm', {
+    method: 'POST',
+    body: JSON.stringify({ verificationCode, newEmailFirebaseToken })
+  });
+  if (data?.completed && data?.user && typeof localStorage !== 'undefined') {
     localStorage.setItem('scriptora_user', JSON.stringify(data.user));
   }
   return data;
@@ -1237,6 +1267,52 @@ export async function deleteScript(id) {
   return { success: true };
 }
 
+export async function getWorkspaceRecycleBin() {
+  if (isLocalMode()) {
+    return await localRepo.getScriptRecycleBin();
+  }
+  const data = await request('/scripts/recycle-bin', { method: 'GET', moduleName: 'workspace-recycle-bin' });
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function restoreWorkspaceScript(id) {
+  if (isLocalMode()) {
+    return await localRepo.restoreScriptFromRecycleBin(id);
+  }
+  const data = await request(`/scripts/${id}/recycle-bin/restore`, {
+    method: 'POST',
+    moduleName: 'workspace-recycle-bin'
+  });
+  if (data?.script) {
+    const scripts = await getScripts().catch(() => []);
+    const merged = [data.script, ...scripts.filter(s => s.id !== id)];
+    localStorage.setItem(getUserStorageKey('scripts'), JSON.stringify(merged));
+  }
+  return data?.script || data;
+}
+
+export async function permanentlyDeleteWorkspaceScript(id) {
+  if (isLocalMode()) {
+    return await localRepo.permanentlyDeleteScript(id);
+  }
+  const data = await request(`/scripts/recycle-bin/${id}`, {
+    method: 'DELETE',
+    moduleName: 'workspace-recycle-bin'
+  });
+  localStorage.removeItem(getUserStorageKey(`screenplay_${id}`));
+  return data;
+}
+
+export async function emptyWorkspaceRecycleBin() {
+  if (isLocalMode()) {
+    return await localRepo.emptyScriptRecycleBin();
+  }
+  return await request('/scripts/recycle-bin/empty', {
+    method: 'POST',
+    moduleName: 'workspace-recycle-bin'
+  });
+}
+
 export async function duplicateScript(id) {
   if (isLocalMode()) {
     return await localRepo.duplicateScript(id);
@@ -1279,6 +1355,69 @@ export async function archiveScript(id) {
   const updated = scripts.map(s => s.id === id ? { ...s, archived: true, updated: "Just now" } : s);
   localStorage.setItem(getUserStorageKey('scripts'), JSON.stringify(updated));
   return { success: true };
+}
+
+export async function parsePdfForImport(file, { includeTitlePage = true, enableOcr = true, onProgress = null } = {}) {
+  if (!file) throw new Error('Please choose a PDF file to import.');
+  if (isLocalMode()) {
+    const localImp = await import('./pdfLocalImporter.js');
+    return await localImp.parseLocalPdfFile(file, { includeTitlePage, onProgress });
+  }
+  onProgress?.({ stage: 'uploading', page: 0, totalPages: 0 });
+  const arrayBuffer = await file.arrayBuffer();
+  const qs = new URLSearchParams({
+    filename: file.name || 'screenplay.pdf',
+    includeTitlePage: String(Boolean(includeTitlePage)),
+    enableOcr: String(Boolean(enableOcr))
+  });
+  return await request(`/scripts/import-pdf/parse?${qs.toString()}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/pdf' },
+    body: arrayBuffer,
+    timeoutMs: 120000,
+    moduleName: 'pdf-import'
+  });
+}
+
+export async function confirmPdfImport({ previewToken, title, format, genre, draft, titlePage, scenes }) {
+  if (isLocalMode()) {
+    const localImp = await import('./pdfLocalImporter.js');
+    return await localImp.confirmLocalPdfImport({ previewToken, title, format, genre, draft, titlePage, scenes });
+  }
+  const data = await request('/scripts/import-pdf/confirm', {
+    method: 'POST',
+    body: JSON.stringify({ previewToken, title, format, genre, draft, titlePage, scenes }),
+    timeoutMs: 45000,
+    moduleName: 'pdf-import'
+  });
+  if (data?.script) {
+    if (data.screenplay) {
+      localStorage.setItem(getUserStorageKey(`screenplay_${data.script.id}`), JSON.stringify(data.screenplay));
+    }
+    const existing = await getScripts().catch(() => []);
+    const nextScripts = [data.script, ...existing.map(s => ({ ...s, isCurrentDraft: false })).filter(s => s.id !== data.script.id)];
+    localStorage.setItem(getUserStorageKey('scripts'), JSON.stringify(nextScripts));
+    localStorage.setItem(getUserStorageKey('selected_script'), data.script.id);
+  }
+  return data;
+}
+
+export async function cancelPdfImport(previewToken) {
+  if (!previewToken) return { cancelled: true };
+  if (isLocalMode()) {
+    const localImp = await import('./pdfLocalImporter.js');
+    return localImp.cancelLocalPdfImport(previewToken);
+  }
+  try {
+    return await request('/scripts/import-pdf/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ previewToken }),
+      timeoutMs: 8000,
+      moduleName: 'pdf-import'
+    });
+  } catch {
+    return { cancelled: true };
+  }
 }
 
 // 3. SCREENPLAY API
@@ -2806,10 +2945,16 @@ export async function updateBreakdownItem(scriptId, itemId, updates) {
 
 export async function deleteBreakdownItem(scriptId, itemId) {
   if (isLocalMode()) {
-    const list = await localRepo.getProductionSection(scriptId, 'breakdown', []);
-    const filtered = list.filter(b => b.id !== itemId);
-    await localRepo.saveProductionSection(scriptId, 'breakdown', filtered);
-    return { success: true, removedId: itemId };
+    return await localRepo.softDeleteProductionEntity(
+      scriptId,
+      'breakdown',
+      (b) => b.id === itemId,
+      (b) => ({
+        entityId: b.id,
+        title: b.name || 'Breakdown Element',
+        subtitle: `${b.category || 'Element'} · Scene ${b.sceneNumber || 1}`
+      })
+    );
   }
   try {
     const data = await request(`/production/${scriptId}/breakdown/${itemId}`, {
@@ -3175,6 +3320,18 @@ export async function restoreProductionSnapshot(scriptId, versionTag) {
 }
 
 export async function deleteProductionCallSheet(scriptId, csId) {
+  if (isLocalMode()) {
+    return await localRepo.softDeleteProductionEntity(
+      scriptId,
+      'call-sheets',
+      (c) => c.id === csId,
+      (cs) => ({
+        entityId: cs.id,
+        title: `Call Sheet #${cs.callSheetNumber || '?'} — ${cs.shootDay || 'Shoot Day'}`,
+        subtitle: `${cs.shootDate || ''} · ${cs.locationName || 'Location TBD'}`.replace(/^\s*·\s*/, '')
+      })
+    );
+  }
   try {
     const res = await request(`/production/${scriptId}/call-sheets/${csId}`, { method: 'DELETE' });
     if (res?.success) {
@@ -3187,11 +3344,7 @@ export async function deleteProductionCallSheet(scriptId, csId) {
 
   const sheets = await getProductionCallSheets(scriptId);
   const filtered = sheets.filter(c => c.id !== csId);
-  if (isLocalMode()) {
-    await localRepo.saveProductionSection(scriptId, 'callSheets', filtered);
-  } else {
-    localStorage.setItem(getUserStorageKey(`prod_callsheets_${scriptId}`), JSON.stringify(filtered));
-  }
+  localStorage.setItem(getUserStorageKey(`prod_callsheets_${scriptId}`), JSON.stringify(filtered));
   return { success: true, removedId: csId };
 }
 
@@ -3234,6 +3387,19 @@ export async function addProductionScheduleDay(scriptId, dayData) {
 
 export async function deleteProductionScheduleDay(scriptId, dayNumber) {
   const num = Number(dayNumber);
+  if (isLocalMode()) {
+    const res = await localRepo.softDeleteProductionEntity(
+      scriptId,
+      'schedule',
+      (d) => Number(d.dayNumber) === num,
+      (d) => ({
+        entityId: `day-${d.dayNumber}`,
+        title: `Day ${d.dayNumber}: ${d.title || d.date || 'Shoot Day'}`,
+        subtitle: `${(d.sceneNumbers || []).length} scenes · ${d.location || 'Location TBD'}`
+      })
+    );
+    return { ...res, removedDayNumber: num };
+  }
   try {
     const res = await request(`/production/${scriptId}/schedule/day/${num}`, { method: 'DELETE' });
     if (res?.success) {
@@ -3246,11 +3412,7 @@ export async function deleteProductionScheduleDay(scriptId, dayNumber) {
 
   const days = await getProductionSchedule(scriptId);
   const filtered = days.filter(d => d.dayNumber !== num);
-  if (isLocalMode()) {
-    await localRepo.saveProductionSection(scriptId, 'schedule', filtered);
-  } else {
-    localStorage.setItem(getUserStorageKey(`prod_schedule_${scriptId}`), JSON.stringify(filtered));
-  }
+  localStorage.setItem(getUserStorageKey(`prod_schedule_${scriptId}`), JSON.stringify(filtered));
   return { success: true, removedDayNumber: num };
 }
 
@@ -3325,6 +3487,18 @@ export async function updateProductionResource(scriptId, resId, updates) {
 }
 
 export async function deleteProductionResource(scriptId, resId) {
+  if (isLocalMode()) {
+    return await localRepo.softDeleteProductionEntity(
+      scriptId,
+      'resources',
+      (r) => r.id === resId,
+      (r) => ({
+        entityId: r.id,
+        title: r.name || 'Resource',
+        subtitle: `${r.category || 'Resource'} · ${r.role || ''}`.replace(/\s*·\s*$/, '')
+      })
+    );
+  }
   try {
     const res = await request(`/production/${scriptId}/resources/${resId}`, { method: 'DELETE' });
     if (res?.success) {
@@ -3338,12 +3512,8 @@ export async function deleteProductionResource(scriptId, resId) {
 
   const list = await getProductionResources(scriptId);
   const filtered = list.filter(r => r.id !== resId);
-  if (isLocalMode()) {
-    await localRepo.saveProductionSection(scriptId, 'resources', filtered);
-  } else {
-    localStorage.setItem(getUserStorageKey(`prod_res_${scriptId}`), JSON.stringify(filtered));
-    localStorage.setItem(getUserStorageKey(`prod_resources_${scriptId}`), JSON.stringify(filtered));
-  }
+  localStorage.setItem(getUserStorageKey(`prod_res_${scriptId}`), JSON.stringify(filtered));
+  localStorage.setItem(getUserStorageKey(`prod_resources_${scriptId}`), JSON.stringify(filtered));
   return { success: true, removedId: resId };
 }
 
@@ -3386,6 +3556,18 @@ export async function createProductionDocument(scriptId, docData) {
 }
 
 export async function deleteProductionDocument(scriptId, docId) {
+  if (isLocalMode()) {
+    return await localRepo.softDeleteProductionEntity(
+      scriptId,
+      'documents',
+      (d) => d.id === docId,
+      (d) => ({
+        entityId: d.id,
+        title: d.title || 'Production Document',
+        subtitle: `${d.type || 'Document'} · ${d.version || ''}`.replace(/\s*·\s*$/, '')
+      })
+    );
+  }
   try {
     const res = await request(`/production/${scriptId}/documents/${docId}`, { method: 'DELETE' });
     if (res?.success) {
@@ -3398,12 +3580,53 @@ export async function deleteProductionDocument(scriptId, docId) {
 
   const docs = await getProductionDocuments(scriptId);
   const filtered = docs.filter(d => d.id !== docId);
-  if (isLocalMode()) {
-    await localRepo.saveProductionSection(scriptId, 'documents', filtered);
-  } else {
-    localStorage.setItem(getUserStorageKey(`prod_docs_${scriptId}`), JSON.stringify(filtered));
-  }
+  localStorage.setItem(getUserStorageKey(`prod_docs_${scriptId}`), JSON.stringify(filtered));
   return { success: true, removedId: docId };
+}
+
+export async function getProductionRecycleBin(scriptId, moduleType) {
+  if (!scriptId) return [];
+  if (isLocalMode()) {
+    return await localRepo.getProductionRecycleBin(scriptId, moduleType);
+  }
+  const qs = moduleType ? `?moduleType=${encodeURIComponent(moduleType)}` : '';
+  const data = await request(`/production/${scriptId}/recycle-bin${qs}`, {
+    method: 'GET',
+    moduleName: 'production-recycle-bin'
+  });
+  return Array.isArray(data?.items) ? data.items : [];
+}
+
+export async function restoreProductionRecycleBinItem(scriptId, binId) {
+  if (isLocalMode()) {
+    return await localRepo.restoreProductionRecycleBinItem(scriptId, binId);
+  }
+  return await request(`/production/${scriptId}/recycle-bin/restore`, {
+    method: 'POST',
+    body: JSON.stringify({ binId }),
+    moduleName: 'production-recycle-bin'
+  });
+}
+
+export async function permanentlyDeleteProductionRecycleBinItem(scriptId, binId) {
+  if (isLocalMode()) {
+    return await localRepo.permanentlyDeleteProductionRecycleBinItem(scriptId, binId);
+  }
+  return await request(`/production/${scriptId}/recycle-bin/${binId}`, {
+    method: 'DELETE',
+    moduleName: 'production-recycle-bin'
+  });
+}
+
+export async function emptyProductionRecycleBin(scriptId, moduleType) {
+  if (isLocalMode()) {
+    return await localRepo.emptyProductionRecycleBin(scriptId, moduleType);
+  }
+  return await request(`/production/${scriptId}/recycle-bin/empty`, {
+    method: 'POST',
+    body: JSON.stringify({ moduleType }),
+    moduleName: 'production-recycle-bin'
+  });
 }
 
 // =========================================================================

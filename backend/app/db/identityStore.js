@@ -403,6 +403,29 @@ export async function persistAuthIdentityStrict(identity) {
   return true;
 }
 
+export async function removeAuthIdentityStrict(identityId) {
+  if (!identityId) return false;
+  if (isTestMemoryMode()) return true;
+
+  const pgUrl = getAuthPgUrl();
+  const persistenceMode = getPersistenceMode();
+
+  if (pgUrl) {
+    const pool = await getAuthPool();
+    await pool.query('DELETE FROM scriptora_auth_identities WHERE id = $1', [identityId]);
+  } else if (postgrestStatus === 'available') {
+    await supabaseRestFetch(`scriptora_auth_identities?id=eq.${encodeURIComponent(identityId)}`, {
+      method: 'DELETE',
+      headers: { Prefer: 'return=minimal' }
+    });
+  }
+
+  if (persistenceMode !== 'memory') {
+    await deleteShard('identities', identityId).catch(() => {});
+  }
+  return true;
+}
+
 export async function persistNewAccountAtomic(user, identity) {
   if (isTestMemoryMode()) return true;
   const pgUrl = getAuthPgUrl();

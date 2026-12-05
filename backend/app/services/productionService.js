@@ -275,13 +275,19 @@ export function deleteBreakdownItem(scriptId, itemId) {
   const idx = db.productionBreakdown.findIndex(b => b.id === itemId && b.scriptId === scriptId);
   if (idx === -1) throw new Error("Breakdown item not found");
   const removed = db.productionBreakdown.splice(idx, 1)[0];
+  const binItem = pushToProductionRecycleBin(scriptId, 'breakdown', {
+    entityId: removed.id,
+    title: removed.name || 'Breakdown Element',
+    subtitle: `${removed.category || 'Element'} · Scene ${removed.sceneNumber || 1}`,
+    snapshot: removed
+  });
   logProductionAudit(scriptId, {
     action: "DELETE_BREAKDOWN_ITEM",
     category: "BREAKDOWN",
-    details: `Removed "${removed.name}" (${removed.category}) from Scene ${removed.sceneNumber}`,
+    details: `Moved "${removed.name}" (${removed.category}) from Scene ${removed.sceneNumber} to Script Breakdown Recycle Bin`,
     sourceVersion: "Draft 1.0"
   });
-  return { success: true, removedId: itemId };
+  return { success: true, removedId: itemId, softDeleted: true, binId: binItem.id };
 }
 
 export function createBreakdownItem(scriptId, itemData) {
@@ -510,19 +516,24 @@ export function restoreProductionSnapshot(scriptId, versionTag) {
   return ws;
 }
 
-// 7. CALL SHEET DELETE / ARCHIVE
+// 7. CALL SHEET DELETE / RECYCLE BIN
 export function deleteProductionCallSheet(scriptId, callSheetId) {
   const idx = db.productionCallSheets.findIndex(c => c.scriptId === scriptId && c.id === callSheetId);
   if (idx === -1) throw new Error("Call sheet not found");
-  const cs = db.productionCallSheets[idx];
-  db.productionCallSheets.splice(idx, 1);
+  const cs = db.productionCallSheets.splice(idx, 1)[0];
+  const binItem = pushToProductionRecycleBin(scriptId, 'call-sheets', {
+    entityId: cs.id,
+    title: `Call Sheet #${cs.callSheetNumber || '?'} — ${cs.shootDay || 'Shoot Day'}`,
+    subtitle: `${cs.shootDate || ''} · ${cs.locationName || 'Location TBD'}`.replace(/^\s*·\s*/, ''),
+    snapshot: cs
+  });
   logProductionAudit(scriptId, {
     action: "DELETE_CALL_SHEET",
     category: "CALL_SHEET",
-    details: `Removed Call Sheet #${cs.callSheetNumber} (${cs.shootDay})`,
+    details: `Moved Call Sheet #${cs.callSheetNumber} (${cs.shootDay}) to Call Sheets Recycle Bin`,
     sourceVersion: "Draft 1.0"
   });
-  return { success: true, removedId: callSheetId };
+  return { success: true, removedId: callSheetId, softDeleted: true, binId: binItem.id };
 }
 
 // 8. SCHEDULE DAYS CRUD
@@ -559,13 +570,19 @@ export function deleteProductionScheduleDay(scriptId, dayNumber) {
   const idx = db.productionSchedule.findIndex(d => d.scriptId === scriptId && d.dayNumber === num);
   if (idx === -1) throw new Error("Shoot day not found");
   const removed = db.productionSchedule.splice(idx, 1)[0];
+  const binItem = pushToProductionRecycleBin(scriptId, 'schedule', {
+    entityId: `day-${removed.dayNumber}`,
+    title: `Day ${removed.dayNumber}: ${removed.title || removed.date || 'Shoot Day'}`,
+    subtitle: `${(removed.sceneNumbers || []).length} scenes · ${removed.location || 'Location TBD'}`,
+    snapshot: removed
+  });
   logProductionAudit(scriptId, {
     action: "DELETE_SHOOT_DAY",
     category: "SCHEDULE",
-    details: `Deleted Day ${removed.dayNumber} (${removed.title}) from master schedule`,
+    details: `Moved Day ${removed.dayNumber} (${removed.title}) to Shooting Schedule Recycle Bin`,
     sourceVersion: "Draft 1.0"
   });
-  return { success: true, removedDayNumber: num };
+  return { success: true, removedDayNumber: num, softDeleted: true, binId: binItem.id };
 }
 
 // 9. RESOURCES / DIRECTORY CRUD
@@ -610,13 +627,19 @@ export function deleteProductionResource(scriptId, resId) {
   const idx = db.productionResources.findIndex(r => r.scriptId === scriptId && r.id === resId);
   if (idx === -1) throw new Error("Resource not found");
   const removed = db.productionResources.splice(idx, 1)[0];
+  const binItem = pushToProductionRecycleBin(scriptId, 'resources', {
+    entityId: removed.id,
+    title: removed.name || 'Resource',
+    subtitle: `${removed.category || 'Resource'} · ${removed.role || ''}`.replace(/\s*·\s*$/, ''),
+    snapshot: removed
+  });
   logProductionAudit(scriptId, {
     action: "DELETE_RESOURCE",
     category: "DIRECTORY",
-    details: `Removed ${removed.name} (${removed.category}) from directory`,
+    details: `Moved ${removed.name} (${removed.category}) to Resources Recycle Bin`,
     sourceVersion: "Draft 1.0"
   });
-  return { success: true, removedId: resId };
+  return { success: true, removedId: resId, softDeleted: true, binId: binItem.id };
 }
 
 // 10. DOCUMENTS CRUD
@@ -649,13 +672,125 @@ export function deleteProductionDocument(scriptId, docId) {
   const idx = db.productionDocuments.findIndex(d => d.scriptId === scriptId && d.id === docId);
   if (idx === -1) throw new Error("Document not found");
   const removed = db.productionDocuments.splice(idx, 1)[0];
+  const binItem = pushToProductionRecycleBin(scriptId, 'documents', {
+    entityId: removed.id,
+    title: removed.title || 'Production Document',
+    subtitle: `${removed.type || 'Document'} · ${removed.version || ''}`.replace(/\s*·\s*$/, ''),
+    snapshot: removed
+  });
   logProductionAudit(scriptId, {
     action: "DELETE_DOCUMENT",
     category: "DOCUMENTS",
-    details: `Removed document "${removed.title}"`,
+    details: `Moved document "${removed.title}" to Documents Recycle Bin`,
     sourceVersion: "Draft 1.0"
   });
-  return { success: true, removedId: docId };
+  return { success: true, removedId: docId, softDeleted: true, binId: binItem.id };
+}
+
+// 11. INDEPENDENT PRE-PRODUCTION RECYCLE BINS (Per-Module Isolation)
+const VALID_PRODUCTION_BIN_MODULES = new Set(['breakdown', 'schedule', 'call-sheets', 'resources', 'documents']);
+
+function pushToProductionRecycleBin(scriptId, moduleType, { entityId, title, subtitle, snapshot }) {
+  if (!db.productionRecycleBin) db.productionRecycleBin = [];
+  const entry = {
+    id: `prb-${moduleType}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    scriptId,
+    moduleType,
+    entityId: String(entityId || ''),
+    title: String(title || 'Deleted Record'),
+    subtitle: String(subtitle || ''),
+    deletedAt: new Date().toISOString(),
+    snapshot: JSON.parse(JSON.stringify(snapshot))
+  };
+  db.productionRecycleBin.unshift(entry);
+  return entry;
+}
+
+export function getProductionRecycleBin(scriptId, moduleType = null) {
+  if (!scriptId) return [];
+  return (db.productionRecycleBin || [])
+    .filter(item => item.scriptId === scriptId && (!moduleType || item.moduleType === moduleType))
+    .sort((a, b) => new Date(b.deletedAt || 0) - new Date(a.deletedAt || 0));
+}
+
+export function restoreProductionRecycleBinItem(scriptId, binId) {
+  if (!db.productionRecycleBin) db.productionRecycleBin = [];
+  const idx = db.productionRecycleBin.findIndex(item => item.scriptId === scriptId && item.id === binId);
+  if (idx === -1) throw new Error('Recycled production item not found');
+  const entry = db.productionRecycleBin.splice(idx, 1)[0];
+  const snap = JSON.parse(JSON.stringify(entry.snapshot || {}));
+  snap.scriptId = scriptId;
+
+  let restored = snap;
+  if (entry.moduleType === 'breakdown') {
+    if (db.productionBreakdown.some(b => b.scriptId === scriptId && b.id === snap.id)) {
+      snap.id = `${snap.id}-restored-${Date.now().toString(36)}`;
+    }
+    db.productionBreakdown.unshift(snap);
+  } else if (entry.moduleType === 'schedule') {
+    const existingDays = db.productionSchedule.filter(d => d.scriptId === scriptId);
+    if (existingDays.some(d => d.dayNumber === Number(snap.dayNumber))) {
+      snap.dayNumber = existingDays.length > 0 ? Math.max(...existingDays.map(d => Number(d.dayNumber) || 0)) + 1 : 1;
+    }
+    db.productionSchedule.push(snap);
+    db.productionSchedule.sort((a, b) => Number(a.dayNumber || 0) - Number(b.dayNumber || 0));
+  } else if (entry.moduleType === 'call-sheets') {
+    if (db.productionCallSheets.some(c => c.scriptId === scriptId && c.id === snap.id)) {
+      snap.id = `${snap.id}-restored-${Date.now().toString(36)}`;
+    }
+    db.productionCallSheets.push(snap);
+  } else if (entry.moduleType === 'resources') {
+    if (db.productionResources.some(r => r.scriptId === scriptId && r.id === snap.id)) {
+      snap.id = `${snap.id}-restored-${Date.now().toString(36)}`;
+    }
+    db.productionResources.push(snap);
+  } else if (entry.moduleType === 'documents') {
+    if (db.productionDocuments.some(d => d.scriptId === scriptId && d.id === snap.id)) {
+      snap.id = `${snap.id}-restored-${Date.now().toString(36)}`;
+    }
+    db.productionDocuments.unshift(snap);
+  }
+
+  logProductionAudit(scriptId, {
+    action: "RESTORE_FROM_RECYCLE_BIN",
+    category: entry.moduleType.toUpperCase(),
+    details: `Restored "${entry.title}" (${entry.moduleType}) from Pre-production Recycle Bin`,
+    sourceVersion: "Draft 1.0"
+  });
+  return { success: true, moduleType: entry.moduleType, restored };
+}
+
+export function permanentlyDeleteProductionRecycleBinItem(scriptId, binId) {
+  if (!db.productionRecycleBin) db.productionRecycleBin = [];
+  const idx = db.productionRecycleBin.findIndex(item => item.scriptId === scriptId && item.id === binId);
+  if (idx === -1) throw new Error('Recycled production item not found');
+  const removed = db.productionRecycleBin.splice(idx, 1)[0];
+  logProductionAudit(scriptId, {
+    action: "PERMANENT_DELETE_RECYCLE_BIN_ITEM",
+    category: removed.moduleType.toUpperCase(),
+    details: `Permanently deleted "${removed.title}" from ${removed.moduleType} Recycle Bin`,
+    sourceVersion: "Draft 1.0"
+  });
+  return { success: true, removedId: binId, moduleType: removed.moduleType };
+}
+
+export function emptyProductionRecycleBin(scriptId, moduleType) {
+  if (!moduleType || !VALID_PRODUCTION_BIN_MODULES.has(moduleType)) {
+    throw new Error('Valid moduleType is required to empty Pre-production Recycle Bin');
+  }
+  if (!db.productionRecycleBin) db.productionRecycleBin = [];
+  const before = db.productionRecycleBin.length;
+  db.productionRecycleBin = db.productionRecycleBin.filter(
+    item => !(item.scriptId === scriptId && item.moduleType === moduleType)
+  );
+  const removedCount = before - db.productionRecycleBin.length;
+  logProductionAudit(scriptId, {
+    action: "EMPTY_MODULE_RECYCLE_BIN",
+    category: moduleType.toUpperCase(),
+    details: `Emptied ${removedCount} item(s) from ${moduleType} Recycle Bin`,
+    sourceVersion: "Draft 1.0"
+  });
+  return { success: true, moduleType, removedCount };
 }
 
 

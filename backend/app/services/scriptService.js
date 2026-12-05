@@ -6,7 +6,7 @@ import {
 } from '../models/db.js';
 
 export function getScripts() {
-  return db.scripts;
+  return db.scripts.filter(s => !s.inRecycleBin && !s.deletedAt);
 }
 
 export function getScriptsForUser(user) {
@@ -16,6 +16,7 @@ export function getScriptsForUser(user) {
   const email = (user.email || '').toLowerCase().trim();
 
   return db.scripts.filter(s => {
+    if (s.inRecycleBin || s.deletedAt) return false;
     if (s.ownerId && (String(s.ownerId) === uid || (fbUid && String(s.ownerId) === fbUid))) return true;
     if (email && s.ownerEmail && s.ownerEmail.toLowerCase().trim() === email) return true;
 
@@ -29,6 +30,31 @@ export function getScriptsForUser(user) {
 
     return false;
   });
+}
+
+export function getScriptRecycleBinForUser(user) {
+  if (!user || !user.id) return [];
+  const uid = String(user.id);
+  const fbUid = user.firebaseUid ? String(user.firebaseUid) : null;
+  const email = (user.email || '').toLowerCase().trim();
+
+  return db.scripts
+    .filter(s => {
+      if (!s.inRecycleBin && !s.deletedAt) return false;
+      if (s.ownerId && (String(s.ownerId) === uid || (fbUid && String(s.ownerId) === fbUid))) return true;
+      if (email && s.ownerEmail && s.ownerEmail.toLowerCase().trim() === email) return true;
+      return false;
+    })
+    .sort((a, b) => new Date(b.deletedAt || b.updatedAt || 0) - new Date(a.deletedAt || a.updatedAt || 0))
+    .map(s => {
+      const sp = db.screenplays[s.id];
+      return {
+        ...s,
+        scenesCount: Array.isArray(sp?.scenes) ? sp.scenes.length : (s.scenesCount || 1),
+        wordCount: sp?.wordCount ?? s.wordCount ?? 0,
+        importedFromPdf: sp?.importMetadata?.sourceFormat === 'pdf' || Boolean(s.importedFromPdf)
+      };
+    });
 }
 
 export function getScript(id) {
@@ -232,16 +258,147 @@ export function restoreScript(id) {
   return script;
 }
 
-export function deleteScript(id) {
+function extractStoryboardObjectPathsForScript(scriptId) {
+  const paths = new Set();
+  const baseUrl = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+  const prefix = baseUrl ? `${baseUrl}/storage/v1/object/public/storyboards/` : null;
+
+  const collectUrl = (url) => {
+    if (!url || typeof url !== 'string') return;
+    if (prefix && url.startsWith(prefix)) {
+      paths.add(url.slice(prefix.length));
+    }
+  };
+
+  const sp = db.screenplays[scriptId];
+  if (sp?.scenes) {
+    for (const sc of sp.scenes) {
+      for (const b of sc.blocks || []) {
+        collectUrl(b.url || b.content);
+      }
+    }
+  }
+  for (const sb of (db.storyboards || []).filter(x => x.scriptId === scriptId)) {
+    for (const shot of sb.shots || []) {
+      collectUrl(shot.imageUrl || shot.url);
+    }
+  }
+  for (const r of (db.storyboardRecycleBin || []).filter(x => x.scriptId === scriptId)) {
+    collectUrl(r?.data?.imageUrl || r?.data?.url);
+    for (const shot of r?.data?.shots || []) {
+      collectUrl(shot.imageUrl || shot.url);
+    }
+  }
+  return [...paths];
+}
+
+function isStoragePathStillReferencedElsewhere(storagePath, deletedScriptId) {
+  const baseUrl = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+  if (!baseUrl) return false;
+  const fullUrl = `${baseUrl}/storage/v1/object/public/storyboards/${storagePath}`;
+
+  for (const [sid, sp] of Object.entries(db.screenplays || {})) {
+    if (sid === deletedScriptId || !sp?.scenes) continue;
+    for (const sc of sp.scenes) {
+      for (const b of sc.blocks || []) {
+        if (b.url === fullUrl || b.content === fullUrl) return true;
+      }
+    }
+  }
+  for (const sb of db.storyboards || []) {
+    if (sb.scriptId === deletedScriptId) continue;
+    for (const shot of sb.shots || []) {
+      if (shot.imageUrl === fullUrl || shot.url === fullUrl) return true;
+    }
+  }
+  for (const rb of db.storyboardRecycleBin || []) {
+    if (rb.scriptId === deletedScriptId) continue;
+    if (rb?.data?.imageUrl === fullUrl || rb?.data?.url === fullUrl) return true;
+    for (const shot of rb?.data?.shots || []) {
+      if (shot.imageUrl === fullUrl || shot.url === fullUrl) return true;
+    }
+  }
+  return false;
+}
+
+async function cleanupUnreferencedSupabaseAssets(objectPaths) {
+  const baseUrl = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+  const svcKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!baseUrl || !svcKey || !objectPaths || objectPaths.length === 0) return;
+  if (process.env.NODE_ENV === 'test' && process.env.ENABLE_CLOUD_DB !== 'true') return;
+  try {
+    await fetch(`${baseUrl}/storage/v1/object/storyboards`, {
+      method: 'DELETE',
+      headers: {
+        apikey: svcKey,
+        Authorization: `Bearer ${svcKey}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ prefixes: objectPaths })
+    });
+  } catch {}
+}
+
+export function softDeleteScript(id, actor = null) {
+  const script = db.scripts.find(s => s.id === id);
+  if (!script) return null;
+  if (script.inRecycleBin && script.deletedAt) return script;
+
+  const wasCurrentDraft = script.isCurrentDraft;
+  const ownerId = script.ownerId;
+  script.inRecycleBin = true;
+  script.deletedAt = new Date().toISOString();
+  script.deletedBy = actor?.id || ownerId || null;
+  script.isCurrentDraft = false;
+  script.updated = 'Just now';
+  script.updatedAt = new Date().toISOString();
+  persistScriptState(id);
+
+  if (wasCurrentDraft && ownerId) {
+    const nextOwned = db.scripts.find(s => s.ownerId === ownerId && !s.inRecycleBin && !s.deletedAt && s.id !== id);
+    if (nextOwned) {
+      nextOwned.isCurrentDraft = true;
+      persistScriptState(nextOwned.id);
+    }
+  }
+  return script;
+}
+
+export function restoreScriptFromRecycleBin(id, actor = null) {
+  const script = db.scripts.find(s => s.id === id);
+  if (!script) return null;
+
+  script.inRecycleBin = false;
+  script.deletedAt = null;
+  script.deletedBy = null;
+  script.updated = 'Just now';
+  script.updatedAt = new Date().toISOString();
+
+  const ownerId = actor?.id || script.ownerId;
+  const hasOtherActiveCurrent = db.scripts.some(s =>
+    s.ownerId === ownerId && s.id !== id && !s.inRecycleBin && !s.deletedAt && s.isCurrentDraft
+  );
+  if (!hasOtherActiveCurrent) {
+    script.isCurrentDraft = true;
+  }
+  persistScriptState(id);
+  return script;
+}
+
+export function permanentlyDeleteScript(id) {
   const idx = db.scripts.findIndex(s => s.id === id);
   if (idx === -1) return false;
   const deleted = db.scripts[idx];
   const wasCurrentDraft = deleted.isCurrentDraft;
   const ownerId = deleted.ownerId;
+
+  const candidateAssetPaths = extractStoryboardObjectPathsForScript(id)
+    .filter(p => !isStoragePathStillReferencedElsewhere(p, id));
+
   db.scripts.splice(idx, 1);
 
   if (wasCurrentDraft && ownerId) {
-    const nextOwned = db.scripts.find(s => s.ownerId === ownerId);
+    const nextOwned = db.scripts.find(s => s.ownerId === ownerId && !s.inRecycleBin && !s.deletedAt);
     if (nextOwned) {
       nextOwned.isCurrentDraft = true;
       persistScriptState(nextOwned.id);
@@ -268,7 +425,25 @@ export function deleteScript(id) {
   db.productionCallSheets = (db.productionCallSheets || []).filter(c => c.scriptId !== id);
   db.productionSchedule = (db.productionSchedule || []).filter(s => s.scriptId !== id);
   db.productionReadiness = (db.productionReadiness || []).filter(r => r.scriptId !== id);
+  db.productionRecycleBin = (db.productionRecycleBin || []).filter(r => r.scriptId !== id);
 
   deleteScriptCloudState(id);
+  cleanupUnreferencedSupabaseAssets(candidateAssetPaths);
   return true;
+}
+
+export function emptyScriptRecycleBinForUser(user) {
+  const recycled = getScriptRecycleBinForUser(user);
+  let deletedCount = 0;
+  for (const s of recycled) {
+    if (permanentlyDeleteScript(s.id)) deletedCount += 1;
+  }
+  return { deletedCount };
+}
+
+export function deleteScript(id, { permanent = false, user = null } = {}) {
+  if (permanent) {
+    return permanentlyDeleteScript(id);
+  }
+  return Boolean(softDeleteScript(id, user));
 }

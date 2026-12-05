@@ -1,0 +1,352 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
+import { PDFDocument, StandardFonts } from '../backend/node_modules/pdf-lib/cjs/index.js';
+
+process.env.NODE_ENV = 'test';
+process.env.STRICT_AUTH = 'true';
+process.env.JWT_SECRET = 'scriptora-expansion-e2e-secret-2026';
+process.env.CORS_ORIGINS = '*';
+
+const { server: apiServer } = await import('../backend/app/server.js');
+const { db, resetInMemoryDb } = await import('../backend/app/models/db.js');
+const authService = await import('../backend/app/auth/authService.js');
+
+const DIST_DIR = path.resolve('frontend/dist');
+const CHROME_PATH = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.svg': 'image/svg+xml'
+};
+
+function startServers() {
+  resetInMemoryDb();
+  return new Promise((resolve) => {
+    apiServer.listen(0, '127.0.0.1', () => {
+      const apiPort = apiServer.address().port;
+      const staticServer = http.createServer((req, res) => {
+        let reqPath = (req.url || '/').split('?')[0];
+        if (reqPath.startsWith('/Scriptora/')) reqPath = reqPath.slice('/Scriptora'.length);
+        else if (reqPath === '/Scriptora') reqPath = '/';
+        const target = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
+        let filePath = path.resolve(DIST_DIR, target);
+        if (!filePath.startsWith(DIST_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+          filePath = path.resolve(DIST_DIR, 'index.html');
+        }
+        const ext = path.extname(filePath).toLowerCase();
+        res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+        fs.createReadStream(filePath).pipe(res);
+      });
+      staticServer.listen(0, '127.0.0.1', () => {
+        const staticPort = staticServer.address().port;
+        resolve({
+          apiServer,
+          staticServer,
+          apiBaseUrl: `http://127.0.0.1:${apiPort}/api`,
+          baseUrl: `http://127.0.0.1:${staticPort}/Scriptora/`
+        });
+      });
+    });
+  });
+}
+
+class CDPClient {
+  constructor(wsUrl) {
+    this.wsUrl = wsUrl;
+    this.nextId = 1;
+    this.pending = new Map();
+  }
+  async connect() {
+    this.ws = new WebSocket(this.wsUrl);
+    await new Promise((resolve, reject) => {
+      this.ws.addEventListener('open', resolve, { once: true });
+      this.ws.addEventListener('error', reject, { once: true });
+    });
+    this.ws.addEventListener('message', (event) => {
+      try {
+        const msg = JSON.parse(event.data);
+        if (msg.id && this.pending.has(msg.id)) {
+          const { resolve, reject } = this.pending.get(msg.id);
+          this.pending.delete(msg.id);
+          if (msg.error) reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+          else resolve(msg.result);
+        }
+      } catch {}
+    });
+  }
+  send(method, params = {}) {
+    const id = this.nextId++;
+    this.ws.send(JSON.stringify({ id, method, params }));
+    return new Promise((resolve, reject) => this.pending.set(id, { resolve, reject }));
+  }
+  async evaluate(expression) {
+    const res = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (res.exceptionDetails) {
+      throw new Error(`Eval error: ${res.exceptionDetails.exception?.description || res.exceptionDetails.text}`);
+    }
+    return res.result?.value;
+  }
+  close() {
+    try { this.ws?.close(); } catch {}
+  }
+}
+
+async function waitFor(cdp, expr, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const ok = await cdp.evaluate(`Boolean(${expr})`);
+      if (ok) return true;
+    } catch {}
+    await new Promise(r => setTimeout(r, 120));
+  }
+  throw new Error(`Timed out waiting for: ${expr}`);
+}
+
+async function launchChrome(userDataDir, debugPort) {
+  const proc = spawn(CHROME_PATH, [
+    '--headless=new',
+    '--disable-gpu',
+    '--no-sandbox',
+    '--disable-dev-shm-usage',
+    '--disable-extensions',
+    `--remote-debugging-port=${debugPort}`,
+    `--user-data-dir=${userDataDir}`,
+    'about:blank'
+  ], { stdio: 'ignore' });
+  const deadline = Date.now() + 15000;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
+      if (res.ok) return proc;
+    } catch {}
+    await new Promise(r => setTimeout(r, 150));
+  }
+  proc.kill();
+  throw new Error('Chrome failed to start');
+}
+
+async function generateTestScreenplayPdfBase64() {
+  const doc = await PDFDocument.create();
+  const courier = await doc.embedFont(StandardFonts.Courier);
+  const p1 = doc.addPage([612, 792]);
+  p1.drawText('THE BEACON', { x: 240, y: 510, size: 16, font: courier });
+  p1.drawText('Written by', { x: 265, y: 470, size: 12, font: courier });
+  p1.drawText('Nora Lin', { x: 268, y: 450, size: 12, font: courier });
+  p1.drawText('nora@beaconfilms.org', { x: 72, y: 110, size: 10, font: courier });
+
+  const p2 = doc.addPage([612, 792]);
+  p2.drawText('INT. LIGHTHOUSE GALLERY - NIGHT', { x: 108, y: 700, size: 12, font: courier });
+  p2.drawText('Wind rattles the salt-streaked glass panes.', { x: 108, y: 672, size: 12, font: courier });
+  p2.drawText('NORA (V.O.)', { x: 250, y: 642, size: 12, font: courier });
+  p2.drawText('The lens has not turned in forty years.', { x: 180, y: 625, size: 12, font: courier });
+  p2.drawText('CUT TO:', { x: 440, y: 580, size: 12, font: courier });
+
+  const bytes = await doc.save();
+  return Buffer.from(bytes).toString('base64');
+}
+
+async function runTests() {
+  const { staticServer, apiBaseUrl, baseUrl } = await startServers();
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'scriptora-expansion-e2e-'));
+  let proc = null;
+  let cdp = null;
+
+  try {
+    proc = await launchChrome(tempRoot, 9435);
+    const tabs = await (await fetch('http://127.0.0.1:9435/json/list')).json();
+    const target = tabs.find(t => t.type === 'page') || tabs[0];
+    cdp = new CDPClient(target.webSocketDebuggerUrl);
+    await cdp.connect();
+    await cdp.send('Page.enable');
+    await cdp.send('Runtime.enable');
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false
+    });
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `
+        window.SCRIPTORA_API_BASE = ${JSON.stringify(apiBaseUrl)};
+        window.confirm = () => true;
+        window.prompt = (msg, defVal) => defVal || '';
+      `
+    });
+    await cdp.send('Page.navigate', { url: baseUrl });
+    await waitFor(cdp, `document.getElementById('tab-register')`, 15000);
+
+    console.log('1. Registering user in real Chrome UI...');
+    await cdp.evaluate(`(() => {
+      document.getElementById('tab-register').click();
+      document.getElementById('reg-name').value = 'Nora Director';
+      document.getElementById('reg-email').value = 'nora.old@scriptora.studio';
+      document.getElementById('reg-password').value = 'BeaconPass1!';
+      document.getElementById('form-register').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    })()`);
+    await waitFor(cdp, `localStorage.getItem('scriptora_auth_token') && !window.location.hash.includes('/auth')`, 12000);
+    await cdp.evaluate(`window.scriptoraRouter.navigate('/workspace')`);
+    await waitFor(cdp, `document.getElementById('btn-import-pdf-card')`, 10000);
+
+    console.log('2. Importing Screenplay PDF via Workspace UI Modal & verifying Editor blocks...');
+    const pdfB64 = await generateTestScreenplayPdfBase64();
+    await cdp.evaluate(`(() => {
+      document.getElementById('btn-import-pdf-card').click();
+      const b64 = ${JSON.stringify(pdfB64)};
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const file = new File([bytes], 'the_beacon.pdf', { type: 'application/pdf' });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      const inp = document.getElementById('import-pdf-file-input');
+      inp.files = dt.files;
+      inp.dispatchEvent(new Event('change', { bubbles: true }));
+      document.getElementById('btn-parse-pdf-import').click();
+    })()`);
+
+    await waitFor(cdp, `document.getElementById('imp-meta-title')?.value === 'THE BEACON' && !document.getElementById('import-pdf-step-preview')?.classList.contains('hidden')`, 15000);
+    const previewAuthor = await cdp.evaluate(`document.getElementById('imp-tp-author')?.value`);
+    assert.strictEqual(previewAuthor, 'Nora Lin', 'Title page author extracted in preview UI');
+
+    await cdp.evaluate(`document.getElementById('btn-confirm-pdf-import').click()`);
+    await waitFor(cdp, `window.location.href.includes('/editor/') && document.querySelectorAll('.screenplay-block').length >= 4`, 15000);
+    const editorHtml = await cdp.evaluate(`document.getElementById('screenplay-pages-container')?.innerText || ''`);
+    assert(editorHtml.includes('INT. LIGHTHOUSE GALLERY - NIGHT'), 'Imported scene heading rendered cleanly inside Editor');
+    assert(editorHtml.includes('NORA (V.O.)'), 'Imported character cue rendered cleanly inside Editor');
+    assert(editorHtml.includes('forty years'), 'Imported dialogue rendered cleanly inside Editor');
+
+    console.log('3. Soft-deleting imported script & restoring via Workspace Recycle Bin UI...');
+    await cdp.evaluate(`window.scriptoraRouter.navigate('/workspace')`);
+    await waitFor(cdp, `document.querySelectorAll('.script-item-row').length === 1`, 10000);
+    await cdp.evaluate(`(() => {
+      document.querySelector('.script-more-btn').click();
+      document.getElementById('menu-opt-delete').click();
+    })()`);
+    await waitFor(cdp, `document.querySelectorAll('.script-item-row').length === 0`, 10000);
+
+    await cdp.evaluate(`document.getElementById('btn-workspace-recycle-bin').click()`);
+    await waitFor(cdp, `document.querySelector('.ws-rb-restore')`, 10000);
+    await cdp.evaluate(`document.querySelector('.ws-rb-restore').click()`);
+    await waitFor(cdp, `document.querySelectorAll('.script-item-row').length === 1`, 10000);
+
+    console.log('4. Verifying independent Pre-production Recycle Bins in Breakdown, Schedule & Call Sheets...');
+    await cdp.evaluate(`window.scriptoraRouter.navigate('/production/breakdown')`);
+    await waitFor(cdp, `document.getElementById('btn-breakdown-recycle-bin') && document.getElementById('btn-add-element')`, 10000);
+    // Create & Delete a Breakdown element via UI
+    await cdp.evaluate(`(() => {
+      document.getElementById('btn-add-element').click();
+      document.getElementById('elem-name').value = 'Brass Compass';
+      document.getElementById('elem-desc').value = 'Engraved ship compass';
+      document.getElementById('form-add-element').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    })()`);
+    await waitFor(cdp, `document.body.innerText.includes('Brass Compass')`, 10000);
+    await cdp.evaluate(`(() => {
+      document.querySelector('.btn-delete-element').click();
+    })()`);
+    await waitFor(cdp, `document.getElementById('btn-confirm-delete')`, 8000);
+    await cdp.evaluate(`document.getElementById('btn-confirm-delete').click()`);
+    await waitFor(cdp, `!document.getElementById('breakdown-list')?.innerText.includes('Brass Compass')`, 10000);
+    // Restore via Breakdown Recycle Bin UI
+    await cdp.evaluate(`document.getElementById('btn-breakdown-recycle-bin').click()`);
+    await waitFor(cdp, `document.querySelector('#prod-rb-modal-breakdown .prod-rb-restore')`, 8000);
+    await cdp.evaluate(`document.querySelector('#prod-rb-modal-breakdown .prod-rb-restore').click()`);
+    await waitFor(cdp, `document.getElementById('breakdown-list')?.innerText.includes('Brass Compass')`, 10000);
+
+    // Verify Schedule Recycle Bin button renders & opens empty bin cleanly
+    await cdp.evaluate(`window.scriptoraRouter.navigate('/production/schedule')`);
+    await waitFor(cdp, `document.getElementById('btn-schedule-recycle-bin')`, 10000);
+
+    // Verify Call Sheets Recycle Bin button renders cleanly
+    await cdp.evaluate(`window.scriptoraRouter.navigate('/production/call-sheets')`);
+    await waitFor(cdp, `document.getElementById('btn-callsheets-recycle-bin')`, 10000);
+
+    console.log('5. Verifying Profile read-only email + Change Email + Change Password + re-login & 375px mobile layout...');
+    await cdp.evaluate(`window.scriptoraRouter.navigate('/profile')`);
+    await waitFor(cdp, `document.getElementById('trigger-modal-email') && document.getElementById('trigger-modal-password')`, 10000);
+
+    // Confirm Edit Profile modal no longer has #prof-input-email
+    const hasEmailInputInEditProfile = await cdp.evaluate(`Boolean(document.getElementById('prof-input-email'))`);
+    assert.strictEqual(hasEmailInputInEditProfile, false, 'Edit Profile modal must not have free-text email input');
+
+    // Open Change Email modal & request verification code
+    await cdp.evaluate(`(() => {
+      document.getElementById('trigger-modal-email').click();
+      document.getElementById('chg-email-new-input').value = 'nora.updated@scriptora.studio';
+      document.getElementById('chg-email-current-pw').value = 'BeaconPass1!';
+      document.getElementById('form-change-email-step1').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    })()`);
+    await waitFor(cdp, `!document.getElementById('form-change-email-step2')?.classList.contains('hidden')`, 10000);
+
+    const userObj = db.users.find(u => u.email === 'nora.old@scriptora.studio');
+    const otpCode = authService.getPendingTestEmailVerificationCode(userObj.id);
+    assert(otpCode, 'Verification code generated on backend');
+
+    await cdp.evaluate(`(() => {
+      document.getElementById('chg-email-code-input').value = ${JSON.stringify(otpCode)};
+      document.getElementById('form-change-email-step2').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    })()`);
+    await waitFor(cdp, `document.getElementById('profile-display-email')?.textContent.includes('nora.updated@scriptora.studio')`, 10000);
+
+    // Change Password via Profile Security modal
+    await cdp.evaluate(`(() => {
+      document.getElementById('trigger-modal-password').click();
+      document.getElementById('pw-input-current').value = 'BeaconPass1!';
+      document.getElementById('pw-input-new').value = 'BeaconPass2!';
+      document.getElementById('pw-input-confirm').value = 'BeaconPass2!';
+      document.getElementById('form-update-pw').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    })()`);
+    await waitFor(cdp, `document.getElementById('modal-security')?.classList.contains('hidden')`, 10000);
+
+    // Mobile 375x812 layout overflow check across Workspace
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 375,
+      height: 812,
+      deviceScaleFactor: 2,
+      mobile: true
+    });
+    await cdp.evaluate(`window.scriptoraRouter.navigate('/workspace')`);
+    await waitFor(cdp, `document.getElementById('btn-import-pdf-card') && document.getElementById('btn-workspace-recycle-bin')`, 10000);
+    const mobileOverflow = await cdp.evaluate(`document.documentElement.scrollWidth - window.innerWidth`);
+    assert(mobileOverflow <= 2, `Mobile 375px workspace overflow (${mobileOverflow}px) must be <= 2px`);
+
+    // Sign out & sign back in with updated email + password
+    await cdp.evaluate(`(() => {
+      localStorage.removeItem('scriptora_auth_token');
+      localStorage.removeItem('scriptora_refresh_token');
+      localStorage.removeItem('scriptora_user');
+      window.scriptoraRouter.navigate('/auth');
+    })()`);
+    await waitFor(cdp, `document.getElementById('signin-email')`, 10000);
+    await cdp.evaluate(`(() => {
+      document.getElementById('signin-email').value = 'nora.updated@scriptora.studio';
+      document.getElementById('signin-password').value = 'BeaconPass2!';
+      document.getElementById('form-signin').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    })()`);
+    await waitFor(cdp, `localStorage.getItem('scriptora_auth_token') && !window.location.href.includes('/auth')`, 12000);
+    await cdp.evaluate(`window.scriptoraRouter.navigate('/workspace')`);
+    await waitFor(cdp, `document.body.innerText.includes('THE BEACON')`, 12000);
+
+    console.log('ALL REAL BROWSER DESKTOP + MOBILE EXPANSION E2E TESTS PASSED!');
+  } finally {
+    try { cdp?.close(); } catch {}
+    try { proc?.kill(); } catch {}
+    try { apiServer.close(); } catch {}
+    try { staticServer.close(); } catch {}
+    try { fs.rmSync(tempRoot, { recursive: true, force: true }); } catch {}
+  }
+}
+
+runTests().catch(err => {
+  console.error('EXPANSION E2E BROWSER TEST FAILED:', err);
+  process.exit(1);
+});

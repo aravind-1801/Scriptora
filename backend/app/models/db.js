@@ -88,6 +88,7 @@ function buildEmptyDbState() {
     productionCallSheets: [],
     productionSchedule: [],
     productionReadiness: [],
+    productionRecycleBin: [],
     storyboards: [],
     storyboardRecycleBin: []
   };
@@ -218,10 +219,11 @@ export function persistScriptState(scriptId) {
       proposals: db.productionProposals.filter(p => p.scriptId === scriptId),
       audit: db.productionAudit.filter(a => a.scriptId === scriptId),
       scenes: db.productionScenes.filter(s => s.scriptId === scriptId),
-      breakdown: db.productionBreakdown.find(b => b.scriptId === scriptId) || null,
+      breakdown: db.productionBreakdown.filter(b => b.scriptId === scriptId),
       callSheets: db.productionCallSheets.filter(c => c.scriptId === scriptId),
       schedule: db.productionSchedule.filter(s => s.scriptId === scriptId),
-      readiness: db.productionReadiness.find(r => r.scriptId === scriptId) || null
+      readiness: db.productionReadiness.filter(r => r.scriptId === scriptId),
+      recycleBin: (db.productionRecycleBin || []).filter(r => r.scriptId === scriptId)
     },
     updatedAt: new Date().toISOString()
   };
@@ -312,7 +314,9 @@ export function hydrateScriptPayload(payload) {
   if (Array.isArray(payload.securityActivity)) db.securityActivity[scriptId] = payload.securityActivity;
   if (payload.e2ee) db.e2ee[scriptId] = payload.e2ee;
 
-  const prod = payload.production || {};
+  const prod = payload.production;
+  if (!prod) return;
+
   db.productionWorkspaces = db.productionWorkspaces.filter(w => w.scriptId !== scriptId);
   if (prod.workspace) db.productionWorkspaces.push(prod.workspace);
 
@@ -323,13 +327,25 @@ export function hydrateScriptPayload(payload) {
   db.productionScenes = db.productionScenes.filter(s => s.scriptId !== scriptId).concat(prod.scenes || []);
 
   db.productionBreakdown = db.productionBreakdown.filter(b => b.scriptId !== scriptId);
-  if (prod.breakdown) db.productionBreakdown.push(prod.breakdown);
+  if (Array.isArray(prod.breakdown)) {
+    db.productionBreakdown = db.productionBreakdown.concat(prod.breakdown);
+  } else if (prod.breakdown) {
+    db.productionBreakdown.push(prod.breakdown);
+  }
 
   db.productionCallSheets = db.productionCallSheets.filter(c => c.scriptId !== scriptId).concat(prod.callSheets || []);
   db.productionSchedule = db.productionSchedule.filter(s => s.scriptId !== scriptId).concat(prod.schedule || []);
 
   db.productionReadiness = db.productionReadiness.filter(r => r.scriptId !== scriptId);
-  if (prod.readiness) db.productionReadiness.push(prod.readiness);
+  if (Array.isArray(prod.readiness)) {
+    db.productionReadiness = db.productionReadiness.concat(prod.readiness);
+  } else if (prod.readiness) {
+    db.productionReadiness.push(prod.readiness);
+  }
+
+  db.productionRecycleBin = (db.productionRecycleBin || [])
+    .filter(r => r.scriptId !== scriptId)
+    .concat(Array.isArray(prod.recycleBin) ? prod.recycleBin : []);
 }
 
 function normalizePhoneLegacy(phone) {

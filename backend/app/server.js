@@ -44,6 +44,7 @@ import * as collaborationService from './services/collaborationService.js';
 import * as intelligenceService from './services/intelligenceService.js';
 import * as productionService from './services/productionService.js';
 import * as storyboardService from './services/storyboardService.js';
+import * as pdfImportService from './services/pdfImportService.js';
 
 const PORT = process.env.PORT || 8000;
 
@@ -63,6 +64,30 @@ function readBody(req) {
       } catch {
         resolve({});
       }
+    });
+  });
+}
+
+function readBinaryBody(req, maxBytes = pdfImportService.MAX_PDF_BYTES + 2 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let aborted = false;
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        aborted = true;
+        reject(new pdfImportService.PdfImportValidationError('Uploaded file exceeds maximum allowed upload limit (25 MB).', 'PDF_TOO_LARGE', 413));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!aborted) resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (err) => {
+      if (!aborted) reject(err);
     });
   });
 }
@@ -239,6 +264,32 @@ export const server = http.createServer(async (req, res) => {
         return sendError(res, err, 400);
       }
     }
+    if (pathname === '/auth/email-change/request' && method === 'POST') {
+      const currentUser = await getAuthUser(req, true);
+      if (!currentUser) {
+        return sendJson(res, 401, { error: 'Authentication required' });
+      }
+      const body = await readBody(req);
+      try {
+        const result = await authService.requestEmailChange(currentUser, body);
+        return sendJson(res, 200, result);
+      } catch (err) {
+        return sendError(res, err, err.status || 400);
+      }
+    }
+    if (pathname === '/auth/email-change/confirm' && method === 'POST') {
+      const currentUser = await getAuthUser(req, true);
+      if (!currentUser) {
+        return sendJson(res, 401, { error: 'Authentication required' });
+      }
+      const body = await readBody(req);
+      try {
+        const result = await authService.confirmEmailChange(currentUser, body);
+        return sendJson(res, 200, result);
+      } catch (err) {
+        return sendError(res, err, err.status || 400);
+      }
+    }
     if (pathname === '/auth/logout' && method === 'POST') {
       const body = await readBody(req);
       const result = await authService.signOut(req.headers['authorization'], body?.refreshToken);
@@ -270,7 +321,129 @@ export const server = http.createServer(async (req, res) => {
       }
     }
 
-    // 2. SCRIPTS
+    // 2. SCRIPTS & PDF IMPORT
+    if (pathname === '/scripts/import-pdf/parse' && method === 'POST') {
+      const user = await getAuthUser(req, false) || (process.env.NODE_ENV === 'test' && !process.env.STRICT_AUTH && { id: 'test-user', uid: 'test-user', name: 'Test User', email: 'test@scriptora.studio' });
+      if (!user) {
+        return sendJson(res, 401, { error: 'Authentication required to import a screenplay PDF' });
+      }
+      try {
+        const contentType = String(req.headers['content-type'] || '').toLowerCase();
+        const rawFilename = url.searchParams.get('filename') || 'screenplay.pdf';
+        const includeTitlePage = url.searchParams.get('includeTitlePage') !== 'false';
+        const enableOcr = url.searchParams.get('enableOcr') !== 'false';
+
+        let buffer;
+        let filename = decodeURIComponent(rawFilename);
+        let optTitlePage = includeTitlePage;
+        let optOcr = enableOcr;
+
+        if (contentType.includes('application/json')) {
+          const jsonRaw = await readBinaryBody(req, Math.ceil(pdfImportService.MAX_PDF_BYTES * 1.45));
+          let parsed = {};
+          try {
+            parsed = JSON.parse(jsonRaw.toString('utf8') || '{}');
+          } catch {
+            return sendJson(res, 400, { error: 'Invalid JSON payload for PDF import.' });
+          }
+          if (parsed.filename) filename = String(parsed.filename);
+          if (parsed.includeTitlePage !== undefined) optTitlePage = parsed.includeTitlePage !== false;
+          if (parsed.enableOcr !== undefined) optOcr = parsed.enableOcr !== false;
+          const b64 = String(parsed.base64Pdf || '').replace(/^data:application\/pdf;base64,/i, '');
+          buffer = b64 ? Buffer.from(b64, 'base64') : Buffer.alloc(0);
+        } else {
+          buffer = await readBinaryBody(req);
+        }
+
+        const preview = await pdfImportService.parsePdfForImportPreview({
+          buffer,
+          filename,
+          userId: user.id,
+          includeTitlePage: optTitlePage,
+          enableOcr: optOcr
+        });
+        return sendJson(res, 200, preview);
+      } catch (err) {
+        return sendError(res, err, err.status || 400);
+      }
+    }
+
+    if (pathname === '/scripts/import-pdf/confirm' && method === 'POST') {
+      const user = await getAuthUser(req, false) || (process.env.NODE_ENV === 'test' && !process.env.STRICT_AUTH && { id: 'test-user', uid: 'test-user', name: 'Test User', email: 'test@scriptora.studio' });
+      if (!user) {
+        return sendJson(res, 401, { error: 'Authentication required to create imported screenplay' });
+      }
+      const body = await readBody(req);
+      try {
+        const result = await pdfImportService.confirmPdfImportSession({
+          previewToken: body.previewToken,
+          user,
+          title: body.title,
+          format: body.format,
+          genre: body.genre,
+          draft: body.draft,
+          titlePage: body.titlePage,
+          scenes: body.scenes
+        });
+        return sendJson(res, 201, result);
+      } catch (err) {
+        return sendError(res, err, err.status || 400);
+      }
+    }
+
+    if (pathname === '/scripts/import-pdf/cancel' && method === 'POST') {
+      const user = await getAuthUser(req, false) || (process.env.NODE_ENV === 'test' && !process.env.STRICT_AUTH && { id: 'test-user', uid: 'test-user', name: 'Test User', email: 'test@scriptora.studio' });
+      if (!user) {
+        return sendJson(res, 401, { error: 'Authentication required' });
+      }
+      const body = await readBody(req);
+      const result = pdfImportService.cancelPdfImportSession(body.previewToken, user.id);
+      return sendJson(res, 200, result);
+    }
+
+    if (pathname === '/scripts/recycle-bin' && method === 'GET') {
+      const user = await getAuthUser(req, false) || (process.env.NODE_ENV === 'test' && !process.env.STRICT_AUTH && { id: 'test-user', uid: 'test-user', email: 'test@scriptora.studio' });
+      if (!user) {
+        return sendJson(res, 401, { error: 'Authentication required to view Workspace Recycle Bin' });
+      }
+      return sendJson(res, 200, { items: scriptService.getScriptRecycleBinForUser(user) });
+    }
+
+    if (pathname === '/scripts/recycle-bin/empty' && method === 'POST') {
+      const user = await getAuthUser(req, false) || (process.env.NODE_ENV === 'test' && !process.env.STRICT_AUTH && { id: 'test-user', uid: 'test-user', email: 'test@scriptora.studio' });
+      if (!user) {
+        return sendJson(res, 401, { error: 'Authentication required to empty Workspace Recycle Bin' });
+      }
+      const result = scriptService.emptyScriptRecycleBinForUser(user);
+      return sendJson(res, 200, { success: true, ...result });
+    }
+
+    const scriptRbItemMatch = pathname.match(/^\/scripts\/recycle-bin\/([a-zA-Z0-9_-]+)$/);
+    if (scriptRbItemMatch && method === 'DELETE') {
+      const id = scriptRbItemMatch[1];
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, id, 'Owner');
+      if (!access.allowed) {
+        return sendJson(res, access.status, { error: access.error });
+      }
+      const deleted = scriptService.permanentlyDeleteScript(id);
+      if (!deleted) return sendJson(res, 404, { error: 'Recycled script not found' });
+      return sendJson(res, 200, { success: true, permanentlyDeletedId: id });
+    }
+
+    const scriptRbRestoreMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/recycle-bin\/restore$/);
+    if (scriptRbRestoreMatch && method === 'POST') {
+      const id = scriptRbRestoreMatch[1];
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, id, 'Owner');
+      if (!access.allowed) {
+        return sendJson(res, access.status, { error: access.error });
+      }
+      const restored = scriptService.restoreScriptFromRecycleBin(id, user);
+      if (!restored) return sendJson(res, 404, { error: 'Recycled script not found' });
+      return sendJson(res, 200, { success: true, script: restored });
+    }
+
     if (pathname === '/scripts' && method === 'GET') {
       const user = await getAuthUser(req, false);
       if (!user) {
@@ -326,8 +499,14 @@ export const server = http.createServer(async (req, res) => {
         if (!access.allowed) {
           return sendJson(res, access.status, { error: access.error });
         }
-        scriptService.deleteScript(id);
-        return sendJson(res, 200, { success: true });
+        const permanent = url.searchParams.get('permanent') === 'true';
+        const ok = scriptService.deleteScript(id, { permanent, user });
+        if (!ok) return sendJson(res, 404, { error: 'Script not found' });
+        return sendJson(res, 200, {
+          success: true,
+          softDeleted: !permanent,
+          permanentlyDeleted: permanent
+        });
       }
     }
 
@@ -1031,6 +1210,51 @@ export const server = http.createServer(async (req, res) => {
     if (prodAuditMatch && method === 'GET') {
       const auditTrail = productionService.getProductionAuditTrail(prodAuditMatch[1]);
       return sendJson(res, 200, { auditTrail });
+    }
+
+    // 10.5. INDEPENDENT PRE-PRODUCTION RECYCLE BINS (Breakdown, Schedule, Call Sheets, Resources, Documents)
+    const prodRbMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/recycle-bin$/);
+    if (prodRbMatch && method === 'GET') {
+      const scriptId = prodRbMatch[1];
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const moduleType = url.searchParams.get('moduleType') || null;
+      const items = productionService.getProductionRecycleBin(scriptId, moduleType);
+      return sendJson(res, 200, { items });
+    }
+
+    const prodRbRestoreMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/recycle-bin\/restore$/);
+    if (prodRbRestoreMatch && method === 'POST') {
+      const scriptId = prodRbRestoreMatch[1];
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, scriptId, 'Editor');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const body = await readBody(req);
+      const result = productionService.restoreProductionRecycleBinItem(scriptId, body.binId);
+      return sendJson(res, 200, result);
+    }
+
+    const prodRbEmptyMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/recycle-bin\/empty$/);
+    if (prodRbEmptyMatch && method === 'POST') {
+      const scriptId = prodRbEmptyMatch[1];
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, scriptId, 'Editor');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const body = await readBody(req);
+      const result = productionService.emptyProductionRecycleBin(scriptId, body.moduleType || url.searchParams.get('moduleType'));
+      return sendJson(res, 200, result);
+    }
+
+    const prodRbItemMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/recycle-bin\/([a-zA-Z0-9_-]+)$/);
+    if (prodRbItemMatch && method === 'DELETE') {
+      const scriptId = prodRbItemMatch[1];
+      const binId = prodRbItemMatch[2];
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, scriptId, 'Editor');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const result = productionService.permanentlyDeleteProductionRecycleBinItem(scriptId, binId);
+      return sendJson(res, 200, result);
     }
 
     // 11. SCENES & SCENE DETAILS

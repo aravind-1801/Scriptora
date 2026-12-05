@@ -6,6 +6,7 @@ import * as api from '../../services/api.js';
 import { isLocalMode } from '../../services/dataMode.js';
 import { showToast } from '../../components/toast.js';
 import { exportCallSheetPdf } from '../../services/pdfExport.js';
+import { mountProductionRecycleBin } from '../../components/productionRecycleBinModal.js';
 
 export function renderCallSheetsScreen(fromParam = null, scriptParam = null, csIdParam = null) {
   const urlParams = new URLSearchParams(window.location.search || '');
@@ -41,10 +42,17 @@ export function renderCallSheetsScreen(fromParam = null, scriptParam = null, csI
           isEdit ? 'edit_note' : 'assignment',
           backUrl,
           !csId && !isNew && !isEdit ? `
-            <a href="/production/call-sheets?scriptId=${scriptId}&action=new" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-2xs transition-all">
-              <span class="material-symbols-outlined text-[16px]">add</span>
-              <span>New Call Sheet</span>
-            </a>
+            <div class="flex items-center gap-2">
+              <button type="button" id="btn-callsheets-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Call Sheets Recycle Bin">
+                <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
+                <span class="hidden sm:inline">Recycle Bin</span>
+                <span id="callsheets-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
+              </button>
+              <a href="/production/call-sheets?scriptId=${scriptId}&action=new" class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-2xs transition-all">
+                <span class="material-symbols-outlined text-[16px]">add</span>
+                <span>New Call Sheet</span>
+              </a>
+            </div>
           ` : '',
           null,
           'Daily call sheets, crew calls and shooting details.'
@@ -71,6 +79,19 @@ export async function attachCallSheetsEvents(navigate, fromParam = null, scriptP
   const csId = csIdParam || urlParams.get('csId');
   const isNew = urlParams.get('action') === 'new';
   const isEdit = urlParams.get('action') === 'edit';
+
+  const callSheetsBin = mountProductionRecycleBin({
+    buttonId: 'btn-callsheets-recycle-bin',
+    badgeId: 'callsheets-rb-badge',
+    scriptId,
+    moduleType: 'call-sheets',
+    title: 'Call Sheets Recycle Bin',
+    subtitle: 'Restore deleted call sheets, crew calls & shoot details',
+    emptyLabel: 'Deleted call sheets appear here until restored or deleted forever.',
+    onRestored: async () => {
+      attachCallSheetsEvents(navigate, fromParam, scriptParam, csIdParam, lifecycle);
+    }
+  });
 
   const container = document.getElementById('callsheet-view-container');
   if (!container) return;
@@ -597,10 +618,11 @@ export async function attachCallSheetsEvents(navigate, fromParam = null, scriptP
     const deleteBtn = document.getElementById('btn-delete-callsheet');
     if (deleteBtn) {
       deleteBtn.onclick = async () => {
-        if (!confirm(`Are you sure you want to delete draft Call Sheet #${cs.callSheetNumber}? This cannot be undone.`)) return;
+        if (!confirm(`Move Call Sheet #${cs.callSheetNumber} to Call Sheets Recycle Bin?`)) return;
         const res = await api.deleteProductionCallSheet(scriptId, cs.id);
         if (res.success) {
-          showToast(`Call Sheet #${cs.callSheetNumber} deleted`);
+          showToast(`Call Sheet #${cs.callSheetNumber} moved to Recycle Bin`);
+          await callSheetsBin.refreshBadge();
           navigate(`/production/call-sheets?scriptId=${scriptId}`);
         } else {
           showToast(res.message || 'Failed to delete call sheet');
@@ -751,10 +773,11 @@ export async function attachCallSheetsEvents(navigate, fromParam = null, scriptP
         e.stopPropagation();
         const id = btn.getAttribute('data-id');
         const num = btn.getAttribute('data-num');
-        if (!confirm(`Delete draft Call Sheet #${num}?`)) return;
+        if (!confirm(`Move Call Sheet #${num} to Call Sheets Recycle Bin?`)) return;
         const res = await api.deleteProductionCallSheet(scriptId, id);
         if (res.success) {
-          showToast(`Call Sheet #${num} deleted`);
+          showToast(`Call Sheet #${num} moved to Recycle Bin`);
+          await callSheetsBin.refreshBadge();
           attachCallSheetsEvents(navigate, fromParam, scriptParam);
         } else {
           showToast(res.message || 'Failed to delete');

@@ -6,6 +6,7 @@ import * as api from '../../services/api.js';
 import { showToast } from '../../components/toast.js';
 import { exportSchedulePdf, exportBreakdownPdf } from '../../services/pdfExport.js';
 import { setupPopupToggle, positionPopup, openModal, closeModal } from '../../utils/popupPosition.js';
+import { mountProductionRecycleBin } from '../../components/productionRecycleBinModal.js';
 
 // Category icon map matching SCRIPTORA design tokens
 const CATEGORY_ICONS = {
@@ -42,6 +43,11 @@ export function renderScheduleScreen(fromParam = null, scriptParam = null) {
         <!-- SubNav with Title, Project Context & Primary Actions -->
         ${renderProdSubNav('Shooting Schedule', 'calendar_month', from || '/production', `
           <div class="flex items-center gap-2">
+            <button type="button" id="btn-schedule-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Shooting Schedule Recycle Bin">
+              <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
+              <span class="hidden sm:inline">Recycle Bin</span>
+              <span id="schedule-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
+            </button>
             <button id="btn-export-schedule-pdf" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Export genuine Master Shooting Schedule PDF">
               <span class="material-symbols-outlined text-[16px]">download</span>
               <span class="hidden sm:inline">Export PDF</span>
@@ -304,6 +310,20 @@ export async function attachScheduleEvents(navigate, fromParam = null, scriptPar
     if (locSubEl) locSubEl.textContent = locations.size > 0 ? Array.from(locations).slice(0, 2).join(' & ') : 'No locations assigned';
   }
 
+  const scheduleBin = mountProductionRecycleBin({
+    buttonId: 'btn-schedule-recycle-bin',
+    badgeId: 'schedule-rb-badge',
+    scriptId,
+    moduleType: 'schedule',
+    title: 'Shooting Schedule Recycle Bin',
+    subtitle: 'Restore deleted shoot days and stripboard allocations',
+    emptyLabel: 'Deleted shooting days and stripboard entries appear here.',
+    onRestored: async () => {
+      days = await api.getProductionSchedule(scriptId);
+      renderCalendar();
+    }
+  });
+
   function renderCalendar() {
     updateScheduleMetrics();
     const rangeLabel = days.length > 0
@@ -522,13 +542,14 @@ export async function attachScheduleEvents(navigate, fromParam = null, scriptPar
       deleteBtn.onclick = async (e) => {
         e.stopPropagation();
         modalMenuHandler?.close();
-        if (!confirm(`Are you sure you want to remove Shoot Day ${day.dayNumber}? Any scenes should be moved first.`)) return;
+        if (!confirm(`Move Shoot Day ${day.dayNumber} to Shooting Schedule Recycle Bin?`)) return;
         const res = await api.deleteProductionScheduleDay(scriptId, day.dayNumber);
         if (res.success) {
-          showToast(`Shoot Day ${day.dayNumber} deleted`);
+          showToast(`Shoot Day ${day.dayNumber} moved to Recycle Bin`);
           closeDayModal();
           days = await api.getProductionSchedule(scriptId);
           renderCalendar();
+          await scheduleBin.refreshBadge();
         } else {
           showToast(res.message || 'Failed to delete day');
         }
