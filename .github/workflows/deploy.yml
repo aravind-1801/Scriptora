@@ -55,7 +55,8 @@ jobs:
           VITE_FIREBASE_MEASUREMENT_ID: G-8PM7S7F91C
           VITE_SUPABASE_BUCKET: storyboards
 
-      - name: Upload artifact
+      - name: Upload Pages artifact
+        id: upload
         uses: actions/upload-pages-artifact@v5
         with:
           path: 'frontend/dist'
