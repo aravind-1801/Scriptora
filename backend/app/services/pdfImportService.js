@@ -799,7 +799,7 @@ export async function confirmPdfImportSession({
     draft: draft || sourceScreenplay?.draft || 'Draft 1.0',
     pages: savedScreenplay.pageCount || builtMeta.screenplay.pageCount,
     wordCount,
-    currentScene: cleanedScenes[0]?.slugline || 'Scene 1'
+    currentScene: 'Scene 1'
   });
 
   // Purge temporary import data immediately upon commit

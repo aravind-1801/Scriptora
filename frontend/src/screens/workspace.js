@@ -19,7 +19,8 @@ function getDraftSceneSnippet(draft) {
         })();
     if (sp) {
       if (sp && Array.isArray(sp.scenes) && sp.scenes.length > 0) {
-        const sceneNum = parseInt((draft.currentScene || '').replace(/\D+/g, ''), 10) || 1;
+        const sceneMatch = String(draft.currentScene || '').trim().match(/^Scene\s*(\d+)$/i);
+        const sceneNum = sceneMatch ? (parseInt(sceneMatch[1], 10) || 1) : 1;
         const targetScene = sp.scenes.find(s => s.number === sceneNum) || sp.scenes[0];
         if (targetScene && Array.isArray(targetScene.blocks)) {
           const slug = (targetScene.slugline || targetScene.blocks.find(b => b.type === 'scene')?.content || '').trim();
@@ -56,8 +57,9 @@ export function renderWorkspaceScreen() {
   const hasScripts = scripts.length > 0;
   // State B: Only display current draft spotlight if a screenplay exists with isCurrentDraft === true
   const currentDraft = hasScripts ? (scripts.find(s => s && s.isCurrentDraft) || null) : null;
-  const sceneNum = parseInt((currentDraft?.currentScene || '').replace(/\D+/g, ''), 10) || 1;
-  const sceneLabel = currentDraft?.currentScene || `Scene ${sceneNum}`;
+  const sceneMatch = String(currentDraft?.currentScene || '').trim().match(/^Scene\s*(\d+)$/i);
+  const sceneNum = sceneMatch ? (parseInt(sceneMatch[1], 10) || 1) : 1;
+  const sceneLabel = `Scene ${sceneNum}`;
 
   return `
     ${renderHeader('Workspace', 'Your writing space.')}

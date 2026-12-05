@@ -1545,7 +1545,7 @@ export async function confirmPdfImport({ previewToken, title, format, genre, dra
       draft: draft || 'Draft 1.0',
       pages: screenplayPayload.pageCount,
       wordCount,
-      currentScene: cleanedScenes[0]?.slugline || 'Scene 1'
+      currentScene: 'Scene 1'
     }).catch(() => {});
     const localImp = await import('./pdfLocalImporter.js');
     localImp.cancelLocalPdfImport(previewToken);

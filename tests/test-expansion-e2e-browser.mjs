@@ -268,6 +268,11 @@ async function runTests() {
     console.log('3. Soft-deleting imported script & restoring via Workspace Recycle Bin UI...');
     await cdp.evaluate(`window.scriptoraRouter.navigate('/workspace')`);
     await waitFor(cdp, `document.querySelectorAll('.script-item-row').length === 1`, 10000);
+    const continueBtnText = await cdp.evaluate(`document.getElementById('btn-continue-writing')?.innerText || ''`);
+    assert(
+      continueBtnText.includes('Continue Writing (Scene 1)') && !continueBtnText.includes('LIGHTHOUSE'),
+      `Workspace Continue Writing label must show Scene N instead of slugline, got: ${continueBtnText}`
+    );
     await cdp.evaluate(`(() => {
       document.querySelector('.script-more-btn').click();
       document.getElementById('menu-opt-delete').click();

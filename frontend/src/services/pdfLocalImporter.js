@@ -396,7 +396,7 @@ export async function confirmLocalPdfImport({
     title: finalTitle,
     draft: savedScreenplay.draft,
     pages: savedScreenplay.pageCount || built.screenplay.pageCount,
-    currentScene: cleanedScenes[0]?.slugline || 'Scene 1'
+    currentScene: 'Scene 1'
   });
 
   if (previewToken) localPreviewSessions.delete(previewToken);

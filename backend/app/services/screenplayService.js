@@ -37,6 +37,14 @@ export function saveScreenplay(scriptId, data) {
     script.updated = "Just now";
     script.updatedAt = new Date().toISOString();
     if (updates.pageCount) script.pages = updates.pageCount;
+    const incomingSceneMatch = typeof updates.currentScene === 'string'
+      ? updates.currentScene.trim().match(/^Scene\s*(\d+)$/i)
+      : null;
+    if (incomingSceneMatch) {
+      script.currentScene = `Scene ${parseInt(incomingSceneMatch[1], 10) || 1}`;
+    } else if (script.currentScene && !/^Scene\s*\d+$/i.test(String(script.currentScene).trim())) {
+      script.currentScene = "Scene 1";
+    }
   }
 
   persistScriptState(scriptId);

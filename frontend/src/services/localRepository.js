@@ -684,7 +684,7 @@ export async function createScript(scriptData = {}) {
     scenesCount: 1,
     wordsCount: 0,
     wordCount: 0,
-    currentScene: 'SCENE 1',
+    currentScene: 'Scene 1',
     isCurrentDraft: true,
     archived: false,
     updated: 'Just now',
@@ -1168,7 +1168,11 @@ export async function saveScreenplay(scriptId, screenplay) {
 
   const meta = await getRecord(STORES.SCRIPTS, scriptId);
   if (meta) {
-    const firstSlug = payload.scenes?.[0]?.slugline || payload.scenes?.[0]?.blocks?.find((b) => b.type === 'scene')?.content || 'SCENE 1';
+    const incomingScene = typeof payload.currentScene === 'string' && payload.currentScene.trim().match(/^Scene\s*(\d+)$/i);
+    const existingScene = typeof meta.currentScene === 'string' && meta.currentScene.trim().match(/^Scene\s*(\d+)$/i);
+    const resolvedScene = incomingScene
+      ? `Scene ${parseInt(incomingScene[1], 10) || 1}`
+      : (existingScene ? `Scene ${parseInt(existingScene[1], 10) || 1}` : 'Scene 1');
     const updatedMeta = {
       ...meta,
       title: payload.title || meta.title,
@@ -1176,7 +1180,7 @@ export async function saveScreenplay(scriptId, screenplay) {
       scenesCount,
       wordCount,
       wordsCount: wordCount,
-      currentScene: firstSlug || meta.currentScene || 'SCENE 1',
+      currentScene: resolvedScene,
       updatedAt: nowIso,
       lastEdited: 'Just now'
     };

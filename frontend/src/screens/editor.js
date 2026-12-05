@@ -5169,7 +5169,22 @@ async function performSave(isManual = false) {
       ? currentScreenplay.id
       : (currentEditorScriptId || store.state.selectedScriptId);
     if (targetScriptId) currentScreenplay.id = targetScriptId;
+    const navSelVal = document.getElementById('navSceneSelect')?.value || '';
+    const navSceneObj = (currentScreenplay.scenes || []).find(s => s.id === navSelVal);
+    const activeSceneNum = Number(navSceneObj?.number || store.state.currentSceneId || 1);
+    const validSceneNum = (currentScreenplay.scenes || []).some(s => Number(s.number) === activeSceneNum) ? activeSceneNum : 1;
+    currentScreenplay.currentScene = `Scene ${validSceneNum}`;
     const res = await api.saveScreenplay(targetScriptId, currentScreenplay);
+    if (targetScriptId && Array.isArray(store.state.scripts)) {
+      const idx = store.state.scripts.findIndex(s => s.id === targetScriptId);
+      if (idx !== -1) {
+        store.state.scripts[idx] = {
+          ...store.state.scripts[idx],
+          currentScene: currentScreenplay.currentScene,
+          updated: 'Just now'
+        };
+      }
+    }
     const syncedCleanly = modelRevision === saveStartRevision;
     if (res?.offlineQueued) {
       updateSaveStatus('Saved offline');
