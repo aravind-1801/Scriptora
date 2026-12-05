@@ -527,7 +527,20 @@ const rawBase = (typeof import.meta !== 'undefined' && import.meta.env && import
   ? import.meta.env.BASE_URL
   : '/';
 const BASE = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
-const API_BASE_URL = (typeof import.meta !== 'undefined' && import.meta.env && (import.meta.env.VITE_API_URL || import.meta.env.VITE_API_BASE_URL)) || '/api';
+function getStylePreviewApiBaseUrl() {
+  if (typeof window !== 'undefined' && window.SCRIPTORA_API_BASE) {
+    return String(window.SCRIPTORA_API_BASE).replace(/\/+$/, '');
+  }
+  if (typeof import.meta !== 'undefined' && import.meta.env) {
+    if (import.meta.env.VITE_API_URL) return String(import.meta.env.VITE_API_URL).replace(/\/+$/, '');
+    if (import.meta.env.VITE_API_BASE_URL) return String(import.meta.env.VITE_API_BASE_URL).replace(/\/+$/, '');
+  }
+  if (typeof localStorage !== 'undefined') {
+    const customApi = localStorage.getItem('scriptora_api_url');
+    if (customApi) return String(customApi).replace(/\/+$/, '');
+  }
+  return '/api';
+}
 
 export const VISUAL_STYLE_PREVIEWS = [
   {
@@ -678,7 +691,7 @@ export function resolveAssetUrl(url, fallbackNum = '') {
     if (isLocalMode()) {
       return NEUTRAL_STORYBOARD_FALLBACK_SVG;
     }
-    const baseClean = API_BASE_URL.replace(/\/api\/?$/, '');
+    const baseClean = getStylePreviewApiBaseUrl().replace(/\/api\/?$/, '');
     let fullUrl = (url.startsWith('http://') || url.startsWith('https://'))
       ? url
       : (baseClean ? `${baseClean}${url.startsWith('/') ? '' : '/'}${url}` : url);

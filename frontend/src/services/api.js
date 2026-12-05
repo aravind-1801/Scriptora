@@ -3125,8 +3125,10 @@ export function resolveStoryboardAssetUrl(url, shotNumber = '') {
     if (isLocalMode()) {
       return NEUTRAL_STORYBOARD_FALLBACK;
     }
-    const baseClean = API_BASE_URL.replace(/\/api\/?$/, '');
-    let fullUrl = url.startsWith('http') ? url : `${baseClean}${url.startsWith('/') ? '' : '/'}${url}`;
+    const baseClean = getApiBaseUrl().replace(/\/api\/?$/, '');
+    let fullUrl = (url.startsWith('http://') || url.startsWith('https://'))
+      ? url
+      : `${baseClean}${url.startsWith('/') ? '' : '/'}${url}`;
     const token = getAuthToken();
     if (token && !fullUrl.includes('token=')) {
       const sep = fullUrl.includes('?') ? '&' : '?';

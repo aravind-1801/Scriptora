@@ -448,7 +448,7 @@ async function runTests() {
       (document.getElementById('editor-save-status')?.textContent || '').includes('Autosaved')
     `, 8000);
     await cdpPhoneA.evaluate('window.location.reload()');
-    await waitForCondition(cdpPhoneA, `document.getElementById('screenplay-pages-container')`, 10000);
+    await waitForCondition(cdpPhoneA, `document.querySelectorAll('#screenplay-pages-container .screenplay-page-sheet').length >= 2`, 10000);
     const reloadedDocText = await cdpPhoneA.evaluate(`document.getElementById('screenplay-pages-container')?.innerText || ''`);
     assert.ok(reloadedDocText.includes('RAINY ALLEY_1') && reloadedDocText.includes('Dialogue line number 32'), 'Full pasted screenplay must survive autosave + reload');
     console.log('✓ 8. Autosave persisted 100% of long pasted screenplay across reload');
@@ -464,7 +464,7 @@ async function runTests() {
     await cdpMobile.evaluate(`window.scriptoraRouter.navigate('/workspace')`);
     await waitForCondition(cdpMobile, `document.body.innerText.includes('Neon Rain')`, 10000);
     await cdpMobile.evaluate(`document.querySelector('[data-script-id]')?.click() || document.querySelector('a[href*="/editor/"]')?.click()`);
-    await waitForCondition(cdpMobile, `document.getElementById('screenplay-pages-container')`, 10000);
+    await waitForCondition(cdpMobile, `document.querySelectorAll('#screenplay-pages-container .screenplay-page-sheet').length >= 2`, 10000);
     const mobileAudit = await cdpMobile.evaluate(`(() => {
       const container = document.getElementById('screenplay-pages-container');
       const fullText = container?.innerText || '';
@@ -528,6 +528,75 @@ async function runTests() {
     console.log('✓ 12. Sign Out revokes token server-side, clears tablet session across reload, and preserves Aravind cloud scripts');
 
     // ------------------------------------------------------------------
+    // TEST H2: Storyboard Shot Creation, Upload & AI Modal (no API_BASE_URL ReferenceError)
+    // ------------------------------------------------------------------
+    await cdpTablet.evaluate(`(async () => {
+      const token = localStorage.getItem('scriptora_auth_token');
+      const scriptsRes = await fetch(${JSON.stringify(apiBaseUrl)} + '/scripts', {
+        headers: { Authorization: 'Bearer ' + token }
+      });
+      const scriptsData = await scriptsRes.json();
+      const script = scriptsData.scripts.find(s => s.title === 'Neon Rain');
+      const tinyPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      const uploadRes = await fetch(${JSON.stringify(apiBaseUrl)} + '/production/' + script.id + '/storyboard/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify({ imageData: 'data:image/png;base64,' + tinyPngBase64, extension: 'png' })
+      });
+      if (!uploadRes.ok) throw new Error('Failed uploading storyboard image: ' + uploadRes.status);
+      const uploaded = await uploadRes.json();
+      const scenesRes = await fetch(${JSON.stringify(apiBaseUrl)} + '/production/' + script.id + '/scenes', {
+        headers: { Authorization: 'Bearer ' + token }
+      });
+      const scenesData = await scenesRes.json().catch(() => ({}));
+      const targetSceneId = scenesData?.scenes?.[0]?.id || 'scene-1';
+      const addRes = await fetch(${JSON.stringify(apiBaseUrl)} + '/production/' + script.id + '/storyboard/' + encodeURIComponent(targetSceneId) + '/shots', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+        body: JSON.stringify({
+          shotNumber: '1A',
+          title: 'Tree Bird Shot',
+          prompt: 'A bird sitting on the branch of a tree',
+          imageUrl: uploaded.persistentUrl || uploaded.imageUrl,
+          provider: 'pollinations-flux'
+        })
+      });
+      if (!addRes.ok) throw new Error('Failed adding storyboard shot: ' + addRes.status);
+      window.__e2eUploadedFilename = uploaded.filename || String(uploaded.imageUrl || '').split('/').pop().split('?')[0];
+      window.scriptoraRouter.navigate('/production/storyboard?scriptId=' + encodeURIComponent(script.id) + '&sceneId=' + encodeURIComponent(targetSceneId));
+    })()`);
+    await waitForCondition(cdpTablet, `document.body.innerText.includes('Tree Bird Shot')`, 10000);
+    // Test AI Generate Shot modal directly with Built-in Concept provider as well
+    await cdpTablet.evaluate(`(() => {
+      const addBtn = document.getElementById('btn-add-shot');
+      if (addBtn) addBtn.click();
+    })()`);
+    await waitForCondition(cdpTablet, `document.getElementById('modal-btn-generate-action')`, 5000);
+    await cdpTablet.evaluate(`document.getElementById('modal-btn-generate-action').click()`);
+    await waitForCondition(cdpTablet, `document.getElementById('ai-generate-modal') && !document.getElementById('ai-generate-modal').classList.contains('hidden')`, 5000);
+    await cdpTablet.evaluate(`(() => {
+      const sel = document.getElementById('gen-provider-select');
+      if (sel && Array.from(sel.options).some(o => o.value === 'scriptora-concept')) {
+        sel.value = 'scriptora-concept';
+        sel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      const promptEl = document.getElementById('gen-prompt-input');
+      if (promptEl) promptEl.value = 'A bird sitting on the branch of a tree';
+      document.getElementById('gen-btn-start')?.click();
+    })()`);
+    await waitForCondition(cdpTablet, `document.getElementById('ai-generate-modal')?.classList.contains('hidden') || (document.getElementById('gen-error-alert') && !document.getElementById('gen-error-alert').classList.contains('hidden'))`, 10000);
+    const sbImgCheck = await cdpTablet.evaluate(`(() => {
+      const errAlertText = document.getElementById('gen-error-message')?.innerText || '';
+      const imgs = Array.from(document.querySelectorAll('img')).map(i => ({ src: i.src, ok: i.complete && i.naturalWidth > 0 })).filter(x => x.src.includes(window.__e2eUploadedFilename));
+      const errVisible = document.body.innerText.includes('API_BASE_URL is not defined') || errAlertText.includes('API_BASE_URL');
+      return { imgs, errVisible, errAlertText };
+    })()`);
+    assert.equal(sbImgCheck.errVisible, false, 'Storyboard UI must NEVER throw API_BASE_URL is not defined: ' + sbImgCheck.errAlertText);
+    assert.ok(sbImgCheck.imgs.length > 0 && sbImgCheck.imgs[0].src.startsWith(apiBaseUrl.replace(/\/api$/, '')), `Server storyboard image URL must resolve against API base URL (got ${JSON.stringify(sbImgCheck.imgs)})`);
+    assert.equal(sbImgCheck.imgs[0].ok, true, 'Resolved server storyboard image URL must load cleanly from backend');
+    console.log('✓ 13. Storyboard server image URL resolves and loads cleanly without API_BASE_URL ReferenceError');
+
+    // ------------------------------------------------------------------
     // TEST I: Account Deletion permanently removes account + revokes session
     // ------------------------------------------------------------------
     await cdpFayzul.evaluate(`window.scriptoraRouter.navigate('/profile')`);
@@ -553,7 +622,7 @@ async function runTests() {
       body: JSON.stringify({ email: 'fayzul@scriptora.dev', password: 'FayzulPass456!' })
     });
     assert.equal(loginDeletedRes.status, 401, 'Deleted account credentials must not log back in');
-    console.log('✓ 13. Account Deletion permanently deletes account, rejects old JWT and old credentials');
+    console.log('✓ 14. Account Deletion permanently deletes account, rejects old JWT and old credentials');
 
     console.log('\n🎉 ALL E2E CHROME CDP DESKTOP, MOBILE, CLIPBOARD, SELECTION, AND MULTI-DEVICE AUTH TESTS PASSED!');
   } finally {

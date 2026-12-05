@@ -242,6 +242,9 @@ export async function uploadShotImage(buffer, extension = 'jpg', scriptId = null
   const ext = isPng ? 'png' : (isWebp ? 'webp' : (isJpg ? 'jpg' : extension));
   const persistentUrl = saveImageToPersistentStorage(buffer, ext);
   const filename = path.basename(persistentUrl);
+  if (scriptId && filename) {
+    recordGeneratedAsset(scriptId, filename);
+  }
 
   const supabaseResult = scriptId ? await uploadToSupabaseStorage(buffer, filename, scriptId) : null;
   const storagePath = supabaseResult?.storagePath || null;
