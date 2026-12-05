@@ -24,13 +24,10 @@ import { hashIdentifier } from '../db/cloudStore.js';
 import {
   persistCanonicalUserStrict,
   persistAuthIdentityStrict,
-  removeAuthIdentityStrict,
   persistNewAccountAtomic,
   persistSessionRecordStrict,
   deleteAccountFromRegistryStrict
 } from '../db/identityStore.js';
-
-const pendingEmailChangeRequests = new Map();
 
 const ACCESS_TOKEN_TTL_SECONDS = 7 * 24 * 3600; // 7 days access token TTL with server revocation check
 const REFRESH_TOKEN_TTL_SECONDS = 30 * 24 * 3600; // 30 days rotating refresh session
@@ -1049,240 +1046,68 @@ async function verifyActorReauth(actor, { currentPassword = null, firebaseToken 
   return { ok: false };
 }
 
-async function applyVerifiedEmailUpdate(actor, verifiedNewEmail) {
-  const cleanNewEmail = normalizeEmail(verifiedNewEmail);
-  const oldEmail = normalizeEmail(actor.email);
-
-  const duplicate = findUserByEmail(cleanNewEmail);
-  if (duplicate && duplicate.id !== actor.id) {
-    const err = new Error('This email address is already registered to another SCRIPTORA account.');
-    err.status = 409;
+export async function verifyLinkedGoogleIdentity(currentUser, { firebaseToken } = {}) {
+  const actor = currentUser ? findUserById(currentUser.id) : null;
+  if (!actor) {
+    const err = new Error('Authentication required');
+    err.status = 401;
     throw err;
   }
 
-  // Remove stale 'email' password-provider identity for oldEmail before attaching the new verified one
-  const oldEmailIdents = (db.authIdentities || []).filter(
-    i => i.userId === actor.id && i.provider === 'email' && i.status === 'active'
+  const googleIdentities = (db.authIdentities || []).filter(
+    i => i.userId === actor.id && i.provider === 'google' && i.status === 'active'
   );
-  for (const oldIdent of oldEmailIdents) {
-    if (oldIdent.providerSubject !== cleanNewEmail) {
-      await removeAuthIdentityStrict(oldIdent.id);
-      db.authIdentities = (db.authIdentities || []).filter(i => i.id !== oldIdent.id);
-    }
-  }
+  const hasLinkedGoogle =
+    googleIdentities.length > 0 ||
+    (Array.isArray(actor.authProviders) && actor.authProviders.includes('google')) ||
+    Boolean(actor.googleSub);
 
-  actor.email = cleanNewEmail;
-  actor.emailVerified = true;
-  actor.updatedAt = new Date().toISOString();
-  await persistCanonicalUserStrict(actor);
-
-  // Preserve all existing Google & Phone identities untouched; update email login identity when password exists or active
-  if (actor.passwordHash || oldEmailIdents.length > 0) {
-    await attachIdentityToUser(actor, {
-      provider: 'email',
-      providerSubject: cleanNewEmail,
-      email: cleanNewEmail,
-      emailVerified: true
-    });
-  }
-
-  // Keep owned script ownerEmail metadata synchronized with canonical owner email
-  for (const s of db.scripts || []) {
-    if (s.ownerId === actor.id && oldEmail && s.ownerEmail?.toLowerCase() === oldEmail) {
-      s.ownerEmail = cleanNewEmail;
-      persistScriptState(s.id);
-    }
-  }
-
-  return sanitizeUser(actor);
-}
-
-async function dispatchVerificationCodeEmail(targetEmail, code, actorName = 'Writer') {
-  const resendKey = (process.env.RESEND_API_KEY || '').trim();
-  const webhookUrl = (process.env.MAIL_WEBHOOK_URL || '').trim();
-
-  if (resendKey) {
-    const fromAddr = (process.env.RESEND_FROM_EMAIL || 'SCRIPTORA <noreply@scriptora.studio>').trim();
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${resendKey}`,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({
-        from: fromAddr,
-        to: [targetEmail],
-        subject: 'Verify your new SCRIPTORA account email',
-        text: `Hello ${actorName},\n\nYour SCRIPTORA email verification code is: ${code}\n\nThis code expires in 15 minutes. If you did not request this change, ignore this email.`
-      })
-    });
-    if (!res.ok) {
-      const msg = await res.text().catch(() => '');
-      throw Object.assign(new Error(`Unable to send verification email (${res.status}): ${msg || 'mail error'}`), { status: 502 });
-    }
-    return { delivered: true, transport: 'resend' };
-  }
-
-  if (webhookUrl) {
-    const res = await fetch(webhookUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ to: targetEmail, code, purpose: 'email_change', recipientName: actorName })
-    });
-    if (!res.ok) {
-      throw Object.assign(new Error('Verification email webhook failed'), { status: 502 });
-    }
-    return { delivered: true, transport: 'webhook' };
-  }
-
-  return { delivered: false, transport: null };
-}
-
-export function getPendingTestEmailVerificationCode(userId) {
-  if (process.env.NODE_ENV !== 'test') return null;
-  return pendingEmailChangeRequests.get(userId)?.testCode || null;
-}
-
-export async function requestEmailChange(currentUser, {
-  newEmail,
-  currentPassword = null,
-  firebaseToken = null,
-  newEmailFirebaseToken = null
-} = {}) {
-  const actor = currentUser ? findUserById(currentUser.id) : null;
-  if (!actor) {
-    const err = new Error('Authentication required');
-    err.status = 401;
+  if (!hasLinkedGoogle) {
+    const err = new Error('Google verification is unavailable because no Google account is linked to your SCRIPTORA account.');
+    err.status = 400;
+    err.code = 'GOOGLE_NOT_LINKED';
     throw err;
   }
 
-  const targetEmail = normalizeEmail(newEmail);
-  if (!targetEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(targetEmail)) {
-    const err = new Error('Please enter a valid new email address.');
+  if (!firebaseToken) {
+    const err = new Error('Google authentication token is required.');
     err.status = 400;
     throw err;
   }
 
-  if (actor.email && normalizeEmail(actor.email) === targetEmail) {
-    const err = new Error('New email address is already your current canonical email.');
-    err.status = 400;
-    throw err;
-  }
-
-  const conflictUser = findUserByEmail(targetEmail);
-  if (conflictUser && conflictUser.id !== actor.id) {
-    const err = new Error('This email address is already registered to another SCRIPTORA account.');
-    err.status = 409;
-    throw err;
-  }
-
-  // Mandatory recent reauthentication before modifying canonical email
-  const reauth = await verifyActorReauth(actor, { currentPassword, firebaseToken });
-  if (!reauth.ok) {
-    const err = new Error(
-      actor.passwordHash
-        ? 'Recent reauthentication required: enter your current password or verify with a linked Google/Phone identity.'
-        : 'Recent reauthentication required: please verify your identity via your linked Google or Phone account.'
-    );
-    err.status = 401;
-    err.code = 'REAUTH_REQUIRED';
-    throw err;
-  }
-
-  // Option A: Ownership of newEmail proved directly via signed Google ID Token
-  if (newEmailFirebaseToken) {
-    const newClaims = await verifyFirebaseIdToken(newEmailFirebaseToken);
-    if (!newClaims || !newClaims.emailVerified || normalizeEmail(newClaims.email) !== targetEmail) {
-      const err = new Error('Verified Google account email did not match the requested new email address.');
-      err.status = 400;
-      throw err;
-    }
-    const updatedUser = await applyVerifiedEmailUpdate(actor, targetEmail);
-    pendingEmailChangeRequests.delete(actor.id);
-    return {
-      completed: true,
-      verificationMethod: 'google_oauth',
-      user: updatedUser,
-      connections: getUserConnectedIdentities(actor.id)
-    };
-  }
-
-  // Option B: 6-digit single-use verification code to targetEmail
-  const code = String(crypto.randomInt(100000, 1000000));
-  const delivery = await dispatchVerificationCodeEmail(targetEmail, code, actor.displayName || actor.name);
-
-  if (!delivery.delivered && process.env.NODE_ENV !== 'test') {
-    const err = new Error(
-      'Outbound email delivery (RESEND_API_KEY) is not configured on this server. Verify ownership with Google Sign-In for that email or configure email delivery.'
-    );
-    err.status = 422;
-    err.code = 'EMAIL_VERIFICATION_TRANSPORT_UNAVAILABLE';
-    throw err;
-  }
-
-  pendingEmailChangeRequests.set(actor.id, {
-    userId: actor.id,
-    oldEmail: actor.email || null,
-    newEmail: targetEmail,
-    codeHash: hashToken(code),
-    attemptsRemaining: 5,
-    expiresAt: Date.now() + 15 * 60 * 1000,
-    ...(process.env.NODE_ENV === 'test' ? { testCode: code } : {})
-  });
-
-  return {
-    completed: false,
-    verificationSent: true,
-    pendingEmail: targetEmail,
-    expiresInSeconds: 900
-  };
-}
-
-export async function confirmEmailChange(currentUser, { verificationCode = '', newEmailFirebaseToken = null } = {}) {
-  const actor = currentUser ? findUserById(currentUser.id) : null;
-  if (!actor) {
-    const err = new Error('Authentication required');
+  const claims = await verifyFirebaseIdToken(firebaseToken);
+  if (!claims || (claims.signInProvider && claims.signInProvider !== 'google.com' && claims.provider !== 'google')) {
+    const err = new Error('Google identity verification failed or token expired. Please try again.');
     err.status = 401;
     throw err;
   }
 
-  const reqEntry = pendingEmailChangeRequests.get(actor.id);
-  if (!reqEntry || Date.now() > reqEntry.expiresAt) {
-    pendingEmailChangeRequests.delete(actor.id);
-    const err = new Error('Email verification request has expired or was not found. Please start again.');
-    err.status = 410;
+  // Must match an already-linked Google identity belonging strictly to actor (never auto-link or create account)
+  const verifiedSub = claims.providerSubject || null;
+  const verifiedUid = claims.firebaseUid || null;
+  const verifiedEmail = claims.email ? normalizeEmail(claims.email) : null;
+
+  const matchesLinkedGoogle =
+    googleIdentities.some(ident =>
+      (verifiedSub && ident.providerSubject && verifiedSub === ident.providerSubject) ||
+      (verifiedUid && ident.firebaseUid && verifiedUid === ident.firebaseUid) ||
+      (verifiedEmail && claims.emailVerified && ident.email && normalizeEmail(ident.email) === verifiedEmail)
+    ) ||
+    (Boolean(actor.googleSub) && verifiedSub === actor.googleSub) ||
+    (Boolean(actor.firebaseUid) && Array.isArray(actor.authProviders) && actor.authProviders.includes('google') && verifiedUid === actor.firebaseUid);
+
+  if (!matchesLinkedGoogle) {
+    const err = new Error('The selected Google account does not match the Google account linked to your SCRIPTORA account.');
+    err.status = 403;
+    err.code = 'GOOGLE_ACCOUNT_MISMATCH';
     throw err;
   }
 
-  if (newEmailFirebaseToken) {
-    const claims = await verifyFirebaseIdToken(newEmailFirebaseToken);
-    if (!claims || !claims.emailVerified || normalizeEmail(claims.email) !== reqEntry.newEmail) {
-      const err = new Error('Google verification email did not match your pending email change.');
-      err.status = 400;
-      throw err;
-    }
-  } else {
-    if (reqEntry.attemptsRemaining <= 0) {
-      pendingEmailChangeRequests.delete(actor.id);
-      const err = new Error('Too many incorrect verification attempts. Please request a new verification code.');
-      err.status = 429;
-      throw err;
-    }
-    const cleanCode = String(verificationCode || '').trim();
-    if (!cleanCode || hashToken(cleanCode) !== reqEntry.codeHash) {
-      reqEntry.attemptsRemaining -= 1;
-      const err = new Error(`Invalid verification code (${reqEntry.attemptsRemaining} attempts remaining).`);
-      err.status = 400;
-      throw err;
-    }
-  }
-
-  const updatedUser = await applyVerifiedEmailUpdate(actor, reqEntry.newEmail);
-  pendingEmailChangeRequests.delete(actor.id);
   return {
-    completed: true,
-    user: updatedUser,
-    connections: getUserConnectedIdentities(actor.id)
+    verified: true,
+    provider: 'google',
+    email: actor.email || verifiedEmail || null,
+    verifiedAt: new Date().toISOString()
   };
 }
 
@@ -1321,7 +1146,7 @@ export async function linkPasswordToUser(currentUser, { email, password, firebas
     throw err;
   }
 
-  // Note: phone-only user setting a brand new unverified email without prior email gets unverified email unless verified via Change Email flow
+  // Phone-only user setting an initial email+password preserves verified flag only when email matches prior verified email
   const emailMatchesVerified = actor.email && normalizeEmail(actor.email) === targetEmail && Boolean(actor.emailVerified);
   actor.passwordHash = hashPassword(password);
   if (!actor.email) {

@@ -756,34 +756,11 @@ export async function changePassword({ currentPassword, newPassword }) {
   return data;
 }
 
-export async function requestEmailChange({ newEmail, currentPassword = null, firebaseToken = null, newEmailFirebaseToken = null }) {
-  if (isLocalMode()) {
-    const clean = String(newEmail || '').trim().toLowerCase();
-    if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) {
-      throw new Error('Please enter a valid email address.');
-    }
-    const updated = await localRepo.saveProfile({ email: clean, emailVerified: true });
-    return { completed: true, user: updated };
-  }
-  const data = await request('/auth/email-change/request', {
+export async function verifyLinkedGoogleIdentity({ firebaseToken }) {
+  return request('/auth/verify/google', {
     method: 'POST',
-    body: JSON.stringify({ newEmail, currentPassword, firebaseToken, newEmailFirebaseToken })
+    body: JSON.stringify({ firebaseToken })
   });
-  if (data?.completed && data?.user && typeof localStorage !== 'undefined') {
-    localStorage.setItem('scriptora_user', JSON.stringify(data.user));
-  }
-  return data;
-}
-
-export async function confirmEmailChange({ verificationCode = '', newEmailFirebaseToken = null }) {
-  const data = await request('/auth/email-change/confirm', {
-    method: 'POST',
-    body: JSON.stringify({ verificationCode, newEmailFirebaseToken })
-  });
-  if (data?.completed && data?.user && typeof localStorage !== 'undefined') {
-    localStorage.setItem('scriptora_user', JSON.stringify(data.user));
-  }
-  return data;
 }
 
 export async function resetPasswordViaVerifiedIdentity({ email, firebaseToken, newPassword }) {

@@ -115,6 +115,12 @@ export async function signInWithGoogleFirebase(options = {}) {
   const fb = await getFirebaseAuth();
   if (!fb) throw new Error('Firebase Auth is unavailable.');
 
+  if (options.loginHint) {
+    fb.googleProvider.setCustomParameters({ prompt: 'select_account', login_hint: options.loginHint });
+  } else {
+    fb.googleProvider.setCustomParameters({ prompt: 'select_account' });
+  }
+
   const { signInWithPopup, signInWithRedirect } = await import('firebase/auth');
 
   if (options.forceRedirect || (options.allowRedirectFallback !== false && shouldPreferRedirectAuth() && !options.preferPopup)) {

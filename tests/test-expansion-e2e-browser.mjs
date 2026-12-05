@@ -305,7 +305,7 @@ async function runTests() {
     await cdp.evaluate(`window.scriptoraRouter.navigate('/production/call-sheets')`);
     await waitFor(cdp, `document.getElementById('btn-callsheets-recycle-bin')`, 10000);
 
-    console.log('5. Verifying Profile read-only email + Change Email + Change Password + re-login & 375px mobile layout...');
+    console.log('5. Verifying Profile read-only Account Email modal + Change Password + re-login & 375px mobile layout...');
     await cdp.evaluate(`window.scriptoraRouter.navigate('/profile')`);
     await waitFor(cdp, `document.getElementById('trigger-modal-email') && document.getElementById('trigger-modal-password')`, 10000);
 
@@ -313,24 +313,48 @@ async function runTests() {
     const hasEmailInputInEditProfile = await cdp.evaluate(`Boolean(document.getElementById('prof-input-email'))`);
     assert.strictEqual(hasEmailInputInEditProfile, false, 'Edit Profile modal must not have free-text email input');
 
-    // Open Change Email modal & request verification code
-    await cdp.evaluate(`(() => {
-      document.getElementById('trigger-modal-email').click();
-      document.getElementById('chg-email-new-input').value = 'nora.updated@scriptora.studio';
-      document.getElementById('chg-email-current-pw').value = 'BeaconPass1!';
-      document.getElementById('form-change-email-step1').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    })()`);
-    await waitFor(cdp, `!document.getElementById('form-change-email-step2')?.classList.contains('hidden')`, 10000);
+    // Open Account Email modal & verify read-only UI + removed change-email elements
+    await cdp.evaluate(`document.getElementById('trigger-modal-email').click()`);
+    await waitFor(cdp, `!document.getElementById('modal-account-email')?.classList.contains('hidden')`, 8000);
 
-    const userObj = db.users.find(u => u.email === 'nora.old@scriptora.studio');
-    const otpCode = authService.getPendingTestEmailVerificationCode(userObj.id);
-    assert(otpCode, 'Verification code generated on backend');
-
-    await cdp.evaluate(`(() => {
-      document.getElementById('chg-email-code-input').value = ${JSON.stringify(otpCode)};
-      document.getElementById('form-change-email-step2').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    const modalCheck = await cdp.evaluate(`(() => {
+      const modal = document.getElementById('modal-account-email');
+      return {
+        text: modal?.innerText || '',
+        currentEmail: document.getElementById('account-email-current-display')?.textContent?.trim() || '',
+        hasVerifyGoogleBtn: Boolean(document.getElementById('btn-verify-google-account')),
+        hasCloseBtn: Boolean(document.getElementById('btn-close-account-email-modal')),
+        hasRemovedChangeModal: Boolean(document.getElementById('modal-change-email')),
+        hasNewEmailInput: Boolean(document.getElementById('chg-email-new-input')),
+        hasReauthPwInput: Boolean(document.getElementById('chg-email-current-pw')),
+        hasSendCodeBtn: Boolean(document.getElementById('btn-chg-email-send-code')),
+        hasVerifyIdentityBtn: Boolean(document.getElementById('btn-chg-email-reauth-google')),
+        hasInputFields: (modal?.querySelectorAll('input, textarea, select') || []).length
+      };
     })()`);
-    await waitFor(cdp, `document.getElementById('profile-display-email')?.textContent.includes('nora.updated@scriptora.studio')`, 10000);
+    assert(modalCheck.text.includes('Account Email'), 'Account Email modal title visible');
+    assert.strictEqual(modalCheck.currentEmail, 'nora.old@scriptora.studio', 'Displays read-only current email');
+    assert(modalCheck.hasVerifyGoogleBtn, 'Verify with Google Account button present');
+    assert(modalCheck.hasCloseBtn, 'Close button present');
+    assert.strictEqual(modalCheck.hasRemovedChangeModal, false, 'Old Change Canonical Email modal removed');
+    assert.strictEqual(modalCheck.hasNewEmailInput, false, 'New Email Address input removed');
+    assert.strictEqual(modalCheck.hasReauthPwInput, false, 'Reauthentication password input removed');
+    assert.strictEqual(modalCheck.hasSendCodeBtn, false, 'Send Verification Code button removed');
+    assert.strictEqual(modalCheck.hasVerifyIdentityBtn, false, 'Verify Identity button removed');
+    assert.strictEqual(modalCheck.hasInputFields, 0, 'Account Email modal contains zero editable inputs');
+
+    // Clicking Verify with Google Account without a linked Google identity shows clear unavailable message
+    await cdp.evaluate(`document.getElementById('btn-verify-google-account').click()`);
+    await waitFor(
+      cdp,
+      `(document.getElementById('account-email-verify-feedback')?.textContent || '').includes('unavailable')`,
+      5000
+    );
+    const unavailableMsg = await cdp.evaluate(`document.getElementById('account-email-verify-feedback')?.textContent?.trim() || ''`);
+    assert(unavailableMsg.includes('no Google account is linked'), `Expected clear unlinked message, got: ${unavailableMsg}`);
+
+    await cdp.evaluate(`document.getElementById('btn-close-account-email-modal').click()`);
+    await waitFor(cdp, `document.getElementById('modal-account-email')?.classList.contains('hidden')`, 5000);
 
     // Change Password via Profile Security modal
     await cdp.evaluate(`(() => {
@@ -342,7 +366,7 @@ async function runTests() {
     })()`);
     await waitFor(cdp, `document.getElementById('modal-security')?.classList.contains('hidden')`, 10000);
 
-    // Mobile 375x812 layout overflow check across Workspace
+    // Mobile 375x812 layout overflow check across Workspace & Profile
     await cdp.send('Emulation.setDeviceMetricsOverride', {
       width: 375,
       height: 812,
@@ -354,7 +378,7 @@ async function runTests() {
     const mobileOverflow = await cdp.evaluate(`document.documentElement.scrollWidth - window.innerWidth`);
     assert(mobileOverflow <= 2, `Mobile 375px workspace overflow (${mobileOverflow}px) must be <= 2px`);
 
-    // Sign out & sign back in with updated email + password
+    // Sign out & sign back in with unchanged canonical email + updated password
     await cdp.evaluate(`(() => {
       localStorage.removeItem('scriptora_auth_token');
       localStorage.removeItem('scriptora_refresh_token');
@@ -363,7 +387,7 @@ async function runTests() {
     })()`);
     await waitFor(cdp, `document.getElementById('signin-email')`, 10000);
     await cdp.evaluate(`(() => {
-      document.getElementById('signin-email').value = 'nora.updated@scriptora.studio';
+      document.getElementById('signin-email').value = 'nora.old@scriptora.studio';
       document.getElementById('signin-password').value = 'BeaconPass2!';
       document.getElementById('form-signin').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     })()`);

@@ -264,27 +264,14 @@ export const server = http.createServer(async (req, res) => {
         return sendError(res, err, 400);
       }
     }
-    if (pathname === '/auth/email-change/request' && method === 'POST') {
+    if (pathname === '/auth/verify/google' && method === 'POST') {
       const currentUser = await getAuthUser(req, true);
       if (!currentUser) {
         return sendJson(res, 401, { error: 'Authentication required' });
       }
       const body = await readBody(req);
       try {
-        const result = await authService.requestEmailChange(currentUser, body);
-        return sendJson(res, 200, result);
-      } catch (err) {
-        return sendError(res, err, err.status || 400);
-      }
-    }
-    if (pathname === '/auth/email-change/confirm' && method === 'POST') {
-      const currentUser = await getAuthUser(req, true);
-      if (!currentUser) {
-        return sendJson(res, 401, { error: 'Authentication required' });
-      }
-      const body = await readBody(req);
-      try {
-        const result = await authService.confirmEmailChange(currentUser, body);
+        const result = await authService.verifyLinkedGoogleIdentity(currentUser, body);
         return sendJson(res, 200, result);
       } catch (err) {
         return sendError(res, err, err.status || 400);

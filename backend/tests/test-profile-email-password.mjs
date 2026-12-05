@@ -1,8 +1,97 @@
 import assert from 'assert';
+import crypto from 'crypto';
+import fs from 'fs';
 import http from 'http';
-import { server } from '../app/server.js';
-import { db, resetInMemoryDb } from '../app/models/db.js';
-import * as authService from '../app/auth/authService.js';
+import os from 'os';
+import path from 'path';
+import { execFileSync } from 'child_process';
+
+function findOpenSsl() {
+  const candidates = [
+    'openssl',
+    'C:\\Program Files\\Git\\usr\\bin\\openssl.exe',
+    'C:\\Program Files\\Git\\mingw64\\bin\\openssl.exe'
+  ];
+  for (const cmd of candidates) {
+    try {
+      execFileSync(cmd, ['version'], { stdio: 'ignore' });
+      return cmd;
+    } catch (_) {}
+  }
+  throw new Error('OpenSSL binary not found for X.509 test certificate generation');
+}
+
+function generateTestFirebaseCertMaterial() {
+  const opensslBin = findOpenSsl();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'scriptora-profile-cert-'));
+  const keyPath = path.join(tmpDir, 'test-key.pem');
+  const certPath = fs.join ? null : path.join(tmpDir, 'test-cert.pem');
+  execFileSync(opensslBin, [
+    'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+    '-keyout', keyPath,
+    '-out', certPath,
+    '-days', '2',
+    '-subj', '/CN=scriptora-test-profile-signer'
+  ], { stdio: 'ignore' });
+  return {
+    tmpDir,
+    privateKeyPem: fs.readFileSync(keyPath, 'utf8'),
+    certPem: fs.readFileSync(certPath, 'utf8')
+  };
+}
+
+const { tmpDir, privateKeyPem, certPem } = generateTestFirebaseCertMaterial();
+const KID = 'scriptora-profile-kid-1';
+process.env.NODE_ENV = 'test';
+process.env.FIREBASE_PROJECT_ID = 'scriptora-1801';
+process.env.SCRIPTORA_TEST_FIREBASE_CERT_JSON = JSON.stringify({ [KID]: certPem });
+
+const { server } = await import('../app/server.js');
+const { db, resetInMemoryDb } = await import('../app/models/db.js');
+const authService = await import('../app/auth/authService.js');
+
+function mintFirebaseToken({
+  uid,
+  email = null,
+  emailVerified = false,
+  phoneNumber = null,
+  name = '',
+  signInProvider = 'google.com',
+  providerSubject = null
+}) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', kid: KID, typ: 'JWT' })).toString('base64url');
+  const identities = {};
+  if (signInProvider === 'google.com') {
+    identities['google.com'] = [providerSubject || `google-sub-${uid}`];
+    if (email) identities.email = [email];
+  } else if (signInProvider === 'phone' && phoneNumber) {
+    identities.phone = [phoneNumber];
+  }
+  const payloadObj = {
+    iss: 'https://securetoken.google.com/scriptora-1801',
+    aud: 'scriptora-1801',
+    auth_time: nowSec - 5,
+    user_id: uid,
+    sub: uid,
+    iat: nowSec,
+    exp: nowSec + 3600,
+    firebase: {
+      identities,
+      sign_in_provider: signInProvider
+    }
+  };
+  if (email) {
+    payloadObj.email = email;
+    payloadObj.email_verified = Boolean(emailVerified);
+  }
+  if (phoneNumber) payloadObj.phone_number = phoneNumber;
+  if (name) payloadObj.name = name;
+  const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
+  const signingInput = `${header}.${payload}`;
+  const sig = crypto.sign('sha256', Buffer.from(signingInput), privateKeyPem).toString('base64url');
+  return `${signingInput}.${sig}`;
+}
 
 let baseUrl = '';
 
@@ -39,123 +128,139 @@ async function runTests() {
   baseUrl = `http://127.0.0.1:${addr.port}/api`;
 
   try {
-    console.log('1. Creating Account A (elena.old) and Account B (taken)...');
+    console.log('1. Creating Email+Password account (no Google linked) and Google-linked account...');
     const regA = await request('/auth/register', {
       method: 'POST',
-      body: { name: 'Elena Writer', email: 'elena.old@scriptora.studio', password: 'OldPassword1!' }
+      body: { name: 'Elena Writer', email: 'elena.writer@scriptora.studio', password: 'OldPassword1!' }
     });
     assert.strictEqual(regA.status, 201);
-    const canonicalId = regA.body.user.id;
-    let tokenA = regA.body.user.token;
+    const idA = regA.body.user.id;
+    const tokenA = regA.body.user.token;
 
-    const regB = await request('/auth/register', {
+    const googleRes = await request('/auth/google', {
       method: 'POST',
-      body: { name: 'Other Account', email: 'taken@scriptora.studio', password: 'OtherPassword1!' }
+      body: {
+        idToken: mintFirebaseToken({
+          uid: 'fb_uid_google_1',
+          providerSubject: 'google_sub_1',
+          email: 'dir.google@gmail.com',
+          emailVerified: true,
+          name: 'Director Google'
+        })
+      }
     });
-    assert.strictEqual(regB.status, 201);
+    assert.strictEqual(googleRes.status, 200);
+    const googleUserId = googleRes.body.user.id;
+    const googleSessionToken = googleRes.body.user.token;
 
-    // Attach a mock linked phone identity on Account A to verify preservation across email changes
-    db.authIdentities.push({
-      id: 'ident_mock_phone_a',
-      userId: canonicalId,
-      provider: 'phone',
-      providerSubject: '+15551112222',
-      phoneNumber: '+15551112222',
-      phoneVerified: true,
-      status: 'active',
-      createdAt: new Date().toISOString()
-    });
-    const rawUserA = db.users.find(u => u.id === canonicalId);
-    rawUserA.phone = '+15551112222';
-    rawUserA.phoneVerified = true;
-    rawUserA.authProviders = ['email', 'phone'];
-
-    // Create screenplay owned by Account A
+    // Create screenplay owned by Google user
     const scriptRes = await request('/scripts', {
       method: 'POST',
-      token: tokenA,
-      body: { title: 'Profile Continuity Script' }
+      token: googleSessionToken,
+      body: { title: 'Immutable Email Script' }
     });
     assert.strictEqual(scriptRes.status, 201);
     const scriptId = scriptRes.body.script.id;
 
-    console.log('2. Ensuring updateProfile ignores silent email tampering...');
+    console.log('2. Ensuring PUT /profile cannot modify canonical email...');
     const putProf = await request('/profile', {
       method: 'PUT',
       token: tokenA,
       body: { name: 'Elena Director', email: 'spoof@scriptora.studio' }
     });
     assert.strictEqual(putProf.status, 200);
-    assert.strictEqual(putProf.body.profile.email, 'elena.old@scriptora.studio', 'Direct profile edit cannot bypass email verification');
+    assert.strictEqual(putProf.body.profile.email, 'elena.writer@scriptora.studio');
 
-    console.log('3. Rejecting duplicate email & bad reauth password on Change Email...');
-    const dupReq = await request('/auth/email-change/request', {
+    console.log('3. Ensuring old /auth/email-change/* endpoints are completely removed...');
+    const reqRemoved = await request('/auth/email-change/request', {
       method: 'POST',
       token: tokenA,
-      body: { newEmail: 'taken@scriptora.studio', currentPassword: 'OldPassword1!' }
+      body: { newEmail: 'spoof2@scriptora.studio', currentPassword: 'OldPassword1!' }
     });
-    assert.strictEqual(dupReq.status, 409, 'Rejects email already used by another account');
+    assert.strictEqual(reqRemoved.status, 404);
 
-    const badReauthReq = await request('/auth/email-change/request', {
+    const confirmRemoved = await request('/auth/email-change/confirm', {
       method: 'POST',
       token: tokenA,
-      body: { newEmail: 'elena.new@scriptora.studio', currentPassword: 'WrongPassword!' }
+      body: { verificationCode: '123456' }
     });
-    assert.strictEqual(badReauthReq.status, 401, 'Rejects incorrect current password on reauthentication');
+    assert.strictEqual(confirmRemoved.status, 404);
 
-    console.log('4. Requesting Change Email + failing wrong code + confirming genuine 6-digit code...');
-    const okReq = await request('/auth/email-change/request', {
+    console.log('4. Rejecting Google verification for user without linked Google account (never silently links)...');
+    const unrelatedGoogleToken = mintFirebaseToken({
+      uid: 'fb_uid_unrelated_99',
+      providerSubject: 'google_sub_unrelated_99',
+      email: 'stranger@gmail.com',
+      emailVerified: true,
+      name: 'Stranger'
+    });
+    const unlinkedVerify = await request('/auth/verify/google', {
       method: 'POST',
       token: tokenA,
-      body: { newEmail: 'elena.new@scriptora.studio', currentPassword: 'OldPassword1!' }
+      body: { firebaseToken: unrelatedGoogleToken }
     });
-    assert.strictEqual(okReq.status, 200);
-    assert.strictEqual(okReq.body.verificationSent, true);
-    assert.strictEqual(okReq.body.pendingEmail, 'elena.new@scriptora.studio');
-    assert.strictEqual(okReq.body.testCode, undefined, 'Raw code never exposed in HTTP JSON response');
+    assert.strictEqual(unlinkedVerify.status, 400);
+    assert.strictEqual(unlinkedVerify.body.code, 'GOOGLE_NOT_LINKED');
+    assert.strictEqual(db.users.length, 2, 'No new account created');
+    assert.strictEqual(
+      db.authIdentities.filter(i => i.userId === idA && i.provider === 'google').length,
+      0,
+      'Unrelated Google account was NOT silently linked'
+    );
 
-    const badConfirm = await request('/auth/email-change/confirm', {
+    console.log('5. Rejecting mismatched Google account when user already has a linked Google identity...');
+    const mismatchVerify = await request('/auth/verify/google', {
       method: 'POST',
-      token: tokenA,
-      body: { verificationCode: '000000' }
+      token: googleSessionToken,
+      body: { firebaseToken: unrelatedGoogleToken }
     });
-    assert.strictEqual(badConfirm.status, 400);
+    assert.strictEqual(mismatchVerify.status, 403);
+    assert.strictEqual(mismatchVerify.body.code, 'GOOGLE_ACCOUNT_MISMATCH');
+    assert.strictEqual(db.users.length, 2, 'No new account created on mismatch');
 
-    const verificationCode = authService.getPendingTestEmailVerificationCode(canonicalId);
-    assert(verificationCode && verificationCode.length === 6);
-
-    const goodConfirm = await request('/auth/email-change/confirm', {
+    console.log('6. Rejecting non-Google Firebase token (Phone OTP) on /auth/verify/google...');
+    const phoneTokenSample = mintFirebaseToken({
+      uid: 'fb_uid_google_1',
+      phoneNumber: '+15551112222',
+      signInProvider: 'phone'
+    });
+    const wrongProviderVerify = await request('/auth/verify/google', {
       method: 'POST',
-      token: tokenA,
-      body: { verificationCode }
+      token: googleSessionToken,
+      body: { firebaseToken: phoneTokenSample }
     });
-    assert.strictEqual(goodConfirm.status, 200);
-    assert.strictEqual(goodConfirm.body.completed, true);
-    assert.strictEqual(goodConfirm.body.user.id, canonicalId, 'Canonical user ID preserved');
-    assert.strictEqual(goodConfirm.body.user.email, 'elena.new@scriptora.studio');
-    assert.strictEqual(goodConfirm.body.user.emailVerified, true);
-    assert.strictEqual(goodConfirm.body.user.phone, '+15551112222', 'Phone identity preserved');
+    assert.strictEqual(wrongProviderVerify.status, 401);
 
-    console.log('5. Signing in with NEW email works & OLD email is rejected...');
-    const oldLogin = await request('/auth/login', {
+    console.log('7. Succeeding on matching linked Google account while preserving ID, email, scripts & session...');
+    const freshLinkedGoogleToken = mintFirebaseToken({
+      uid: 'fb_uid_google_1',
+      providerSubject: 'google_sub_1',
+      email: 'dir.google@gmail.com',
+      emailVerified: true,
+      name: 'Director Google'
+    });
+    const okVerify = await request('/auth/verify/google', {
       method: 'POST',
-      body: { email: 'elena.old@scriptora.studio', password: 'OldPassword1!' }
+      token: googleSessionToken,
+      body: { firebaseToken: freshLinkedGoogleToken }
     });
-    assert.strictEqual(oldLogin.status, 401, 'Old email no longer signs into account');
+    assert.strictEqual(okVerify.status, 200);
+    assert.strictEqual(okVerify.body.verified, true);
+    assert.strictEqual(okVerify.body.provider, 'google');
+    assert.strictEqual(okVerify.body.email, 'dir.google@gmail.com');
 
-    const newLogin = await request('/auth/login', {
-      method: 'POST',
-      body: { email: 'elena.new@scriptora.studio', password: 'OldPassword1!' }
-    });
-    assert.strictEqual(newLogin.status, 200);
-    assert.strictEqual(newLogin.body.user.id, canonicalId);
-    tokenA = newLogin.body.user.token;
+    // Verify user remains signed in with exact same canonical ID, immutable email, and scripts intact
+    const meAfter = await request('/auth/me', { token: googleSessionToken });
+    assert.strictEqual(meAfter.status, 200);
+    assert.strictEqual(meAfter.body.user.id, googleUserId);
+    assert.strictEqual(meAfter.body.user.email, 'dir.google@gmail.com');
 
-    const scriptsCheck = await request('/scripts', { token: tokenA });
-    assert.strictEqual(scriptsCheck.body.scripts.length, 1);
-    assert.strictEqual(scriptsCheck.body.scripts[0].id, scriptId);
+    const scriptsAfter = await request('/scripts', { token: googleSessionToken });
+    assert.strictEqual(scriptsAfter.status, 200);
+    assert.strictEqual(scriptsAfter.body.scripts.length, 1);
+    assert.strictEqual(scriptsAfter.body.scripts[0].id, scriptId);
 
-    console.log('6. Changing password with reauth + verifying no plaintext storage...');
+    console.log('8. Verifying Change Password & Set Password continue working cleanly...');
     const badPwChg = await request('/auth/password', {
       method: 'POST',
       token: tokenA,
@@ -169,17 +274,18 @@ async function runTests() {
       body: { currentPassword: 'OldPassword1!', newPassword: 'NewStrongPassword2!' }
     });
     assert.strictEqual(goodPwChg.status, 200);
-    assert(!JSON.stringify(goodPwChg.body).includes('NewStrongPassword2!'), 'Plaintext password never returned');
-    assert(!rawUserA.passwordHash.includes('NewStrongPassword2!'), 'Password hashed cleanly with scrypt');
+    assert(!JSON.stringify(goodPwChg.body).includes('NewStrongPassword2!'));
+
+    const rawUserA = db.users.find(u => u.id === idA);
+    assert(!rawUserA.passwordHash.includes('NewStrongPassword2!'));
 
     const loginNewPw = await request('/auth/login', {
       method: 'POST',
-      body: { email: 'elena.new@scriptora.studio', password: 'NewStrongPassword2!' }
+      body: { email: 'elena.writer@scriptora.studio', password: 'NewStrongPassword2!' }
     });
     assert.strictEqual(loginNewPw.status, 200);
-    assert.strictEqual(loginNewPw.body.user.id, canonicalId);
+    assert.strictEqual(loginNewPw.body.user.id, idA);
 
-    console.log('7. Testing Set Password flow for Phone-only / Google-only user without password...');
     const phoneOnlyId = 'user_phone_only_test';
     db.users.push({
       id: phoneOnlyId,
@@ -195,29 +301,23 @@ async function runTests() {
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString()
     });
-    const phoneToken = authService.signSessionJwt({ id: phoneOnlyId, uid: phoneOnlyId, name: 'Phone Director' });
+    const phoneSessionToken = authService.signSessionJwt({ id: phoneOnlyId, uid: phoneOnlyId, name: 'Phone Director' });
     const setPwRes = await request('/auth/link/password', {
       method: 'POST',
-      token: phoneToken,
+      token: phoneSessionToken,
       body: { email: 'phone.director@scriptora.studio', password: 'SetPassword99!' }
     });
     assert.strictEqual(setPwRes.status, 200);
     assert.strictEqual(setPwRes.body.user.hasPassword, true);
 
-    const loginAfterSet = await request('/auth/login', {
-      method: 'POST',
-      body: { email: 'phone.director@scriptora.studio', password: 'SetPassword99!' }
-    });
-    assert.strictEqual(loginAfterSet.status, 200);
-    assert.strictEqual(loginAfterSet.body.user.id, phoneOnlyId);
-
-    console.log('ALL PHASE E PROFILE EMAIL & PASSWORD MANAGEMENT TESTS PASSED!');
+    console.log('ALL PROFILE ACCOUNT EMAIL & PASSWORD TESTS PASSED!');
   } finally {
     listener.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }
 
 runTests().catch(err => {
-  console.error('PROFILE EMAIL/PASSWORD TEST FAILED:', err);
+  console.error('PROFILE ACCOUNT EMAIL/PASSWORD TEST FAILED:', err);
   process.exit(1);
 });

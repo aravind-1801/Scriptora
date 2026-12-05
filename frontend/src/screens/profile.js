@@ -262,7 +262,7 @@ export function renderProfileScreen(fromParam = null, scriptParam = null) {
             <span class="text-[10px] font-mono text-slate-400 truncate max-w-[140px]" title="Canonical SCRIPTORA Account ID">${user.id || ''}</span>
           </div>
           <div class="flex flex-col gap-2">
-            <!-- Email (Read-only display + dedicated Change Email action) -->
+            <!-- Email (Read-only display + Linked Google Verification) -->
             <button class="w-full border border-slate-200/80 bg-white hover:bg-slate-50 p-3.5 rounded-xl flex items-center justify-between text-left transition-colors shadow-xs group cursor-pointer" type="button" id="trigger-modal-email">
               <div class="flex items-center min-w-0">
                 <div class="w-9 h-9 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0 mr-3 border border-blue-100">
@@ -271,13 +271,13 @@ export function renderProfileScreen(fromParam = null, scriptParam = null) {
                 <div class="flex flex-col min-w-0">
                   <div class="flex items-center gap-1.5">
                     <span class="text-xs sm:text-sm font-semibold text-slate-800 leading-tight">Email</span>
-                    <span class="inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold ${user.email ? (user.emailVerified ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700') : 'bg-slate-100 text-slate-500'}">${user.email ? (user.emailVerified ? 'Verified' : 'Connected') : 'Not set'}</span>
+                    <span class="inline-flex px-1.5 py-0.5 rounded text-[10px] font-semibold ${user.email ? (user.emailVerified ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-blue-700') : 'bg-slate-100 text-slate-500'}">${user.email ? (user.emailVerified ? 'Verified' : 'Registered') : 'Not set'}</span>
                   </div>
-                  <span class="text-xs text-slate-500 truncate mt-0.5 select-text" id="profile-display-email">${user.email || 'Add email for recovery & login'}</span>
+                  <span class="text-xs text-slate-500 truncate mt-0.5 select-text" id="profile-display-email">${user.email || 'No email registered'}</span>
                 </div>
               </div>
               <div class="flex items-center gap-1 shrink-0">
-                <span class="text-[11px] font-semibold text-blue-600 hidden sm:inline">${user.email ? 'Change Email' : 'Add Email'}</span>
+                <span class="text-[11px] font-semibold text-slate-500 hidden sm:inline">View</span>
                 <span class="material-symbols-outlined text-slate-300 group-hover:text-slate-600 text-[20px]">chevron_right</span>
               </div>
             </button>
@@ -488,68 +488,38 @@ export function renderProfileScreen(fromParam = null, scriptParam = null) {
         </div>
       </div>
 
-      <!-- Change Canonical Email Modal (Read-only current + Reauthentication + Verified Update) -->
-      <div id="modal-change-email" class="scriptora-modal-overlay fixed inset-0 z-[100] flex bg-slate-900/50 backdrop-blur-xs hidden">
+      <!-- Account Email Modal (Read-only display + Linked Google Identity Verification) -->
+      <div id="modal-account-email" class="scriptora-modal-overlay fixed inset-0 z-[100] flex bg-slate-900/50 backdrop-blur-xs hidden">
         <div class="scriptora-modal-card bg-white w-full max-w-sm rounded-2xl p-5 shadow-xl border border-slate-100 flex flex-col gap-3">
           <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
-            <h2 class="text-sm font-bold text-slate-900">${user.email ? 'Change Canonical Email' : 'Add & Verify Email'}</h2>
-            <button type="button" id="close-change-email-modal" class="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"><span class="material-symbols-outlined text-[18px]">close</span></button>
+            <h2 class="text-sm font-bold text-slate-900">Account Email</h2>
+            <button type="button" id="close-account-email-modal" class="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"><span class="material-symbols-outlined text-[18px]">close</span></button>
           </div>
 
-          <div class="rounded-xl bg-slate-50 border border-slate-200/80 p-2.5 flex flex-col gap-0.5">
+          <div class="rounded-xl bg-slate-50 border border-slate-200/80 p-3 flex flex-col gap-0.5">
             <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Current Email</span>
-            <span id="chg-email-current-display" class="text-xs font-semibold text-slate-800 truncate">${user.email || 'None set'}</span>
+            <span id="account-email-current-display" class="text-xs sm:text-sm font-semibold text-slate-800 truncate select-text">${user.email || 'No email registered'}</span>
           </div>
 
           <p class="text-[11px] text-slate-500 leading-relaxed">
-            Your canonical user ID, scripts, and linked Google or Mobile OTP sign-in methods remain connected when changing your SCRIPTORA email.
+            Your registered email is securely associated with your SCRIPTORA account and cannot be changed here.
           </p>
 
-          <form id="form-change-email-step1" class="flex flex-col gap-2.5">
-            <div class="flex flex-col gap-1">
-              <label class="text-[11px] font-semibold text-slate-600">New Email Address</label>
-              <input type="email" id="chg-email-new-input" placeholder="newname@studio.com" class="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600" required />
-            </div>
+          <div id="account-email-verify-feedback" class="hidden rounded-xl px-3 py-2 text-[11px] font-medium leading-snug"></div>
 
+          <div class="flex flex-col gap-2 pt-1">
             ${!isLocalMode() ? `
-              <div class="flex flex-col gap-1.5 pt-1 border-t border-slate-100">
-                <span class="text-[11px] font-semibold text-slate-700">Reauthentication Required</span>
-                ${user.hasPassword ? `
-                  <input type="password" id="chg-email-current-pw" placeholder="Enter current password" class="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-blue-600" />
-                ` : ''}
-                <div class="flex items-center justify-between gap-2 p-2 rounded-lg bg-slate-50 border border-slate-200/80">
-                  <span id="chg-email-reauth-status" class="text-[11px] text-slate-500 truncate">${user.hasPassword ? 'Or verify via linked Google account' : 'Verify current linked Google identity'}</span>
-                  <button type="button" id="btn-chg-email-reauth-google" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 text-[11px] font-semibold text-slate-700 shrink-0 cursor-pointer">Verify Identity</button>
-                </div>
-              </div>
-            ` : ''}
-
-            <p id="chg-email-error" class="hidden text-[11px] text-rose-600 font-medium leading-snug"></p>
-
-            <div class="flex flex-col gap-2 pt-1">
-              ${!isLocalMode() ? `
-                <button type="button" id="btn-chg-email-verify-google" class="w-full h-9 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer">
-                  <span class="material-symbols-outlined text-[16px] text-blue-600">verified_user</span>
-                  <span>Verify &amp; Switch via Google Account</span>
-                </button>
-              ` : ''}
-              <button type="submit" id="btn-chg-email-send-code" class="w-full h-9 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">
-                ${isLocalMode() ? 'Update Local Profile Email' : 'Send Verification Code'}
+              <button type="button" id="btn-verify-google-account" class="w-full h-10 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white text-xs font-semibold flex items-center justify-center gap-2 shadow-xs transition-all cursor-pointer">
+                <span class="material-symbols-outlined text-[16px]">verified_user</span>
+                <span>Verify with Google Account</span>
               </button>
-            </div>
-          </form>
-
-          <form id="form-change-email-step2" class="hidden flex flex-col gap-2.5">
-            <div class="rounded-lg bg-blue-50 border border-blue-200 px-3 py-2 text-[11px] text-blue-800" id="chg-email-sent-banner">
-              Enter the 6-digit verification code sent to your new email.
-            </div>
-            <input type="text" id="chg-email-code-input" maxlength="6" inputmode="numeric" placeholder="6-digit code" class="w-full h-10 px-3 text-center tracking-widest font-mono text-base font-bold border border-slate-200 rounded-xl text-slate-900" required />
-            <p id="chg-email-step2-error" class="hidden text-[11px] text-rose-600 font-medium"></p>
-            <div class="flex items-center gap-2">
-              <button type="button" id="btn-chg-email-back" class="flex-1 h-9 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer">Back</button>
-              <button type="submit" id="btn-chg-email-confirm-code" class="flex-1 h-9 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">Verify &amp; Save</button>
-            </div>
-          </form>
+            ` : `
+              <p class="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/80 rounded-xl px-3 py-2">
+                Google identity verification is available when signed into a cloud SCRIPTORA account.
+              </p>
+            `}
+            <button type="button" id="btn-close-account-email-modal" class="w-full h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer">Close</button>
+          </div>
         </div>
       </div>
 
@@ -1443,155 +1413,96 @@ export function attachProfileEvents(navigate, fromParam = null, scriptParam = nu
 
   if (triggerAvatarBox) triggerAvatarBox.onclick = () => toggleProfileModal(true);
 
-  // Dedicated Change Email Modal & Verification Flow
-  const changeEmailModal = document.getElementById('modal-change-email');
-  const closeChangeEmailBtn = document.getElementById('close-change-email-modal');
-  const formChangeEmailStep1 = document.getElementById('form-change-email-step1');
-  const formChangeEmailStep2 = document.getElementById('form-change-email-step2');
-  const chgEmailErr = document.getElementById('chg-email-error');
-  const chgEmailStep2Err = document.getElementById('chg-email-step2-error');
-  let chgEmailReauthFirebaseToken = null;
+  // Read-only Account Email Modal & Linked Google Identity Verification
+  document.querySelectorAll('body > #modal-account-email, body > #modal-change-email').forEach(el => el.remove());
+  const accountEmailModal = document.getElementById('modal-account-email');
+  const closeAccountEmailBtn = document.getElementById('close-account-email-modal');
+  const footerCloseAccountEmailBtn = document.getElementById('btn-close-account-email-modal');
+  const accountEmailFeedback = document.getElementById('account-email-verify-feedback');
+  const btnVerifyGoogleAccount = document.getElementById('btn-verify-google-account');
 
-  function showChgEmailError(msg, step2 = false) {
-    const el = step2 ? chgEmailStep2Err : chgEmailErr;
-    if (!el) return;
-    if (msg) {
-      el.textContent = msg;
-      el.classList.remove('hidden');
-    } else {
-      el.textContent = '';
-      el.classList.add('hidden');
-    }
-  }
-
-  function resetChangeEmailModal() {
-    chgEmailReauthFirebaseToken = null;
-    showChgEmailError('', false);
-    showChgEmailError('', true);
-    formChangeEmailStep1?.classList.remove('hidden');
-    formChangeEmailStep2?.classList.add('hidden');
-    const st = document.getElementById('chg-email-reauth-status');
-    if (st) st.textContent = (store.state.currentUser || user).hasPassword ? 'Or verify via linked Google account' : 'Verify current linked Google identity';
-  }
-
-  if (triggerEmail && changeEmailModal) {
-    triggerEmail.onclick = () => {
-      resetChangeEmailModal();
-      openModal(changeEmailModal);
-      document.getElementById('chg-email-new-input')?.focus();
-    };
-  }
-  if (closeChangeEmailBtn && changeEmailModal) {
-    closeChangeEmailBtn.onclick = () => closeModal(changeEmailModal);
-  }
-  if (changeEmailModal) {
-    changeEmailModal.onclick = (e) => {
-      if (e.target === changeEmailModal) closeModal(changeEmailModal);
-    };
-  }
-  document.getElementById('btn-chg-email-back')?.addEventListener('click', () => {
-    formChangeEmailStep2?.classList.add('hidden');
-    formChangeEmailStep1?.classList.remove('hidden');
-    showChgEmailError('', true);
-  });
-
-  document.getElementById('btn-chg-email-reauth-google')?.addEventListener('click', async () => {
-    showChgEmailError('', false);
-    try {
-      const res = await signInWithGoogleFirebase({ preferPopup: true, allowRedirectFallback: false });
-      if (!res?.idToken) return;
-      chgEmailReauthFirebaseToken = res.idToken;
-      const st = document.getElementById('chg-email-reauth-status');
-      if (st) {
-        st.textContent = `Reauthenticated (${res.user?.email || 'Google verified'})`;
-        st.classList.add('text-emerald-700');
-      }
-    } catch (err) {
-      showChgEmailError(err?.message || 'Google identity verification failed.');
-    }
-  });
-
-  document.getElementById('btn-chg-email-verify-google')?.addEventListener('click', async () => {
-    showChgEmailError('', false);
-    const newEmail = document.getElementById('chg-email-new-input')?.value?.trim() || '';
-    const currentPassword = document.getElementById('chg-email-current-pw')?.value || null;
-    if (!newEmail) {
-      showChgEmailError('Enter your new email address first.');
+  function setAccountEmailFeedback(msg, tone = 'error') {
+    if (!accountEmailFeedback) return;
+    if (!msg) {
+      accountEmailFeedback.textContent = '';
+      accountEmailFeedback.className = 'hidden rounded-xl px-3 py-2 text-[11px] font-medium leading-snug';
       return;
     }
-    try {
-      const gRes = await signInWithGoogleFirebase({ preferPopup: true, allowRedirectFallback: false });
-      if (!gRes?.idToken) return;
-      const res = await api.requestEmailChange({
-        newEmail,
-        currentPassword,
-        firebaseToken: chgEmailReauthFirebaseToken || gRes.idToken,
-        newEmailFirebaseToken: gRes.idToken
-      });
-      if (res?.user) {
-        store.setState({ currentUser: res.user });
-      }
-      closeModal(changeEmailModal);
-      showToast('Canonical email verified and updated');
-      navigate('/profile', true);
-    } catch (err) {
-      showChgEmailError(err?.message || 'Unable to verify and change email.');
-    }
-  });
+    const toneClasses = tone === 'success'
+      ? 'bg-emerald-50 border border-emerald-200 text-emerald-700'
+      : 'bg-rose-50 border border-rose-200 text-rose-700';
+    accountEmailFeedback.className = `rounded-xl px-3 py-2 text-[11px] font-medium leading-snug ${toneClasses}`;
+    accountEmailFeedback.textContent = msg;
+  }
 
-  if (formChangeEmailStep1) {
-    formChangeEmailStep1.onsubmit = async (e) => {
-      e.preventDefault();
-      showChgEmailError('', false);
-      const newEmail = document.getElementById('chg-email-new-input')?.value?.trim() || '';
-      const currentPassword = document.getElementById('chg-email-current-pw')?.value || null;
-      const sendBtn = document.getElementById('btn-chg-email-send-code');
-      if (sendBtn) sendBtn.disabled = true;
-      try {
-        const res = await api.requestEmailChange({
-          newEmail,
-          currentPassword,
-          firebaseToken: chgEmailReauthFirebaseToken
-        });
-        if (res?.completed && res?.user) {
-          store.setState({ currentUser: res.user });
-          closeModal(changeEmailModal);
-          showToast('Profile email updated');
-          navigate('/profile', true);
-          return;
-        }
-        const banner = document.getElementById('chg-email-sent-banner');
-        if (banner) banner.textContent = `Enter the 6-digit verification code sent to ${res.pendingEmail || newEmail}.`;
-        formChangeEmailStep1.classList.add('hidden');
-        formChangeEmailStep2?.classList.remove('hidden');
-        document.getElementById('chg-email-code-input')?.focus();
-      } catch (err) {
-        showChgEmailError(err?.message || 'Unable to start email verification.');
-      } finally {
-        if (sendBtn) sendBtn.disabled = false;
-      }
+  function hasLinkedGoogleAccount(targetUser) {
+    const provs = Array.isArray(targetUser?.authProviders) ? targetUser.authProviders : [];
+    const conns = Array.isArray(targetUser?.connectedIdentities) ? targetUser.connectedIdentities : [];
+    return provs.includes('google') || conns.some(c => c.provider === 'google') || Boolean(targetUser?.googleSub);
+  }
+
+  function getLinkedGoogleEmail(targetUser) {
+    const conns = Array.isArray(targetUser?.connectedIdentities) ? targetUser.connectedIdentities : [];
+    const googleConn = conns.find(c => c.provider === 'google' && c.email);
+    return googleConn?.email || targetUser?.email || '';
+  }
+
+  if (triggerEmail && accountEmailModal) {
+    triggerEmail.onclick = () => {
+      const activeUser = store.state.currentUser || user;
+      const displayEl = document.getElementById('account-email-current-display');
+      if (displayEl) displayEl.textContent = activeUser?.email || 'No email registered';
+      setAccountEmailFeedback('', 'error');
+      openModal(accountEmailModal);
+    };
+  }
+  if (closeAccountEmailBtn && accountEmailModal) {
+    closeAccountEmailBtn.onclick = () => closeModal(accountEmailModal);
+  }
+  if (footerCloseAccountEmailBtn && accountEmailModal) {
+    footerCloseAccountEmailBtn.onclick = () => closeModal(accountEmailModal);
+  }
+  if (accountEmailModal) {
+    accountEmailModal.onclick = (e) => {
+      if (e.target === accountEmailModal) closeModal(accountEmailModal);
     };
   }
 
-  if (formChangeEmailStep2) {
-    formChangeEmailStep2.onsubmit = async (e) => {
-      e.preventDefault();
-      showChgEmailError('', true);
-      const verificationCode = document.getElementById('chg-email-code-input')?.value?.trim() || '';
-      const btn = document.getElementById('btn-chg-email-confirm-code');
-      if (btn) btn.disabled = true;
-      try {
-        const res = await api.confirmEmailChange({ verificationCode });
-        if (res?.user) store.setState({ currentUser: res.user });
-        closeModal(changeEmailModal);
-        showToast('Canonical email verified and updated');
-        navigate('/profile', true);
-      } catch (err) {
-        showChgEmailError(err?.message || 'Invalid verification code.', true);
-      } finally {
-        if (btn) btn.disabled = false;
+  if (btnVerifyGoogleAccount) {
+    btnVerifyGoogleAccount.addEventListener('click', async () => {
+      setAccountEmailFeedback('', 'error');
+      const activeUser = store.state.currentUser || user;
+      if (!hasLinkedGoogleAccount(activeUser)) {
+        setAccountEmailFeedback(
+          'Google verification is unavailable because no Google account is linked to your SCRIPTORA account.',
+          'error'
+        );
+        return;
       }
-    };
+      const originalHtml = btnVerifyGoogleAccount.innerHTML;
+      btnVerifyGoogleAccount.disabled = true;
+      btnVerifyGoogleAccount.innerHTML = '<span class="material-symbols-outlined text-[16px] animate-spin">progress_activity</span><span>Verifying with Google...</span>';
+      try {
+        const gRes = await signInWithGoogleFirebase({
+          preferPopup: true,
+          allowRedirectFallback: false,
+          loginHint: getLinkedGoogleEmail(activeUser)
+        });
+        if (!gRes?.idToken) {
+          setAccountEmailFeedback('Google verification did not complete. Please try again.', 'error');
+          return;
+        }
+        const verifyRes = await api.verifyLinkedGoogleIdentity({ firebaseToken: gRes.idToken });
+        const verifiedLabel = verifyRes?.email || getLinkedGoogleEmail(activeUser) || 'your linked Google account';
+        setAccountEmailFeedback(`Google identity verified for ${verifiedLabel}.`, 'success');
+        showToast('Google identity verified');
+      } catch (err) {
+        setAccountEmailFeedback(err?.message || 'Google identity verification failed.', 'error');
+      } finally {
+        btnVerifyGoogleAccount.disabled = false;
+        btnVerifyGoogleAccount.innerHTML = originalHtml;
+      }
+    });
   }
   
   // Clicking camera badge on avatar gives direct local photo picker
