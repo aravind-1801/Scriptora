@@ -17,6 +17,7 @@ import {
 
 // In-memory active screenplay state per editor session
 let currentScreenplay = null;
+let currentEditorScriptId = null;
 let activeBlockId = null;
 let saveDebounceTimer = null;
 let isSaving = false;
@@ -1123,6 +1124,7 @@ export function handleEditorBack() {
 // =========================================================================
 export async function attachEditorEvents(scriptId, navigate) {
   // Clear any existing stack on clean session enter
+  currentEditorScriptId = scriptId;
   editorNavStack.length = 0;
 
   const editorBackHandler = () => {
@@ -1174,6 +1176,9 @@ export async function attachEditorEvents(scriptId, navigate) {
 
   // 2. Load Screenplay Model
   currentScreenplay = await api.getScreenplay(scriptId);
+  if (currentScreenplay && (!currentScreenplay.id || currentScreenplay.id === 'undefined' || currentScreenplay.id === 'null')) {
+    currentScreenplay.id = scriptId;
+  }
   if (currentScreenplay?.scenes) {
     currentScreenplay.scenes.forEach(sc => {
       if (sc.blocks) {
@@ -5160,7 +5165,11 @@ async function performSave(isManual = false) {
 
   let saveResult = { success: false };
   try {
-    const res = await api.saveScreenplay(currentScreenplay.id, currentScreenplay);
+    const targetScriptId = (currentScreenplay.id && currentScreenplay.id !== 'undefined' && currentScreenplay.id !== 'null')
+      ? currentScreenplay.id
+      : (currentEditorScriptId || store.state.selectedScriptId);
+    if (targetScriptId) currentScreenplay.id = targetScriptId;
+    const res = await api.saveScreenplay(targetScriptId, currentScreenplay);
     const syncedCleanly = modelRevision === saveStartRevision;
     if (res?.offlineQueued) {
       updateSaveStatus('Saved offline');

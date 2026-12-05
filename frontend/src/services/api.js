@@ -1093,7 +1093,8 @@ export async function createScript(scriptData) {
   try {
     const data = await request('/scripts', {
       method: 'POST',
-      body: JSON.stringify(scriptData)
+      body: JSON.stringify(scriptData),
+      timeoutMs: 45000
     });
     if (data.script) {
       emptyScreenplay.id = data.script.id;
@@ -1529,6 +1530,7 @@ export async function confirmPdfImport({ previewToken, title, format, genre, dra
       }
     }
     const screenplayPayload = {
+      id: createdScript.id,
       title: finalTitle,
       draft: draft || 'Draft 1.0',
       pageCount: Math.max(1, Math.ceil(wordCount / 200)),
@@ -1558,6 +1560,7 @@ export async function confirmPdfImport({ previewToken, title, format, genre, dra
   });
   if (data?.script) {
     if (data.screenplay) {
+      if (!data.screenplay.id) data.screenplay.id = data.script.id;
       localStorage.setItem(getUserStorageKey(`screenplay_${data.script.id}`), JSON.stringify(data.screenplay));
     }
     const existing = await getScripts().catch(() => []);
@@ -1663,6 +1666,7 @@ export async function getScreenplay(scriptId) {
   }
 
   if (screenplay) {
+    if (!screenplay.id) screenplay.id = scriptId;
     return screenplay;
   }
 
@@ -1691,6 +1695,16 @@ export async function getScreenplay(scriptId) {
 }
 
 export async function saveScreenplay(scriptId, screenplay) {
+  const resolvedId = (scriptId && scriptId !== 'undefined' && scriptId !== 'null')
+    ? scriptId
+    : (screenplay?.id && screenplay.id !== 'undefined' && screenplay.id !== 'null' ? screenplay.id : null);
+  if (!resolvedId) {
+    throw new Error('Script not found: missing screenplay identifier.');
+  }
+  if (screenplay && !screenplay.id) {
+    screenplay.id = resolvedId;
+  }
+  scriptId = resolvedId;
   if (isLocalMode()) {
     const e2eeSetting = await localRepo.getCryptoValue(`e2ee_${scriptId}`, null);
     const rawKey = await localRepo.getCryptoValue(`screenplay_key_${scriptId}`, null);

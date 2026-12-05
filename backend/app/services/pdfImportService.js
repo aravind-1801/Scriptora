@@ -780,6 +780,7 @@ export async function confirmPdfImportSession({
   });
 
   const savedScreenplay = screenplayService.saveScreenplay(createdScript.id, {
+    id: createdScript.id,
     title: finalTitle,
     draft: draft || sourceScreenplay?.draft || 'Draft 1.0',
     pageCount: builtMeta.screenplay.pageCount,

@@ -1,7 +1,12 @@
 import { db, persistScriptState } from '../models/db.js';
 
 export function getScreenplay(scriptId) {
-  return db.screenplays[scriptId] || {
+  const sp = db.screenplays[scriptId];
+  if (sp) {
+    return sp.id ? sp : { id: scriptId, ...sp };
+  }
+  return {
+    id: scriptId,
     title: db.scripts.find(s => s.id === scriptId)?.title || "Untitled Screenplay",
     draft: "Draft 1.0",
     pageCount: 1,
@@ -23,7 +28,8 @@ export function saveScreenplay(scriptId, data) {
   const updates = data.screenplay || data;
   db.screenplays[scriptId] = {
     ...(db.screenplays[scriptId] || {}),
-    ...updates
+    ...updates,
+    id: scriptId
   };
 
   const script = db.scripts.find(s => s.id === scriptId);

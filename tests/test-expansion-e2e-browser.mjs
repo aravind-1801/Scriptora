@@ -226,6 +226,45 @@ async function runTests() {
     assert(editorHtml.includes('NORA (V.O.)'), 'Imported character cue rendered cleanly inside Editor');
     assert(editorHtml.includes('forty years'), 'Imported dialogue rendered cleanly inside Editor');
 
+    console.log('2b. Verifying manual save & autosave work on newly imported script (no PUT /screenplay/undefined)...');
+    const firstImportSave = await cdp.evaluate(`(async () => {
+      const putUrls = [];
+      const orig = window.fetch.bind(window);
+      window.fetch = async (url, opts) => {
+        if ((opts?.method || 'GET').toUpperCase() === 'PUT' && String(url).includes('/screenplay/')) {
+          putUrls.push(String(url));
+        }
+        return orig(url, opts);
+      };
+      try {
+        const block = document.querySelector('.screenplay-block');
+        block.focus();
+        block.innerText = block.innerText + ' [SAVED_CHECK]';
+        block.dispatchEvent(new Event('input', { bubbles: true }));
+        document.getElementById('editor-save-btn')?.click();
+        const deadline = Date.now() + 8000;
+        while (Date.now() < deadline) {
+          const st = document.getElementById('editor-save-status')?.textContent?.trim();
+          if (st === 'Saved' || st === 'Autosaved just now' || st === 'Save failed') {
+            return { status: st, putUrls };
+          }
+          await new Promise(r => setTimeout(r, 150));
+        }
+        return { status: document.getElementById('editor-save-status')?.textContent?.trim(), putUrls };
+      } finally {
+        window.fetch = orig;
+      }
+    })()`);
+    assert(
+      firstImportSave.status === 'Saved' || firstImportSave.status === 'Autosaved just now',
+      `Imported script manual save should succeed, got: ${firstImportSave.status}`
+    );
+    assert(firstImportSave.putUrls.length >= 1, 'Expected at least one PUT /screenplay/:id request');
+    assert(
+      firstImportSave.putUrls.every(u => !u.endsWith('/undefined') && !u.endsWith('/null')),
+      `PUT URL must not target undefined/null script ID: ${JSON.stringify(firstImportSave.putUrls)}`
+    );
+
     console.log('3. Soft-deleting imported script & restoring via Workspace Recycle Bin UI...');
     await cdp.evaluate(`window.scriptoraRouter.navigate('/workspace')`);
     await waitFor(cdp, `document.querySelectorAll('.script-item-row').length === 1`, 10000);
@@ -287,6 +326,42 @@ async function runTests() {
     await cdp.evaluate(`(() => {
       if (window.__origFetchForTest) window.fetch = window.__origFetchForTest;
     })()`);
+    const fallbackSave = await cdp.evaluate(`(async () => {
+      const putUrls = [];
+      const orig = window.fetch.bind(window);
+      window.fetch = async (url, opts) => {
+        if ((opts?.method || 'GET').toUpperCase() === 'PUT' && String(url).includes('/screenplay/')) {
+          putUrls.push(String(url));
+        }
+        return orig(url, opts);
+      };
+      try {
+        const block = document.querySelector('.screenplay-block');
+        block.focus();
+        block.innerText = block.innerText + ' [FALLBACK_SAVED]';
+        block.dispatchEvent(new Event('input', { bubbles: true }));
+        document.getElementById('editor-save-btn')?.click();
+        const deadline = Date.now() + 8000;
+        while (Date.now() < deadline) {
+          const st = document.getElementById('editor-save-status')?.textContent?.trim();
+          if (st === 'Saved' || st === 'Autosaved just now' || st === 'Save failed') {
+            return { status: st, putUrls };
+          }
+          await new Promise(r => setTimeout(r, 150));
+        }
+        return { status: document.getElementById('editor-save-status')?.textContent?.trim(), putUrls };
+      } finally {
+        window.fetch = orig;
+      }
+    })()`);
+    assert(
+      fallbackSave.status === 'Saved' || fallbackSave.status === 'Autosaved just now',
+      `Fallback-imported script manual save should succeed, got: ${fallbackSave.status}`
+    );
+    assert(
+      fallbackSave.putUrls.length >= 1 && fallbackSave.putUrls.every(u => !u.endsWith('/undefined') && !u.endsWith('/null')),
+      `Fallback PUT URL must target valid script ID: ${JSON.stringify(fallbackSave.putUrls)}`
+    );
 
     console.log('4. Verifying independent Pre-production & Storyboard Recycle Bins ("Recycle Bin" + delete_sweep)...');
     await cdp.evaluate(`window.scriptoraRouter.navigate('/production/breakdown')`);

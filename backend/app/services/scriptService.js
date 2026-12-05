@@ -150,6 +150,7 @@ export function createScript(data, ownerUser = null) {
   db.scripts.unshift(newScript);
 
   db.screenplays[newScript.id] = {
+    id: newScript.id,
     title: newScript.title,
     draft: "Draft 1.0",
     pageCount: 1,
