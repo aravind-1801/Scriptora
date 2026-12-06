@@ -346,8 +346,34 @@ async function runTests() {
 
     await cdp.evaluate(`document.getElementById('btn-workspace-recycle-bin').click()`);
     await waitFor(cdp, `document.querySelector('.ws-rb-restore')`, 10000);
-    const rbHeading = await cdp.evaluate(`document.querySelector('#workspace-recycle-bin-modal h3')?.textContent?.trim()`);
-    assert.strictEqual(rbHeading, 'Recycle Bin', 'Recycle bin heading must simply read Recycle Bin');
+    const rbLayoutCheck = await cdp.evaluate(`(() => {
+      const modal = document.getElementById('workspace-recycle-bin-modal');
+      const card = modal.querySelector('.scriptora-modal-card');
+      const footerBtns = Array.from(card.querySelectorAll('#btn-ws-rb-restore-all, #btn-empty-workspace-rb, #btn-done-workspace-rb')).map(b => b.id);
+      const row = modal.querySelector('.ws-rb-row');
+      const meta = row.querySelector('p');
+      const restoreBtn = row.querySelector('.ws-rb-restore');
+      const delBtn = row.querySelector('.ws-rb-perm');
+      const metaRect = meta.getBoundingClientRect();
+      const restoreRect = restoreBtn.getBoundingClientRect();
+      const delRect = delBtn.getBoundingClientRect();
+      return {
+        heading: modal.querySelector('h3')?.textContent?.trim(),
+        hasSelectBtn: Boolean(document.getElementById('btn-ws-rb-select-mode')),
+        hasNormalToolbar: Boolean(document.getElementById('ws-rb-normal-actions')),
+        selectionBarHidden: document.getElementById('ws-rb-selection-bar')?.classList.contains('hidden'),
+        footerOrder: footerBtns,
+        buttonsBelowMeta: restoreRect.top >= metaRect.bottom - 2 && delRect.top >= metaRect.bottom - 2,
+        noOverflow: card.scrollWidth <= card.clientWidth + 1
+      };
+    })()`);
+    assert.strictEqual(rbLayoutCheck.heading, 'Recycle Bin', 'Recycle bin heading must simply read Recycle Bin');
+    assert.strictEqual(rbLayoutCheck.hasSelectBtn, false, 'Top Select button must be removed');
+    assert.strictEqual(rbLayoutCheck.hasNormalToolbar, false, 'Top Check.../Select toolbar must be removed');
+    assert.strictEqual(rbLayoutCheck.selectionBarHidden, true, 'Selection bar starts hidden when nothing is selected');
+    assert.deepStrictEqual(rbLayoutCheck.footerOrder, ['btn-ws-rb-restore-all', 'btn-empty-workspace-rb', 'btn-done-workspace-rb'], 'Footer must contain Restore All, Empty Bin, Done in order');
+    assert.strictEqual(rbLayoutCheck.buttonsBelowMeta, true, 'Card Restore/Delete buttons must sit in bottom action row below metadata');
+    assert.strictEqual(rbLayoutCheck.noOverflow, true, 'Desktop Recycle Bin modal has no horizontal overflow');
     await cdp.evaluate(`document.querySelector('.ws-rb-restore').click()`);
     await waitFor(cdp, `document.querySelectorAll('.script-item-row').length === 1 && document.getElementById('workspace-recycle-bin-modal')?.classList.contains('hidden')`, 10000);
 
@@ -557,6 +583,114 @@ async function runTests() {
     await waitFor(cdp, `document.getElementById('btn-import-pdf-card') && document.getElementById('btn-workspace-recycle-bin')`, 10000);
     const mobileOverflow = await cdp.evaluate(`document.documentElement.scrollWidth - window.innerWidth`);
     assert(mobileOverflow <= 2, `Mobile 375px workspace overflow (${mobileOverflow}px) must be <= 2px`);
+
+    console.log('5b. Verifying 375px mobile Workspace Recycle Bin multi-select, Restore Selected, Deselect All, Cancel, Delete Selected & Empty Bin...');
+    await cdp.evaluate(`(async () => {
+      const token = localStorage.getItem('scriptora_auth_token');
+      const headers = { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token };
+      const titles = [
+        'Anbin Mullai Extra Long Screenplay Title Designed To Wrap Naturally Without Horizontal Overflow',
+        'Midnight Harbour',
+        'Solar Horizon'
+      ];
+      for (const title of titles) {
+        const res = await fetch(${JSON.stringify(apiBaseUrl)} + '/scripts', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ title, format: 'Feature', genre: 'Drama' })
+        });
+        const data = await res.json();
+        await fetch(${JSON.stringify(apiBaseUrl)} + '/scripts/' + data.script.id, {
+          method: 'DELETE',
+          headers
+        });
+      }
+      window.scriptoraRouter.navigate('/workspace', true);
+    })()`);
+    await waitFor(cdp, `document.getElementById('workspace-rb-badge')?.textContent?.trim() === '3'`, 12000);
+    await cdp.evaluate(`document.getElementById('btn-workspace-recycle-bin').click()`);
+    await waitFor(cdp, `document.querySelectorAll('#workspace-rb-list .ws-rb-row').length === 3`, 10000);
+
+    const mobileRbGeom = await cdp.evaluate(`(() => {
+      const modal = document.getElementById('workspace-recycle-bin-modal');
+      const card = modal.querySelector('.scriptora-modal-card');
+      const rows = Array.from(modal.querySelectorAll('.ws-rb-row'));
+      const firstRow = rows[0];
+      const metaRect = firstRow.querySelector('p').getBoundingClientRect();
+      const restoreRect = firstRow.querySelector('.ws-rb-restore').getBoundingClientRect();
+      const allOverflowFree = card.scrollWidth <= card.clientWidth + 1 && rows.every(r => r.scrollWidth <= r.clientWidth + 1);
+      return {
+        allOverflowFree,
+        rowCount: rows.length,
+        buttonsBelowMeta: restoreRect.top >= metaRect.bottom - 2,
+        restoreAllBtnRect: document.getElementById('btn-ws-rb-restore-all').getBoundingClientRect(),
+        emptyBtnRect: document.getElementById('btn-empty-workspace-rb').getBoundingClientRect(),
+        doneBtnRect: document.getElementById('btn-done-workspace-rb').getBoundingClientRect()
+      };
+    })()`);
+    assert.strictEqual(mobileRbGeom.allOverflowFree, true, '375px mobile Recycle Bin modal and rows must have zero horizontal overflow');
+    assert.strictEqual(mobileRbGeom.buttonsBelowMeta, true, '375px mobile card actions sit cleanly below full-width metadata');
+
+    // Select 2 items via checkboxes, test Select All -> Deselect All, Cancel, then Restore Selected
+    await cdp.evaluate(`(() => {
+      const cbs = document.querySelectorAll('#workspace-rb-list .rb-row-checkbox');
+      cbs[0].checked = true; cbs[0].dispatchEvent(new Event('change', { bubbles: true }));
+      cbs[1].checked = true; cbs[1].dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await waitFor(cdp, `!document.getElementById('ws-rb-selection-bar')?.classList.contains('hidden')`, 5000);
+    const selBarState = await cdp.evaluate(`(() => {
+      const bar = document.getElementById('ws-rb-selection-bar');
+      const restoreBtn = document.getElementById('btn-ws-rb-bulk-restore');
+      const deleteBtn = document.getElementById('btn-ws-rb-bulk-delete');
+      const cancelBtn = document.getElementById('btn-ws-rb-cancel-select');
+      const btns = Array.from(bar.querySelectorAll('button')).map(b => b.id);
+      return {
+        countText: document.getElementById('ws-rb-selected-count')?.textContent?.trim(),
+        restoreText: restoreBtn?.innerText?.trim(),
+        deleteText: deleteBtn?.innerText?.trim(),
+        cancelText: cancelBtn?.innerText?.trim(),
+        buttonOrder: btns
+      };
+    })()`);
+    assert.strictEqual(selBarState.countText, '2 selected');
+    assert(selBarState.restoreText.includes('Restore Selected (2)'), `Expected Restore Selected (2), got ${selBarState.restoreText}`);
+    assert(selBarState.deleteText.includes('Delete Selected (2)'), `Expected Delete Selected (2), got ${selBarState.deleteText}`);
+    assert.strictEqual(selBarState.cancelText, 'Cancel');
+    assert.deepStrictEqual(selBarState.buttonOrder, ['btn-ws-rb-select-all', 'btn-ws-rb-bulk-restore', 'btn-ws-rb-bulk-delete', 'btn-ws-rb-cancel-select']);
+
+    // Select All -> Deselect All
+    await cdp.evaluate(`document.getElementById('btn-ws-rb-select-all').click()`);
+    await waitFor(cdp, `document.getElementById('ws-rb-selected-count')?.textContent?.trim() === '3 selected' && document.getElementById('btn-ws-rb-select-all')?.textContent?.trim() === 'Deselect All'`, 5000);
+    await cdp.evaluate(`document.getElementById('btn-ws-rb-select-all').click()`);
+    await waitFor(cdp, `document.getElementById('ws-rb-selection-bar')?.classList.contains('hidden')`, 5000);
+
+    // Select 1 item & test Cancel exits selection mode cleanly
+    await cdp.evaluate(`(() => {
+      const cb = document.querySelectorAll('#workspace-rb-list .rb-row-checkbox')[0];
+      cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true }));
+    })()`);
+    await waitFor(cdp, `!document.getElementById('ws-rb-selection-bar')?.classList.contains('hidden')`, 5000);
+    await cdp.evaluate(`document.getElementById('btn-ws-rb-cancel-select').click()`);
+    await waitFor(cdp, `document.getElementById('ws-rb-selection-bar')?.classList.contains('hidden')`, 5000);
+
+    // Select 2 items & click Restore Selected -> 1 unselected item remains in Recycle Bin
+    await cdp.evaluate(`(() => {
+      const cbs = document.querySelectorAll('#workspace-rb-list .rb-row-checkbox');
+      cbs[0].checked = true; cbs[0].dispatchEvent(new Event('change', { bubbles: true }));
+      cbs[1].checked = true; cbs[1].dispatchEvent(new Event('change', { bubbles: true }));
+      document.getElementById('btn-ws-rb-bulk-restore').click();
+    })()`);
+    await waitFor(cdp, `document.querySelectorAll('#workspace-rb-list .ws-rb-row').length === 1`, 12000);
+
+    // Test Delete Selected on the remaining item -> Recycle Bin empties cleanly
+    await cdp.evaluate(`(() => {
+      const cb = document.querySelector('#workspace-rb-list .rb-row-checkbox');
+      cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true }));
+      document.getElementById('btn-ws-rb-bulk-delete').click();
+    })()`);
+    await waitFor(cdp, `document.querySelectorAll('#workspace-rb-list .ws-rb-row').length === 0 && document.getElementById('workspace-rb-list')?.innerText.includes('Recycle Bin is empty')`, 10000);
+    await cdp.evaluate(`document.getElementById('btn-done-workspace-rb').click()`);
+    await waitFor(cdp, `document.getElementById('workspace-recycle-bin-modal')?.classList.contains('hidden')`, 5000);
 
     // Sign out & sign back in with unchanged canonical email + updated password
     await cdp.evaluate(`(() => {
