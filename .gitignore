@@ -47,3 +47,6 @@ frontend/public/assets/storyboard/generated/*
 !frontend/public/assets/storyboard/generated/.gitkeep
 *.traineddata
 scriptora-pdf-imports/
+
+# Local machine-learning datasets
+/scriptora_dataset/
