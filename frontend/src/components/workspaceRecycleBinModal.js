@@ -2,7 +2,7 @@ import * as api from '../services/api.js';
 import { store } from '../state/store.js';
 import { showToast } from './toast.js';
 import { openModal, closeModal } from '../utils/popupPosition.js';
-import { bindRecycleBinSelection } from '../utils/recycleBinInteractions.js';
+import { bindRecycleBinSelection, renderRecycleBinIcon } from '../utils/recycleBinInteractions.js';
 
 function esc(val) {
   return String(val ?? '')
@@ -34,8 +34,8 @@ export function renderWorkspaceRecycleBinModalHtml() {
       <div class="scriptora-modal-card w-full sm:max-w-lg bg-white rounded-2xl p-5 shadow-xl flex flex-col gap-3 max-h-[88vh]">
         <div class="flex items-center justify-between border-b border-slate-100 pb-3 shrink-0">
           <div class="flex items-center gap-2.5 min-w-0">
-            <div class="w-9 h-9 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0 border border-rose-100">
-              <span class="material-symbols-outlined text-[20px]">delete_sweep</span>
+            <div class="w-9 h-9 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0 border border-red-100">
+              ${renderRecycleBinIcon('w-5 h-5', 'text-red-600')}
             </div>
             <div class="min-w-0">
               <h3 class="font-bold text-base text-slate-900 truncate">Recycle Bin</h3>
@@ -180,7 +180,7 @@ export function attachWorkspaceRecycleBinEvents(navigate) {
       if (items.length === 0) {
         listEl.innerHTML = `
           <div class="p-8 flex flex-col items-center justify-center text-center gap-1.5">
-            <span class="material-symbols-outlined text-[28px] text-slate-300">delete_sweep</span>
+            ${renderRecycleBinIcon('w-7 h-7', 'text-red-600')}
             <p class="text-xs font-semibold text-slate-600">Recycle Bin is empty</p>
             <p class="text-[11px] text-slate-400">Deleted screenplays and their linked production data remain here until restored or permanently removed.</p>
           </div>

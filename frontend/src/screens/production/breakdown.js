@@ -7,6 +7,7 @@ import { showToast } from '../../components/toast.js';
 import { exportBreakdownPdf } from '../../services/pdfExport.js';
 import { openModal, closeModal } from '../../utils/popupPosition.js';
 import { mountProductionRecycleBin } from '../../components/productionRecycleBinModal.js';
+import { renderRecycleBinIcon } from '../../utils/recycleBinInteractions.js';
 
 // Category grouping configuration (Disciplined neutral palette matching Intelligence)
 const CATEGORY_CONFIG = {
@@ -32,7 +33,7 @@ export function renderBreakdownScreen(fromParam = null, scriptParam = null) {
   if (!scriptId) {
     return renderRequiresScriptScreen('Script Breakdown Workspace', 'Script Breakdown', 'dataset', from || '/production', `
       <button type="button" id="btn-breakdown-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Recycle Bin">
-        <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
+        ${renderRecycleBinIcon('w-[15px] h-[15px]', 'text-red-600')}
         <span class="hidden sm:inline">Recycle Bin</span>
         <span id="breakdown-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
       </button>
@@ -47,7 +48,7 @@ export function renderBreakdownScreen(fromParam = null, scriptParam = null) {
         ${renderProdSubNav('Script Breakdown', 'dataset', from || '/production', `
           <div class="flex items-center gap-2">
             <button type="button" id="btn-breakdown-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Recycle Bin">
-              <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
+              ${renderRecycleBinIcon('w-[15px] h-[15px]', 'text-red-600')}
               <span class="hidden sm:inline">Recycle Bin</span>
               <span id="breakdown-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
             </button>

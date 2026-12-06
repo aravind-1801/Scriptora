@@ -7,6 +7,7 @@ import { isLocalMode } from '../../services/dataMode.js';
 import { showToast } from '../../components/toast.js';
 import { exportCallSheetPdf } from '../../services/pdfExport.js';
 import { mountProductionRecycleBin } from '../../components/productionRecycleBinModal.js';
+import { renderRecycleBinIcon } from '../../utils/recycleBinInteractions.js';
 
 export function renderCallSheetsScreen(fromParam = null, scriptParam = null, csIdParam = null) {
   const urlParams = new URLSearchParams(window.location.search || '');
@@ -19,7 +20,7 @@ export function renderCallSheetsScreen(fromParam = null, scriptParam = null, csI
   if (!scriptId) {
     return renderRequiresScriptScreen('Call Sheets Workspace', 'Call Sheets', 'assignment', from || '/production', `
       <button type="button" id="btn-callsheets-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Recycle Bin">
-        <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
+        ${renderRecycleBinIcon('w-[15px] h-[15px]', 'text-red-600')}
         <span class="hidden sm:inline">Recycle Bin</span>
         <span id="callsheets-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
       </button>
@@ -50,7 +51,7 @@ export function renderCallSheetsScreen(fromParam = null, scriptParam = null, csI
           !csId && !isNew && !isEdit ? `
             <div class="flex items-center gap-2">
               <button type="button" id="btn-callsheets-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Recycle Bin">
-                <span class="material-symbols-outlined text-[15px] text-rose-600">delete_sweep</span>
+                ${renderRecycleBinIcon('w-[15px] h-[15px]', 'text-red-600')}
                 <span class="hidden sm:inline">Recycle Bin</span>
                 <span id="callsheets-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
               </button>

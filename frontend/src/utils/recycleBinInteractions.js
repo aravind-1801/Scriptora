@@ -1,9 +1,14 @@
 /**
  * Shared Recycle Bin interaction helpers:
+ * - Unified red Trash Bin SVG icon matching the exact SCRIPTORA Recycle Bin emblem
  * - Mobile touch/pointer long-press to enter multi-selection mode (never auto-deletes)
  * - Desktop checkbox selection + Select All / Deselect / Cancel Selection
  * - Parent-dependency restoration confirmation when restoring children of deleted screenplays
  */
+
+export function renderRecycleBinIcon(sizeClass = 'w-4 h-4', colorClass = 'text-red-600') {
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="recycle-bin-icon ${sizeClass} ${colorClass} shrink-0" aria-hidden="true"><path d="M4 6.5h16"/><path d="M9 6.5V4h6v2.5"/><path d="M6 6.5V19a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V6.5"/><path d="M10 10.5v6.5"/><path d="M14 10.5v6.5"/></svg>`;
+}
 
 export function bindRecycleBinSelection({
   containerEl,

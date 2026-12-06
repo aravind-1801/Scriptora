@@ -8,6 +8,7 @@ import { showToast } from '../components/toast.js';
 import { positionPopup, openModal, closeModal } from '../utils/popupPosition.js';
 import { renderPdfImportModalHtml, attachPdfImportModalEvents } from '../components/pdfImportModal.js';
 import { renderWorkspaceRecycleBinModalHtml, attachWorkspaceRecycleBinEvents } from '../components/workspaceRecycleBinModal.js';
+import { renderRecycleBinIcon } from '../utils/recycleBinInteractions.js';
 function getDraftSceneSnippet(draft) {
   if (!draft) return '';
   try {
@@ -70,7 +71,7 @@ export function renderWorkspaceScreen() {
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
             <button type="button" id="btn-workspace-recycle-bin" class="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs px-2.5 py-1.5 rounded-xl font-semibold shadow-2xs transition-colors cursor-pointer" title="Recycle Bin">
-              <span class="material-symbols-outlined text-[16px] text-rose-600">delete_sweep</span>
+              ${renderRecycleBinIcon('w-4 h-4', 'text-red-600')}
               <span class="hidden sm:inline">Recycle Bin</span>
               <span id="workspace-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
             </button>

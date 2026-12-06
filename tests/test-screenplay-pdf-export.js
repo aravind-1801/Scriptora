@@ -19,7 +19,10 @@ if (!editorJs.includes('PAGE_WIDTH = 595.28;') || !editorJs.includes('PAGE_HEIGH
 if (!editorJs.includes('/MediaBox [0 0 595.28 841.89]')) {
   throw new Error('PDF generator MediaBox must be [0 0 595.28 841.89]');
 }
-console.log('✓ Authentic ISO A4 MediaBox [0 0 595.28 841.89] confirmed');
+if (!editorJs.includes('BOTTOM_MARGIN_Y = 72.0;') || !editorJs.includes('TOP_CONTENT_Y = 770.0;') || editorJs.includes('if (y < 45) return;')) {
+  throw new Error('PDF generator must enforce 1.0in (72pt) bottom margin floor instead of dropping/overflowing lines');
+}
+console.log('✓ Authentic ISO A4 MediaBox [0 0 595.28 841.89] and 1.0in (72pt) bottom margin floor confirmed');
 
 // 2. Shared Pagination Engine Integration
 console.log('\n--- TEST 2: Shared Pagination Engine Integration ---');

@@ -6707,15 +6707,23 @@ function escapePdfText(str) {
 
 function wrapPdfText(text, maxChars) {
   if (!text) return [];
-  const words = text.split(/\s+/);
+  const paras = String(text).split(/\r?\n/);
   const lines = [];
-  let cur = '';
-  for (const w of words) {
-    if (!cur) cur = w;
-    else if ((cur + ' ' + w).length <= maxChars) cur += ' ' + w;
-    else { lines.push(cur); cur = w; }
+  for (const para of paras) {
+    const words = para.trim().split(/\s+/).filter(Boolean);
+    if (words.length === 0) {
+      if (lines.length > 0) lines.push('');
+      continue;
+    }
+    let cur = '';
+    for (const w of words) {
+      if (!cur) cur = w;
+      else if ((cur + ' ' + w).length <= maxChars) cur += ' ' + w;
+      else { lines.push(cur); cur = w; }
+    }
+    if (cur) lines.push(cur);
   }
-  if (cur) lines.push(cur);
+  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
   return lines;
 }
 
@@ -6738,8 +6746,10 @@ function generateScreenplayPdfBlob(screenplay, targetPageNumbers, options = {}) 
   const CENTER_X = PAGE_WIDTH / 2; // 297.64 pt
   const LEFT_MARGIN = 108.0; // 1.5 in from left page edge
   const RIGHT_MARGIN_X = 525.0; // 1.0 in from right page edge boundary
-  const LINE_HEIGHT_12 = 13.5; // 12pt Courier line pitch (54 lines fit in usable 730pt height)
-  const PARAGRAPH_GAP = 13.5; // single blank line separation
+  const TOP_CONTENT_Y = 770.0; // 1.0 in (72pt) below top edge (841.89pt)
+  const BOTTOM_MARGIN_Y = 72.0; // Strict 1.0 in (72pt) bottom margin floor
+  const LINE_HEIGHT_12 = 12.5; // 12pt Courier vertical line pitch (54 lines = 675pt <= 698pt usable)
+  const PARAGRAPH_GAP = 12.5; // single blank line separation
 
   const getTextWidth = (text, size = 12) => (text ? text.length : 0) * (size * 0.6);
   const getCenterX = (text, size = 12) => Math.round(CENTER_X - getTextWidth(text, size) / 2);
@@ -6804,7 +6814,7 @@ function generateScreenplayPdfBlob(screenplay, targetPageNumbers, options = {}) 
       contactLines.push(...rawParts);
     }
 
-    let contactY = 130;
+    let contactY = Math.max(130, BOTTOM_MARGIN_Y + Math.max(0, contactLines.length - 1) * LINE_HEIGHT_12);
     contactLines.forEach(cl => {
       tpLines.push({ text: cl, x: LEFT_MARGIN, y: contactY, font: 'F1', size: 12 });
       contactY -= LINE_HEIGHT_12;
@@ -6835,116 +6845,143 @@ function generateScreenplayPdfBlob(screenplay, targetPageNumbers, options = {}) 
         }))
       }));
 
+  let nextPageNum = 1;
   pagesData.forEach(page => {
-    const pageNum = page.pageNum;
-    if (!targetPageNumbers.has(pageNum)) return;
+    const requestedNum = page.pageNum;
+    if (!targetPageNumbers.has(requestedNum)) return;
 
-    const pageLines = [];
+    let pageLines = [];
     let hasActualContent = false;
+    let y = TOP_CONTENT_Y;
+    const isAllRange = options.rangeType === 'all';
+    const currentDisplayNum = isAllRange ? Math.max(nextPageNum, requestedNum) : requestedNum;
+    nextPageNum = currentDisplayNum;
 
-    // Page number: top right flush with right margin (525pt, y=810)
-    if (includePageNumbers) {
-      const pageNumStr = `${pageNum}.`;
-      pageLines.push({
-        text: pageNumStr,
-        x: getRightX(pageNumStr, 12, RIGHT_MARGIN_X),
-        y: 810,
-        font: 'F1',
-        size: 12
-      });
-    }
+    const beginPdfPage = (num) => {
+      pageLines = [];
+      hasActualContent = false;
+      if (includePageNumbers) {
+        const pageNumStr = `${num}.`;
+        pageLines.push({
+          text: pageNumStr,
+          x: getRightX(pageNumStr, 12, RIGHT_MARGIN_X),
+          y: 805,
+          font: 'F1',
+          size: 12
+        });
+      }
+      y = TOP_CONTENT_Y;
+    };
 
-    let y = 770;
+    const flushAndContinuePdfPage = () => {
+      if (hasActualContent) {
+        pdfPages.push(pageLines);
+        nextPageNum += 1;
+      }
+      beginPdfPage(nextPageNum);
+    };
+
+    const ensureBlockFit = (lineCount = 1, wantsGap = false) => {
+      const gapCost = (wantsGap && hasActualContent) ? PARAGRAPH_GAP : 0;
+      const neededHeight = gapCost + Math.max(0, lineCount - 1) * LINE_HEIGHT_12;
+      if (hasActualContent && (y - neededHeight) < BOTTOM_MARGIN_Y) {
+        flushAndContinuePdfPage();
+        return false; // new page top doesn't need leading paragraph gap
+      }
+      if (wantsGap && hasActualContent) {
+        y -= PARAGRAPH_GAP;
+      }
+      return true;
+    };
+
+    const emitLine = (text, x, font = 'F1', size = 12) => {
+      if (y < BOTTOM_MARGIN_Y && hasActualContent) {
+        flushAndContinuePdfPage();
+      }
+      if (text !== '') {
+        pageLines.push({ text, x, y, font, size });
+        hasActualContent = true;
+      }
+      y -= LINE_HEIGHT_12;
+    };
+
+    beginPdfPage(currentDisplayNum);
+
     page.blocks.forEach(b => {
-      if (y < 45) return;
       const bType = b.type;
 
       if (bType === 'pagebreak') {
         if (preservePageBreaks) {
-          y -= LINE_HEIGHT_12;
+          ensureBlockFit(1, true);
           const pbRule = '----------------------------------------';
-          pageLines.push({ text: pbRule, x: getCenterX(pbRule, 12), y, font: 'F1', size: 12 });
-          y -= LINE_HEIGHT_12;
+          emitLine(pbRule, getCenterX(pbRule, 12), 'F1', 12);
         }
         return;
       }
 
       if (bType === 'scene') {
         const text = (b.text || '').toUpperCase();
-        if (text) hasActualContent = true;
         const sNum = sceneNumbers ? b.sceneNumber : '';
-
-        y -= PARAGRAPH_GAP;
         const sceneLines = wrapPdfText(text, 57);
+        if (sceneLines.length === 0) return;
+
+        // Keep scene heading + at least 1 trailing line inside bottom margin
+        ensureBlockFit(Math.min(sceneLines.length + 1, 3), true);
         sceneLines.forEach((line, idx) => {
           if (idx === 0 && sNum) {
-            // Scene number in left gutter (76pt), does not displace heading text inward
+            if (y < BOTTOM_MARGIN_Y && hasActualContent) flushAndContinuePdfPage();
             pageLines.push({ text: sNum, x: 76, y, font: 'F2', size: 12 });
           }
-          pageLines.push({ text: line, x: LEFT_MARGIN, y, font: 'F2', size: 12 });
-          y -= LINE_HEIGHT_12;
+          emitLine(line, LEFT_MARGIN, 'F2', 12);
         });
       } else if (bType === 'character') {
         const text = (b.text || '').toUpperCase();
-        if (text) hasActualContent = true;
-        y -= PARAGRAPH_GAP;
-        // Character cue indented to 3.7 inches from page left edge (266pt)
-        pageLines.push({ text, x: 266, y, font: 'F2', size: 12 });
-        y -= LINE_HEIGHT_12;
+        if (!text) return;
+        // Prevent orphan character cue on last line of page
+        ensureBlockFit(2, true);
+        emitLine(text, 266, 'F2', 12);
       } else if (bType === 'parenthetical') {
         let text = b.text || '';
-        if (text) hasActualContent = true;
+        if (!text) return;
         if (!text.startsWith('(')) text = '(' + text;
         if (!text.endsWith(')')) text = text + ')';
-        // Parenthetical indented to 3.1 inches (223pt), max width 26ch
-        wrapPdfText(text, 26).forEach(line => {
-          pageLines.push({ text: line, x: 223, y, font: 'F1', size: 12 });
-          y -= LINE_HEIGHT_12;
-        });
+        const parenLines = wrapPdfText(text, 26);
+        ensureBlockFit(Math.min(parenLines.length, 2), false);
+        parenLines.forEach(line => emitLine(line, 223, 'F1', 12));
       } else if (bType === 'dialogue') {
         const text = b.text || '';
-        if (text) hasActualContent = true;
-        // Dialogue indented to 2.5 inches (180pt), max width 35ch
-        wrapPdfText(text, 35).forEach(line => {
-          pageLines.push({ text: line, x: 180, y, font: 'F1', size: 12 });
-          y -= LINE_HEIGHT_12;
-        });
+        if (!text) return;
+        const diaLines = wrapPdfText(text, 35);
+        ensureBlockFit(1, false);
+        diaLines.forEach(line => emitLine(line, 180, 'F1', 12));
       } else if (bType === 'transition') {
         const text = (b.text || '').toUpperCase();
-        if (text) hasActualContent = true;
-        y -= PARAGRAPH_GAP;
-        // Transition flush with right writing boundary (525pt)
-        pageLines.push({ text, x: getRightX(text, 12, RIGHT_MARGIN_X), y, font: 'F2', size: 12 });
-        y -= LINE_HEIGHT_12;
+        if (!text) return;
+        ensureBlockFit(1, true);
+        emitLine(text, getRightX(text, 12, RIGHT_MARGIN_X), 'F2', 12);
       } else if (bType === 'shot') {
         const text = (b.text || '').toUpperCase();
-        if (text) hasActualContent = true;
-        y -= PARAGRAPH_GAP;
-        pageLines.push({ text, x: LEFT_MARGIN, y, font: 'F2', size: 12 });
-        y -= LINE_HEIGHT_12;
+        if (!text) return;
+        ensureBlockFit(1, true);
+        emitLine(text, LEFT_MARGIN, 'F2', 12);
       } else if (bType === 'image') {
         const caption = b.caption || 'Storyboard Image';
-        hasActualContent = true;
-        y -= PARAGRAPH_GAP;
-        pageLines.push({ text: `[STORYBOARD: ${caption}]`, x: LEFT_MARGIN, y, font: 'F1', size: 12 });
-        y -= LINE_HEIGHT_12;
+        ensureBlockFit(1, true);
+        emitLine(`[STORYBOARD: ${caption}]`, LEFT_MARGIN, 'F1', 12);
       } else {
         const text = b.text || '';
-        if (text) {
-          hasActualContent = true;
-          y -= PARAGRAPH_GAP;
-          // Action flush left at 108pt, max 58 characters
-          wrapPdfText(text, 58).forEach(line => {
-            pageLines.push({ text: line, x: LEFT_MARGIN, y, font: 'F1', size: 12 });
-            y -= LINE_HEIGHT_12;
-          });
-        }
+        if (!text) return;
+        const actionLines = wrapPdfText(text, 58);
+        if (actionLines.length === 0) return;
+        ensureBlockFit(1, true);
+        actionLines.forEach(line => emitLine(line, LEFT_MARGIN, 'F1', 12));
       }
     });
 
     // Only push page if it has actual content
     if (hasActualContent) {
       pdfPages.push(pageLines);
+      nextPageNum += 1;
     }
   });
 

@@ -11,6 +11,7 @@ import { exportStoryboardPdf } from '../../services/pdfExport.js';
 import { openModal, closeModal } from '../../utils/popupPosition.js';
 import { buildStoryboardGenerationPrompt } from '../../services/promptBuilder.js';
 import {
+  renderRecycleBinIcon,
   bindRecycleBinSelection,
   isParentInRecycleBinError,
   confirmRestoreWithParent
@@ -130,8 +131,8 @@ export function renderStoryboardScreen(fromParam = null, scriptParam = null) {
               <span class="material-symbols-outlined text-[18px]">tune</span>
             </button>
             <button id="btn-storyboard-recycle-bin" class="w-8 h-8 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 flex items-center justify-center shadow-2xs transition-all cursor-pointer shrink-0 relative" title="Recycle Bin" aria-label="Recycle Bin">
-              <span class="material-symbols-outlined text-[18px] text-rose-600">delete_sweep</span>
-              <span id="recycle-bin-badge" class="hidden absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-rose-600 text-white text-[9px] font-bold leading-tight">0</span>
+              ${renderRecycleBinIcon('w-[18px] h-[18px]', 'text-red-600')}
+              <span id="recycle-bin-badge" class="hidden absolute -top-1 -right-1 px-1.5 py-0.2 rounded-full bg-red-600 text-white text-[9px] font-bold leading-tight">0</span>
             </button>
             <button id="btn-generate-sequence" class="w-8 h-8 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white flex items-center justify-center shadow-2xs transition-all cursor-pointer shrink-0" title="Generate Scene" aria-label="Generate Scene">
               <span class="material-symbols-outlined text-[18px]">auto_awesome</span>
@@ -826,8 +827,8 @@ export function renderStoryboardScreen(fromParam = null, scriptParam = null) {
         <div class="scriptora-modal-card bg-white rounded-2xl border border-slate-200/90 shadow-2xl max-w-lg w-full p-4 sm:p-5 flex flex-col gap-3.5 max-h-[88vh] overflow-y-auto">
           <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
             <div class="flex items-center gap-2">
-              <div class="w-8 h-8 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center border border-rose-100">
-                <span class="material-symbols-outlined text-lg">delete_sweep</span>
+              <div class="w-8 h-8 rounded-xl bg-red-50 text-red-600 flex items-center justify-center border border-red-100">
+                ${renderRecycleBinIcon('w-[18px] h-[18px]', 'text-red-600')}
               </div>
               <div>
                 <h3 class="font-heading font-bold text-sm text-slate-900">Recycle Bin</h3>
@@ -881,7 +882,7 @@ export function renderStoryboardScreen(fromParam = null, scriptParam = null) {
           <!-- Items Container -->
           <div id="rb-items-container" class="flex flex-col gap-2 max-h-[50vh] overflow-y-auto pr-1">
             <div id="rb-empty-state" class="flex flex-col items-center justify-center py-6 text-slate-400 gap-1.5">
-              <span class="material-symbols-outlined text-3xl text-slate-300">delete_sweep</span>
+              ${renderRecycleBinIcon('w-7 h-7', 'text-red-600')}
               <span class="text-xs font-semibold text-slate-600">Recycle Bin is empty</span>
               <span class="text-[10px] text-slate-400">Deleted shots or scenes will appear here for safe recovery.</span>
             </div>
@@ -1855,7 +1856,7 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
       if (!filtered.length) {
         container.innerHTML = `
           <div id="rb-empty-state" class="flex flex-col items-center justify-center py-12 text-slate-400 gap-1.5">
-            <span class="material-symbols-outlined text-4xl text-slate-300">delete_sweep</span>
+            ${renderRecycleBinIcon('w-8 h-8', 'text-red-600')}
             <span class="text-xs font-semibold text-slate-600">Recycle Bin is empty</span>
             <span class="text-[10px] text-slate-400">No deleted items match the selected filter.</span>
           </div>

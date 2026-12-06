@@ -265,9 +265,63 @@ async function runTests() {
       `PUT URL must not target undefined/null script ID: ${JSON.stringify(firstImportSave.putUrls)}`
     );
 
+    console.log('2c. Verifying exported Screenplay PDF strictly honors 1-inch (72pt) bottom margin & spills cleanly...');
+    const pdfMarginCheck = await cdp.evaluate(`(async () => {
+      const sheet = document.querySelector('#screenplay-pages-container .screenplay-page-sheet:not(.screenplay-title-page-sheet) .page-blocks-wrapper');
+      const templateAction = sheet?.querySelector('.screenplay-block[data-block-type="action"]') || sheet?.querySelector('.screenplay-block');
+      const injectedNodes = [];
+      if (sheet && templateAction) {
+        for (let i = 0; i < 40; i++) {
+          const clone = templateAction.cloneNode(true);
+          clone.id = 'pdf-margin-test-' + i;
+          clone.setAttribute('data-block-type', 'action');
+          clone.innerText = 'Dense action line ' + (i + 1) + ' verifying strict bottom margin cutoff at 72 points without clipping.';
+          sheet.appendChild(clone);
+          injectedNodes.push(clone);
+        }
+      }
+      const capturedBlobs = [];
+      const origCreateObjUrl = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = (b) => {
+        if (b instanceof Blob && b.type === 'application/pdf') capturedBlobs.push(b);
+        return origCreateObjUrl(b);
+      };
+      try {
+        (document.getElementById('exportModalBtn') || document.getElementById('menu-btn-export'))?.click();
+        document.getElementById('startExportBtn')?.click();
+        const deadline = Date.now() + 8000;
+        while (Date.now() < deadline && capturedBlobs.length === 0) {
+          await new Promise(r => setTimeout(r, 150));
+        }
+        if (capturedBlobs.length === 0) return { error: 'No PDF blob generated' };
+        const pdfText = await capturedBlobs[0].text();
+        const tdMatches = Array.from(pdfText.matchAll(/BT \\/F\\d+ \\d+ Tf [\\d.]+ ([\\d.]+) Td/g)).map(m => parseFloat(m[1]));
+        const bodyYs = tdMatches.filter(y => y < 790);
+        const pageCount = (pdfText.match(/\\/Type \\/Page\\b/g) || []).length;
+        return {
+          totalCoords: bodyYs.length,
+          minY: bodyYs.length ? Math.min(...bodyYs) : null,
+          maxY: bodyYs.length ? Math.max(...bodyYs) : null,
+          pageCount
+        };
+      } finally {
+        URL.createObjectURL = origCreateObjUrl;
+        injectedNodes.forEach(n => n.remove());
+      }
+    })()`);
+    assert(!pdfMarginCheck.error, pdfMarginCheck.error || 'PDF generation failed');
+    assert(pdfMarginCheck.totalCoords > 40, `Expected >40 PDF body coordinates, got ${pdfMarginCheck.totalCoords}`);
+    assert(pdfMarginCheck.minY >= 72.0, `PDF bottom margin violated: min y=${pdfMarginCheck.minY}pt (< 72.0pt)`);
+    assert(pdfMarginCheck.pageCount >= 3, `Expected dense script + title page to spill across >= 3 PDF pages, got ${pdfMarginCheck.pageCount}`);
+
     console.log('3. Soft-deleting imported script & restoring via Workspace Recycle Bin UI...');
     await cdp.evaluate(`window.scriptoraRouter.navigate('/workspace')`);
     await waitFor(cdp, `document.querySelectorAll('.script-item-row').length === 1`, 10000);
+    const wsRbCheck = await cdp.evaluate(`(() => {
+      const svg = document.querySelector('#btn-workspace-recycle-bin svg.recycle-bin-icon');
+      return { hasSvg: Boolean(svg), hasRed: Boolean(svg?.getAttribute('class')?.includes('text-red-600')) };
+    })()`);
+    assert.strictEqual(wsRbCheck.hasSvg && wsRbCheck.hasRed, true, 'Workspace Recycle Bin uses exact red bin SVG icon');
     const draftCardCheck = await cdp.evaluate(`(() => {
       const btn = document.getElementById('btn-continue-writing');
       const card = btn?.closest('.bg-white');
@@ -379,7 +433,7 @@ async function runTests() {
       `Fallback PUT URL must target valid script ID: ${JSON.stringify(fallbackSave.putUrls)}`
     );
 
-    console.log('4. Verifying independent Pre-production & Storyboard Recycle Bins ("Recycle Bin" + delete_sweep)...');
+    console.log('4. Verifying independent Pre-production & Storyboard Recycle Bins ("Recycle Bin" + red bin icon)...');
     await cdp.evaluate(`window.scriptoraRouter.navigate('/production/breakdown')`);
     await waitFor(cdp, `document.getElementById('btn-breakdown-recycle-bin') && document.getElementById('btn-add-element')`, 10000);
     // Create & Delete a Breakdown element via UI
@@ -416,19 +470,19 @@ async function runTests() {
     const callSheetsTitle = await cdp.evaluate(`document.querySelector('#prod-rb-modal-call-sheets h3')?.textContent?.trim()`);
     assert.strictEqual(callSheetsTitle, 'Recycle Bin', 'Call Sheets Recycle Bin modal title must read Recycle Bin');
 
-    // Verify Storyboard Studio Recycle Bin button uses rose delete_sweep icon & modal title is simply "Recycle Bin"
+    // Verify Storyboard Studio Recycle Bin button uses exact red bin SVG icon & modal title is simply "Recycle Bin"
     await cdp.evaluate(`window.scriptoraRouter.navigate('/production/storyboard')`);
     await waitFor(cdp, `document.getElementById('btn-storyboard-recycle-bin')`, 10000);
     const sbRecycleCheck = await cdp.evaluate(`(() => {
-      const icon = document.querySelector('#btn-storyboard-recycle-bin .material-symbols-outlined');
+      const svg = document.querySelector('#btn-storyboard-recycle-bin svg.recycle-bin-icon');
       return {
-        iconName: icon?.textContent?.trim(),
-        hasRose: Boolean(icon?.className.includes('text-rose-600')),
+        hasSvg: Boolean(svg),
+        hasRed: Boolean(svg?.getAttribute('class')?.includes('text-red-600')),
         modalTitle: document.querySelector('#recycle-bin-modal h3')?.textContent?.trim()
       };
     })()`);
-    assert.strictEqual(sbRecycleCheck.iconName, 'delete_sweep', 'Storyboard Recycle Bin uses delete_sweep icon');
-    assert.strictEqual(sbRecycleCheck.hasRose, true, 'Storyboard Recycle Bin icon uses rose tint');
+    assert.strictEqual(sbRecycleCheck.hasSvg, true, 'Storyboard Recycle Bin uses unified bin SVG icon');
+    assert.strictEqual(sbRecycleCheck.hasRed, true, 'Storyboard Recycle Bin icon uses red color');
     assert.strictEqual(sbRecycleCheck.modalTitle, 'Recycle Bin', 'Storyboard Recycle Bin modal title must read Recycle Bin');
 
     console.log('5. Verifying Profile read-only Account Email modal + Change Password + re-login & 375px mobile layout...');
