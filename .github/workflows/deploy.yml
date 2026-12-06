@@ -13,31 +13,28 @@ permissions:
 
 concurrency:
   group: "pages"
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  build-and-deploy:
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: 20
           cache: 'npm'
           cache-dependency-path: 'frontend/package-lock.json'
 
       - name: Install dependencies
-        run: npm --prefix frontend install
+        run: npm --prefix frontend ci
 
       - name: Setup Pages
         id: pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@v6
 
       - name: Build frontend
         run: npm --prefix frontend run build
@@ -55,12 +52,26 @@ jobs:
           VITE_FIREBASE_MEASUREMENT_ID: G-8PM7S7F91C
           VITE_SUPABASE_BUCKET: storyboards
 
+      - name: Verify build output
+        run: |
+          test -f frontend/dist/index.html
+          test -f frontend/dist/404.html
+          test -d frontend/dist/assets
+          grep -q "/Scriptora/" frontend/dist/index.html
+
       - name: Upload Pages artifact
         id: upload
         uses: actions/upload-pages-artifact@v5
         with:
           path: 'frontend/dist'
 
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v5
