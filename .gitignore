@@ -13,6 +13,8 @@ frontend/.vite/
 # Environment files
 .env
 .env*.local
+.env.*
+!.env.example
 .env.production
 client_secret*.json
 scratch/
@@ -50,3 +52,14 @@ scriptora-pdf-imports/
 
 # Local machine-learning datasets
 /scriptora_dataset/
+
+# Python virtual environments
+.venv/
+venv/
+
+# Python generated files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
