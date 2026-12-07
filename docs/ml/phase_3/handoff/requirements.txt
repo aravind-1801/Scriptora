@@ -1,0 +1,4 @@
+# Core JSONL checks work with Python >= 3.10 stdlib.
+# Full Draft 2020-12 schema & Parquet feature validation requires:
+pyarrow>=14.0.0
+jsonschema>=4.20.0

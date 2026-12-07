@@ -1,0 +1,17 @@
+{
+  "framework_version": "3.1.0",
+  "created_at": "2026-12-07T02:19:09.892Z",
+  "workflow_states": [
+    "UNANNOTATED",
+    "DRAFT_MACHINE_SUGGESTED",
+    "PENDING_HUMAN_EXPERT_REVIEW",
+    "ADJUDICATED_SECOND_REVIEWER",
+    "GOLD_APPROVED"
+  ],
+  "agreement_protocol": "Require >= 2 independent human annotators + adjudication pass before upgrading any record from PENDING_HUMAN_EXPERT_REVIEW to GOLD_APPROVED. Compute Cohen kappa / Krippendorff alpha only across dual-annotated records.",
+  "honest_pilot_accounting": {
+    "phase2_pilot_records_imported": 12,
+    "current_status": "PENDING_HUMAN_EXPERT_REVIEW",
+    "gold_approved_count": 0
+  }
+}

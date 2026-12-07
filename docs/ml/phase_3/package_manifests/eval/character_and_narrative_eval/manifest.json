@@ -1,0 +1,30 @@
+{
+  "package_name": "character_and_narrative_eval",
+  "generated_at": "2026-12-07T02:19:09.892Z",
+  "description": "Character coreference/QA, revision subtext (CC0), and TRIPOD held-out narrative evaluation suite.",
+  "allowed_usage_classes": [
+    "COMMERCIAL_TRAINING_PERMITTED",
+    "NON_COMMERCIAL_ONLY",
+    "RESEARCH_ONLY",
+    "EVALUATION_ONLY",
+    "RIGHTS_PENDING"
+  ],
+  "source_files": [
+    "04_character_intelligence/character_identity_evaluation.jsonl",
+    "05_dialogue_intelligence/dialogue_subtext_records.jsonl",
+    "06_narrative_and_pacing/narrative_evaluation_records.jsonl"
+  ],
+  "record_counts": {
+    "train": 0,
+    "validation": 0,
+    "test": 5686,
+    "eval_only": 2903,
+    "excluded": 2265
+  },
+  "source_breakdown": {
+    "src_04_moviecoref": 7832,
+    "src_03_stage": 150,
+    "ds_29_screenplay_revision_evaluation": 96,
+    "ds_03_tripod": 511
+  }
+}

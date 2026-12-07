@@ -1,0 +1,20 @@
+prerequisite_name,relative_path,exists,size_bytes,status
+Phase 1 Audit PDF,16_documentation/scriptora_complete_dataset_report.pdf,true,7707359,VERIFIED
+Phase 2 Acquisition PDF,17_phase_2_acquisitions/14_documentation/phase_2_complete_acquisition_report.pdf,true,2236720,VERIFIED
+Pre-P3 Validation PDF,16_documentation/before_p3_acquisition_and_validation_report.pdf,true,514780,VERIFIED
+Pre-P3 Readiness PDF,16_documentation/pre_phase_3_complete_readiness_report.pdf,true,38592,VERIFIED
+Final Pre-P3 Consolidated PDF,16_documentation/final_dataset_report.pdf,true,13932,VERIFIED
+Phase 1 Master Manifest,00_source_registry/master_dataset_manifest.csv,true,23979,VERIFIED
+Phase 2 Source Registry,17_phase_2_acquisitions/11_source_registry/phase_2_source_registry.csv,true,2997,VERIFIED
+Phase 1 Rights Register,14_licence_and_rights/rights_review.csv,true,11987,VERIFIED
+Phase 2 Licence Registry,17_phase_2_acquisitions/13_licence_and_rights/phase_2_licence_registry.csv,true,6032,VERIFIED
+Before-P3 Asset Licensing,14_licence_and_rights/before_p3_asset_licensing_register.csv,true,4815,VERIFIED
+Phase 1 Leakage Splits,12_processed_data/csv/leakage_prevention_film_splits.csv,true,495982,VERIFIED
+Phase 2 Extended Splits,17_phase_2_acquisitions/10_film_metadata/phase_2_extended_leakage_splits.csv,true,499964,VERIFIED
+Phase 2 IMDb Verification,13_validation/phase_2_imdb_manual_verification.csv,true,5612,VERIFIED
+Phase 2 Unresolved Gaps (11),13_validation/phase_2_unresolved_issues_status.csv,true,6486,VERIFIED
+Phase 2 Pilot Review (12),13_validation/phase_2_annotation_pilot_review.csv,true,6958,VERIFIED
+Fayzul Phase 1 Handover,15_training_handoff/fayzul_readme.md,true,14833,VERIFIED
+Fayzul Phase 2 Handover,17_phase_2_acquisitions/14_documentation/fayzul_phase_2_handover.md,true,2665,VERIFIED
+Phase 2 Master Acquisition Manifest,17_phase_2_acquisitions/11_source_registry/phase_2_master_acquisition_manifest.csv,true,7341,VERIFIED
+Phase 2 Film Overlap Report,17_phase_2_acquisitions/12_validation/phase_2_film_overlap_report.csv,true,64329,VERIFIED

@@ -1,0 +1,9 @@
+source_id,usage_class,status_in_commercial_pkg,status_in_nc_research_pkg,reason
+ds_04_kaggle_movies_scripts,RIGHTS_PENDING,EXCLUDED,EXCLUDED,Unresolved Kaggle & underlying script rights (433 U+FFFD chars)
+ds_09_ldcil,PERMISSION_REQUIRED,EXCLUDED,EXCLUDED,Unacquired LDC-IL catalog requiring institutional license application
+ds_35_screenplay_emotions,UNKNOWN,EXCLUDED,EXCLUDED,Unspecified license HF card; 0 records ingested into training/eval packages
+src_03_stage,RIGHTS_PENDING,EXCLUDED,EXCLUDED,HF repo missing explicit license metadata
+before_p3_templates_src02_to_07,REFERENCE_ONLY,EXCLUDED,EXCLUDED,Proprietary production templates / blank sheets — schema design only
+ds_28_screenplay_format_edge_cases,CC0-1.0 / EVALUATION_ONLY_HELDOUT,EXCLUDED,EXCLUDED,Commercially permitted license (CC0-1.0) but held out strictly in 15_evaluation_packages/formatting_and_parsing_eval
+ds_29_screenplay_revision_evaluation,CC0-1.0 / EVALUATION_ONLY_HELDOUT,EXCLUDED,EXCLUDED,Commercially permitted license (CC0-1.0) but held out strictly in 15_evaluation_packages/character_and_narrative_eval
+ds_30_screenplay_interop_fixtures,MIT / EVALUATION_ONLY_HELDOUT,EXCLUDED,EXCLUDED,Commercially permitted license (MIT) but held out strictly in 15_evaluation_packages/

@@ -1,0 +1,38 @@
+{
+  "package_name": "multilingual_and_academic_research",
+  "generated_at": "2026-12-07T02:19:09.892Z",
+  "description": "Non-commercial & academic research training datasets (MovieSum XML, ScriptBase, MovieCoref, TRIPOD, Cornell, Kalamkar HI/MR, Script2Shot CC-BY-NC-4.0).",
+  "allowed_usage_classes": [
+    "NON_COMMERCIAL_ONLY",
+    "RESEARCH_ONLY"
+  ],
+  "source_files": [
+    "02_normalized_screenplays/normalized_screenplays.jsonl",
+    "04_character_intelligence/character_mentions.jsonl",
+    "05_dialogue_intelligence/dialogue_intention_records.jsonl",
+    "06_narrative_and_pacing/turning_point_records.jsonl",
+    "09_shot_and_visual_planning/scene_to_shot_alignment.jsonl",
+    "10_multilingual_and_regional/multilingual_screenplay_records.jsonl"
+  ],
+  "record_counts": {
+    "train": 43575,
+    "validation": 1972,
+    "test": 7247,
+    "eval_only": 0,
+    "excluded": 5518
+  },
+  "source_breakdown": {
+    "ds_02_moviesum": 2200,
+    "ds_01_scriptbase": 1276,
+    "ds_26_movie_scripts_age_ratings_en": 1139,
+    "ds_05_hindi_movie_script_corpus": 202,
+    "ds_24_movie_scripts_age_ratings_hi": 408,
+    "ds_23_marathi_movie_script_corpus": 202,
+    "ds_25_movie_scripts_age_ratings_mr": 202,
+    "pre_p3_src_01_script2shot": 7298,
+    "src_04_moviecoref": 23163,
+    "src_05_movieparse": 39,
+    "ds_12_cornell_movie_dialogs": 12000,
+    "ds_03_tripod": 4665
+  }
+}

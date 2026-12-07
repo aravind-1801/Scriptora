@@ -1,0 +1,29 @@
+{
+  "package_name": "formatting_and_parsing_eval",
+  "generated_at": "2026-12-07T02:19:09.892Z",
+  "description": "FDX/Fountain interop & formatting edge-case benchmark.",
+  "allowed_usage_classes": [
+    "COMMERCIAL_TRAINING_PERMITTED",
+    "NON_COMMERCIAL_ONLY",
+    "RESEARCH_ONLY",
+    "EVALUATION_ONLY",
+    "RIGHTS_PENDING"
+  ],
+  "source_files": [
+    "02_normalized_screenplays/formatting_edge_cases.jsonl",
+    "02_normalized_screenplays/formatting_records.jsonl"
+  ],
+  "record_counts": {
+    "train": 0,
+    "validation": 0,
+    "test": 60,
+    "eval_only": 102,
+    "excluded": 524
+  },
+  "source_breakdown": {
+    "ds_28_screenplay_format_edge_cases": 72,
+    "src_05_movieparse": 14,
+    "ds_30_screenplay_interop_fixtures": 16,
+    "ds_01_scriptbase": 60
+  }
+}

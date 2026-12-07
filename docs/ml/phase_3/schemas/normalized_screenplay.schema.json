@@ -1,0 +1,240 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SCRIPTORA Normalized Screenplay Document",
+  "description": "Screenplay document representation separated cleanly from raw subtitles.",
+  "type": "object",
+  "required": [
+    "record_id",
+    "source_id",
+    "source_record_id",
+    "dataset_id",
+    "film_id",
+    "canonical_film_id",
+    "title",
+    "release_year",
+    "language",
+    "original_language",
+    "content_type",
+    "record_type",
+    "text",
+    "annotation_status",
+    "licence_status",
+    "usage_class",
+    "split",
+    "provenance",
+    "created_at",
+    "schema_version",
+    "source_format",
+    "scene_count"
+  ],
+  "properties": {
+    "record_id": {
+      "type": "string",
+      "minLength": 4
+    },
+    "source_id": {
+      "type": "string",
+      "minLength": 3
+    },
+    "source_record_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "dataset_id": {
+      "type": "string",
+      "minLength": 3
+    },
+    "film_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "canonical_film_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "title": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "release_year": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "language": {
+      "type": "string",
+      "minLength": 2
+    },
+    "original_language": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "content_type": {
+      "type": "string",
+      "enum": [
+        "screenplay_document",
+        "screenplay_scene",
+        "character_entity",
+        "character_mention",
+        "character_relationship",
+        "character_qa",
+        "dialogue_turn",
+        "dialogue_subtext",
+        "action_or_transition",
+        "formatting_specimen",
+        "formatting_edge_case",
+        "narrative_event",
+        "pacing_feature",
+        "continuity_state",
+        "continuity_error",
+        "setup_payoff",
+        "production_breakdown",
+        "production_schedule",
+        "shot_alignment",
+        "scene_shot_alignment",
+        "shot_plan",
+        "narrative_annotation",
+        "continuity_annotation",
+        "dialogue_subtext_annotation",
+        "production_schema_or_demo",
+        "subtitle_sample",
+        "language_audit"
+      ]
+    },
+    "record_type": {
+      "type": "string",
+      "minLength": 2
+    },
+    "text": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "annotation_status": {
+      "type": "string",
+      "enum": [
+        "UNANNOTATED",
+        "AUTOMATED_EXTRACTION",
+        "HUMAN_VERIFIED_EXTERNAL",
+        "PENDING_HUMAN_EXPERT_REVIEW",
+        "SYNTHETIC_FIXTURE",
+        "SYNTHETIC_DEMO_ONLY",
+        "UNREVIEWED"
+      ]
+    },
+    "licence_status": {
+      "type": "string",
+      "minLength": 2
+    },
+    "usage_class": {
+      "type": "string",
+      "enum": [
+        "COMMERCIAL_TRAINING_PERMITTED",
+        "NON_COMMERCIAL_ONLY",
+        "RESEARCH_ONLY",
+        "EVALUATION_ONLY",
+        "RIGHTS_PENDING",
+        "PERMISSION_REQUIRED",
+        "REFERENCE_ONLY",
+        "UNKNOWN"
+      ]
+    },
+    "split": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "enum": [
+        "train",
+        "validation",
+        "test",
+        "eval_only",
+        "reference_only",
+        null
+      ]
+    },
+    "provenance": {
+      "type": "object",
+      "required": [
+        "original_file"
+      ],
+      "properties": {
+        "original_file": {
+          "type": "string"
+        },
+        "format": {
+          "type": "string"
+        },
+        "offset_or_line_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "checksum_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "created_at": {
+      "type": "string"
+    },
+    "schema_version": {
+      "type": "string",
+      "enum": [
+        "3.0.0",
+        "3.1.0"
+      ]
+    },
+    "author": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "draft_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "source_format": {
+      "type": "string"
+    },
+    "scene_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "character_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "dialogue_turn_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "has_standard_sluglines": {
+      "type": "boolean"
+    },
+    "parser_warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": true
+}

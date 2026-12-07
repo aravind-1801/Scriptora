@@ -1,0 +1,24 @@
+{
+  "package_name": "scene_and_shot_alignment_eval",
+  "generated_at": "2026-12-07T02:19:09.892Z",
+  "description": "Scene segmentation and Script2Shot visual alignment evaluation suite.",
+  "allowed_usage_classes": [
+    "NON_COMMERCIAL_ONLY",
+    "COMMERCIAL_TRAINING_PERMITTED"
+  ],
+  "source_files": [
+    "03_scene_intelligence/scene_segmentation_evaluation.jsonl",
+    "09_shot_and_visual_planning/scene_to_shot_alignment.jsonl"
+  ],
+  "record_counts": {
+    "train": 0,
+    "validation": 2046,
+    "test": 498,
+    "eval_only": 16,
+    "excluded": 35213
+  },
+  "source_breakdown": {
+    "pre_p3_src_01_script2shot": 2544,
+    "ds_30_screenplay_interop_fixtures": 16
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "package_name": "screenplay_core_commercial",
+  "generated_at": "2026-12-07T02:19:09.892Z",
+  "description": "Strictly commercial-safe normalized screenplays, scenes, characters, dialogue, and formatting specs (Apache-2.0, MIT, CC0-1.0, CC-BY-4.0 only).",
+  "allowed_usage_classes": [
+    "COMMERCIAL_TRAINING_PERMITTED"
+  ],
+  "source_files": [
+    "02_normalized_screenplays/normalized_screenplays.jsonl",
+    "02_normalized_screenplays/scene_records.jsonl",
+    "02_normalized_screenplays/dialogue_records.jsonl",
+    "02_normalized_screenplays/formatting_records.jsonl",
+    "04_character_intelligence/character_records.jsonl"
+  ],
+  "record_counts": {
+    "train": 181,
+    "validation": 124,
+    "test": 166,
+    "eval_only": 0,
+    "excluded": 625981
+  },
+  "source_breakdown": {
+    "ds_32_ordinary_screenplays": 466,
+    "ds_27_screenplay_format_conventions": 5
+  }
+}

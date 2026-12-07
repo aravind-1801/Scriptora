@@ -1,0 +1,5 @@
+check_id,check_description,result,count_observed,notes
+LK_01,Canonical Film IDs appearing in multiple splits,PASS,0,Verified across all 4783 authoritative canonical_film_ids.
+LK_02,IMDb IDs appearing in multiple splits after Phase 3 harmonization,PASS,0,66 duplicate/conflicting clusters merged or harmonized into single authoritative split.
+LK_03,Split distribution (canonical film clusters),INFO,"{""train"":3852,""validation"":478,""test"":453,""eval_only"":0,""other"":0}",train / validation / test / eval_only cluster counts.
+LK_04,Phase 2 manual IMDb slug verifications integrated,PASS,14,Includes 14 manually verified STAGE/MovieCoref/MovieParse/MovieSum/Script2Shot links.
