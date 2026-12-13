@@ -1749,7 +1749,7 @@ export async function softDeleteProductionEntity(scriptId, moduleType, matchFn, 
   return { success: true, softDeleted: true, binId: entry.id };
 }
 
-export async function restoreProductionRecycleBinItem(scriptId, binId, { restoreParent = false } = {}) {
+export async function restoreProductionRecycleBinItem(scriptId, binId, { restoreParent = false, pendingSync = false } = {}) {
   const parent = await getRecord(STORES.SCRIPTS, scriptId);
   if (parent && (parent.inRecycleBin || parent.deletedAt)) {
     if (!restoreParent) {
@@ -1794,10 +1794,10 @@ export async function restoreProductionRecycleBinItem(scriptId, binId, { restore
   if (entry.moduleType === 'planning') {
     const planningList = await getPlanningBeats(scriptId);
     if (!planningList.some(b => b.id === snap.id)) {
-      planningList.push({ ...snap, scriptId, pending_sync: false, updatedAt: new Date().toISOString() });
+      planningList.push({ ...snap, scriptId, pending_sync: Boolean(pendingSync), updatedAt: new Date().toISOString() });
       planningList.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).forEach((b, i) => { b.order = i; });
-      await savePlanningBeatsList(scriptId, planningList);
     }
+    bucket.planningBeats = planningList;
   } else {
     bucket[field] = list;
   }
@@ -1853,6 +1853,30 @@ export async function permanentlyDeleteProductionRecycleBinItem(scriptId, binId)
   bucket.recycleBin = bin;
   await saveProductionBucket(scriptId, bucket);
   return { success: true, removedId: binId, moduleType: removed.moduleType };
+}
+
+export async function syncProductionRecycleBinCache(scriptId, moduleType, cloudItems = []) {
+  if (!scriptId || !moduleType) return;
+  const bucket = await getProductionBucket(scriptId);
+  const existing = Array.isArray(bucket.recycleBin) ? bucket.recycleBin : [];
+  const otherModules = existing.filter(item => item.moduleType !== moduleType);
+  const normalized = (Array.isArray(cloudItems) ? cloudItems : [])
+    .filter(item => !item.scriptId || item.scriptId === scriptId)
+    .map(item => ({ ...item, scriptId, moduleType }));
+  bucket.recycleBin = [...normalized, ...otherModules];
+  await saveProductionBucket(scriptId, bucket);
+}
+
+export async function removeProductionRecycleBinByEntity(scriptId, moduleType, entityId) {
+  if (!scriptId || !entityId) return false;
+  const bucket = await getProductionBucket(scriptId);
+  const bin = Array.isArray(bucket.recycleBin) ? bucket.recycleBin : [];
+  const next = bin.filter(item => !(item.entityId === entityId && (!moduleType || item.moduleType === moduleType)));
+  if (next.length !== bin.length) {
+    bucket.recycleBin = next;
+    await saveProductionBucket(scriptId, bucket);
+  }
+  return true;
 }
 
 export async function emptyProductionRecycleBin(scriptId, moduleType) {

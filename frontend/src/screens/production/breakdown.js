@@ -62,9 +62,8 @@ export function renderBreakdownScreen(fromParam = null, scriptParam = null) {
               <span class="material-symbols-outlined text-[16px]">download</span>
               <span class="hidden sm:inline">Export Center</span>
             </button>
-            <button id="btn-add-element" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-2xs transition-all cursor-pointer">
+            <button type="button" id="btn-add-element" class="inline-flex items-center justify-center px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Add Element" aria-label="Add Element">
               <span class="material-symbols-outlined text-[16px]">add</span>
-              <span>Add Element</span>
             </button>
           </div>
         `, null, 'Elements, departments and scene requirements.')}

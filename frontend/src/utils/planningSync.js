@@ -57,7 +57,7 @@ export function mergeCloudAndLocalBeats(cloudBeats = [], localBeats = [], queueO
   return [...byId.values()].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 }
 
-const OP_PRIORITY = { CREATE: 1, DUPLICATE: 2, UPDATE: 3, REORDER: 4, DELETE: 5 };
+const OP_PRIORITY = { CREATE: 1, DUPLICATE: 2, UPDATE: 3, REORDER: 4, DELETE: 5, BIN_RESTORE: 5, BIN_DELETE: 6 };
 
 export async function replayPlanningQueue({
   ownerId,
@@ -65,7 +65,8 @@ export async function replayPlanningQueue({
   storage,
   transport,
   nowMs = Date.now(),
-  maxRetries = MAX_SYNC_RETRIES
+  maxRetries = MAX_SYNC_RETRIES,
+  ignoreBackoff = false
 }) {
   if (!ownerId) return { status: 'blocked_no_owner', processed: 0, conflicts: 0, failed: 0 };
 
@@ -78,7 +79,7 @@ export async function replayPlanningQueue({
   const eligible = rawQueue
     .filter(op => op.ownerId === ownerId) // Strict cross-account isolation
     .filter(op => !scriptId || op.scriptId === scriptId)
-    .filter(op => op.status === 'pending' && (!op.nextRetryAt || Number(op.nextRetryAt) <= nowMs))
+    .filter(op => op.status === 'pending' && (ignoreBackoff || !op.nextRetryAt || Number(op.nextRetryAt) <= nowMs))
     .sort((a, b) => (OP_PRIORITY[a.type] || 9) - (OP_PRIORITY[b.type] || 9) || String(a.createdAt).localeCompare(String(b.createdAt)));
 
   let processed = 0;

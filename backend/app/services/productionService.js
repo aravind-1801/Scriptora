@@ -803,10 +803,16 @@ function restoreSingleEntryIntoModule(scriptId, entry) {
   return { restored, duplicateSkipped: false };
 }
 
-export function restoreProductionRecycleBinItem(scriptId, binId, { restoreParent = false } = {}) {
+export function restoreProductionRecycleBinItem(scriptId, binId, { restoreParent = false, entityId = null, moduleType = null } = {}) {
   if (!db.productionRecycleBin) db.productionRecycleBin = [];
-  const idx = db.productionRecycleBin.findIndex(item => item.scriptId === scriptId && item.id === binId);
+  let idx = db.productionRecycleBin.findIndex(item => item.scriptId === scriptId && item.id === binId);
+  if (idx === -1 && entityId) {
+    idx = db.productionRecycleBin.findIndex(item => item.scriptId === scriptId && item.entityId === entityId && (!moduleType || item.moduleType === moduleType));
+  }
   if (idx === -1) {
+    if (entityId && moduleType === 'planning' && Array.isArray(db.planningBeats?.[scriptId]) && db.planningBeats[scriptId].some(b => b.id === entityId)) {
+      return { success: true, idempotentReplay: true, entityId, moduleType: 'planning' };
+    }
     const err = new Error('Recycled production item not found');
     err.status = 404;
     throw err;
@@ -971,10 +977,18 @@ export function bulkDeleteProductionRecycleBinItems(items = [], { user = null, c
   return { success: true, deletedCount: deletedIds.length, deletedIds, deniedIds };
 }
 
-export function permanentlyDeleteProductionRecycleBinItem(scriptId, binId) {
+export function permanentlyDeleteProductionRecycleBinItem(scriptId, binId, { entityId = null, moduleType = null } = {}) {
   if (!db.productionRecycleBin) db.productionRecycleBin = [];
-  const idx = db.productionRecycleBin.findIndex(item => item.scriptId === scriptId && item.id === binId);
-  if (idx === -1) throw new Error('Recycled production item not found');
+  let idx = db.productionRecycleBin.findIndex(item => item.scriptId === scriptId && item.id === binId);
+  if (idx === -1 && entityId) {
+    idx = db.productionRecycleBin.findIndex(item => item.scriptId === scriptId && item.entityId === entityId && (!moduleType || item.moduleType === moduleType));
+  }
+  if (idx === -1) {
+    if (entityId) {
+      return { success: true, removedId: binId, entityId, idempotentReplay: true, moduleType: moduleType || 'planning' };
+    }
+    throw new Error('Recycled production item not found');
+  }
   const removed = db.productionRecycleBin.splice(idx, 1)[0];
   logProductionAudit(scriptId, {
     action: "PERMANENT_DELETE_RECYCLE_BIN_ITEM",

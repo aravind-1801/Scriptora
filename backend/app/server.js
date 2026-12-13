@@ -1491,7 +1491,9 @@ export const server = http.createServer(async (req, res) => {
       if (!access.allowed) return sendJson(res, access.status, { error: access.error });
       const body = await readBody(req);
       const result = productionService.restoreProductionRecycleBinItem(scriptId, body.binId, {
-        restoreParent: Boolean(body?.restoreParent)
+        restoreParent: Boolean(body?.restoreParent),
+        entityId: body?.entityId || null,
+        moduleType: body?.moduleType || null
       });
       return sendJson(res, 200, result);
     }
@@ -1514,7 +1516,9 @@ export const server = http.createServer(async (req, res) => {
       const user = await getAuthUser(req, true);
       const access = authService.checkScriptAccess(user, scriptId, 'Editor');
       if (!access.allowed) return sendJson(res, access.status, { error: access.error });
-      const result = productionService.permanentlyDeleteProductionRecycleBinItem(scriptId, binId);
+      const entityId = url.searchParams.get('entityId') || null;
+      const moduleType = url.searchParams.get('moduleType') || null;
+      const result = productionService.permanentlyDeleteProductionRecycleBinItem(scriptId, binId, { entityId, moduleType });
       return sendJson(res, 200, result);
     }
 

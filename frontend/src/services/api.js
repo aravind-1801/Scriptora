@@ -3960,54 +3960,201 @@ export async function getProductionRecycleBin(scriptId, moduleType, { scope = 's
   const pathUrl = (scope === 'user' || !scriptId)
     ? `/production/recycle-bin${qs}`
     : `/production/${scriptId}/recycle-bin${qs}`;
-  const data = await request(pathUrl, {
-    method: 'GET',
-    moduleName: 'production-recycle-bin'
-  });
-  return Array.isArray(data?.items) ? data.items : [];
+  try {
+    const data = await request(pathUrl, {
+      method: 'GET',
+      moduleName: 'production-recycle-bin'
+    });
+    const items = Array.isArray(data?.items) ? data.items : [];
+    if (moduleType) {
+      const ownerId = getPlanningOwnerId();
+      const allQueue = ownerId ? await localRepo.getPlanningSyncQueue(ownerId) : [];
+      const targetScripts = new Set(items.map(it => it.scriptId).filter(Boolean));
+      if (scriptId) targetScripts.add(scriptId);
+
+      const mergedAll = [];
+      for (const sid of targetScripts) {
+        const q = allQueue.filter(op => op.scriptId === sid);
+        const pendingBinDeletes = new Set(q.filter(op => op.type === 'BIN_DELETE').map(op => op.beatId));
+        const pendingBinRestores = new Set(q.filter(op => op.type === 'BIN_RESTORE').map(op => op.beatId));
+        const pendingLocalDeletes = new Set(q.filter(op => op.type === 'DELETE').map(op => op.beatId));
+        const localItems = await localRepo.getProductionRecycleBin(sid, moduleType).catch(() => []);
+        const sidItems = items
+          .filter(it => it.scriptId === sid)
+          .filter(it => !pendingBinDeletes.has(it.entityId) && !pendingBinRestores.has(it.entityId));
+        for (const li of localItems) {
+          if (pendingLocalDeletes.has(li.entityId) && !sidItems.some(m => m.entityId === li.entityId)) {
+            sidItems.unshift(li);
+          }
+        }
+        await localRepo.syncProductionRecycleBinCache(sid, moduleType, sidItems).catch(() => {});
+        mergedAll.push(...sidItems);
+      }
+      return mergedAll.sort((a, b) => new Date(b.deletedAt || 0) - new Date(a.deletedAt || 0));
+    }
+    return items;
+  } catch (err) {
+    if (err?.status && err.status < 500) throw err;
+    return (scope === 'user' || !scriptId)
+      ? await localRepo.getAllUserProductionRecycleBin(moduleType)
+      : await localRepo.getProductionRecycleBin(scriptId, moduleType);
+  }
 }
 
 export async function restoreProductionRecycleBinItem(scriptId, binId, { restoreParent = false } = {}) {
   if (isLocalMode()) {
     return await localRepo.restoreProductionRecycleBinItem(scriptId, binId, { restoreParent });
   }
-  return await request(`/production/${scriptId}/recycle-bin/restore`, {
-    method: 'POST',
-    body: JSON.stringify({ binId, restoreParent }),
-    moduleName: 'production-recycle-bin'
-  });
+  const localItems = await localRepo.getProductionRecycleBin(scriptId, null).catch(() => []);
+  const localMatch = localItems.find(it => it.id === binId) || null;
+  try {
+    const res = await request(`/production/${scriptId}/recycle-bin/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ binId, restoreParent, entityId: localMatch?.entityId || null, moduleType: localMatch?.moduleType || null }),
+      moduleName: 'production-recycle-bin'
+    });
+    const entityId = res?.restored?.id || localMatch?.entityId || null;
+    if (entityId) {
+      await localRepo.removeProductionRecycleBinByEntity(scriptId, localMatch?.moduleType || null, entityId).catch(() => {});
+      const ownerId = getPlanningOwnerId();
+      if (ownerId) await localRepo.removePlanningTombstone(ownerId, scriptId, entityId).catch(() => {});
+    }
+    return res;
+  } catch (err) {
+    if (err?.status && err.status < 500) throw err;
+    const restored = await localRepo.restoreProductionRecycleBinItem(scriptId, binId, { restoreParent, pendingSync: true });
+    const entityId = restored?.restored?.id || localMatch?.entityId;
+    if (restored?.moduleType === 'planning' && entityId) {
+      const ownerId = getPlanningOwnerId();
+      if (ownerId) {
+        await localRepo.removePlanningTombstone(ownerId, scriptId, entityId).catch(() => {});
+        await localRepo.enqueuePlanningSyncOp(ownerId, {
+          operationId: makeOperationId('bin_restore'),
+          scriptId,
+          type: 'BIN_RESTORE',
+          beatId: entityId,
+          payload: { binId, entityId, moduleType: 'planning', restoreParent },
+          createdAt: new Date().toISOString()
+        });
+        emitPlanningSyncChanged(scriptId, await getPlanningSyncStatus(scriptId));
+      }
+    }
+    return restored;
+  }
 }
 
 export async function restoreAllProductionRecycleBin({ scriptId = null, moduleType = null, restoreParent = false } = {}) {
   if (isLocalMode()) {
     return await localRepo.restoreAllProductionRecycleBin({ scriptId, moduleType, restoreParent });
   }
-  return await request('/production/recycle-bin/restore-all', {
-    method: 'POST',
-    body: JSON.stringify({ scriptId, moduleType, restoreParent }),
-    moduleName: 'production-recycle-bin'
-  });
+  try {
+    const res = await request('/production/recycle-bin/restore-all', {
+      method: 'POST',
+      body: JSON.stringify({ scriptId, moduleType, restoreParent }),
+      moduleName: 'production-recycle-bin'
+    });
+    if (scriptId && moduleType) {
+      await localRepo.emptyProductionRecycleBin(scriptId, moduleType).catch(() => {});
+    }
+    return res;
+  } catch (err) {
+    if (err?.status && err.status < 500) throw err;
+    const items = scriptId
+      ? await localRepo.getProductionRecycleBin(scriptId, moduleType)
+      : await localRepo.getAllUserProductionRecycleBin(moduleType);
+    const ownerId = getPlanningOwnerId();
+    for (const it of items) {
+      await localRepo.restoreProductionRecycleBinItem(it.scriptId, it.id, { restoreParent, pendingSync: it.moduleType === 'planning' });
+      if (it.moduleType === 'planning' && it.entityId && ownerId) {
+        await localRepo.removePlanningTombstone(ownerId, it.scriptId, it.entityId).catch(() => {});
+        await localRepo.enqueuePlanningSyncOp(ownerId, {
+          operationId: makeOperationId('bin_restore'),
+          scriptId: it.scriptId,
+          type: 'BIN_RESTORE',
+          beatId: it.entityId,
+          payload: { binId: it.id, entityId: it.entityId, moduleType: 'planning', restoreParent },
+          createdAt: new Date().toISOString()
+        });
+      }
+    }
+    if (scriptId && ownerId) {
+      emitPlanningSyncChanged(scriptId, await getPlanningSyncStatus(scriptId));
+    }
+    return { success: true, moduleType, restoredCount: items.length, failures: [] };
+  }
 }
 
 export async function bulkDeleteProductionRecycleBinItems(items = []) {
   if (isLocalMode()) {
     return await localRepo.bulkDeleteProductionRecycleBinItems(items);
   }
-  return await request('/production/recycle-bin/bulk-delete', {
-    method: 'POST',
-    body: JSON.stringify({ items }),
-    moduleName: 'production-recycle-bin'
-  });
+  try {
+    const res = await request('/production/recycle-bin/bulk-delete', {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+      moduleName: 'production-recycle-bin'
+    });
+    await localRepo.bulkDeleteProductionRecycleBinItems(items).catch(() => {});
+    return res;
+  } catch (err) {
+    if (err?.status && err.status < 500) throw err;
+    const ownerId = getPlanningOwnerId();
+    const touchedScripts = new Set();
+    for (const p of items || []) {
+      if (!p?.scriptId || !p?.binId) continue;
+      const list = await localRepo.getProductionRecycleBin(p.scriptId, null).catch(() => []);
+      const match = list.find(it => it.id === p.binId);
+      await localRepo.permanentlyDeleteProductionRecycleBinItem(p.scriptId, p.binId).catch(() => {});
+      if (match?.moduleType === 'planning' && match?.entityId && ownerId) {
+        touchedScripts.add(p.scriptId);
+        await localRepo.enqueuePlanningSyncOp(ownerId, {
+          operationId: makeOperationId('bin_del'),
+          scriptId: p.scriptId,
+          type: 'BIN_DELETE',
+          beatId: match.entityId,
+          payload: { binId: p.binId, entityId: match.entityId, moduleType: 'planning' },
+          createdAt: new Date().toISOString()
+        });
+      }
+    }
+    for (const sid of touchedScripts) {
+      emitPlanningSyncChanged(sid, await getPlanningSyncStatus(sid));
+    }
+    return { success: true, deletedCount: (items || []).length };
+  }
 }
 
 export async function permanentlyDeleteProductionRecycleBinItem(scriptId, binId) {
   if (isLocalMode()) {
     return await localRepo.permanentlyDeleteProductionRecycleBinItem(scriptId, binId);
   }
-  return await request(`/production/${scriptId}/recycle-bin/${binId}`, {
-    method: 'DELETE',
-    moduleName: 'production-recycle-bin'
-  });
+  const list = await localRepo.getProductionRecycleBin(scriptId, null).catch(() => []);
+  const match = list.find(it => it.id === binId) || null;
+  try {
+    const qs = match?.entityId ? `?entityId=${encodeURIComponent(match.entityId)}&moduleType=${encodeURIComponent(match.moduleType || '')}` : '';
+    const res = await request(`/production/${scriptId}/recycle-bin/${binId}${qs}`, {
+      method: 'DELETE',
+      moduleName: 'production-recycle-bin'
+    });
+    await localRepo.permanentlyDeleteProductionRecycleBinItem(scriptId, binId).catch(() => {});
+    return res;
+  } catch (err) {
+    if (err?.status && err.status < 500) throw err;
+    const removed = await localRepo.permanentlyDeleteProductionRecycleBinItem(scriptId, binId);
+    const ownerId = getPlanningOwnerId();
+    if (match?.moduleType === 'planning' && match?.entityId && ownerId) {
+      await localRepo.enqueuePlanningSyncOp(ownerId, {
+        operationId: makeOperationId('bin_del'),
+        scriptId,
+        type: 'BIN_DELETE',
+        beatId: match.entityId,
+        payload: { binId, entityId: match.entityId, moduleType: 'planning' },
+        createdAt: new Date().toISOString()
+      });
+      emitPlanningSyncChanged(scriptId, await getPlanningSyncStatus(scriptId));
+    }
+    return removed;
+  }
 }
 
 export async function emptyProductionRecycleBin(scriptId, moduleType, { scope = 'script' } = {}) {
@@ -4021,18 +4168,48 @@ export async function emptyProductionRecycleBin(scriptId, moduleType, { scope = 
     }
     return await localRepo.emptyProductionRecycleBin(scriptId, moduleType);
   }
-  if (scope === 'user' || !scriptId) {
-    return await request('/production/recycle-bin/empty', {
-      method: 'POST',
-      body: JSON.stringify({ moduleType }),
-      moduleName: 'production-recycle-bin'
-    });
+  try {
+    const res = (scope === 'user' || !scriptId)
+      ? await request('/production/recycle-bin/empty', {
+          method: 'POST',
+          body: JSON.stringify({ moduleType }),
+          moduleName: 'production-recycle-bin'
+        })
+      : await request(`/production/${scriptId}/recycle-bin/empty`, {
+          method: 'POST',
+          body: JSON.stringify({ moduleType }),
+          moduleName: 'production-recycle-bin'
+        });
+    if (scriptId && moduleType) {
+      await localRepo.emptyProductionRecycleBin(scriptId, moduleType).catch(() => {});
+    }
+    return res;
+  } catch (err) {
+    if (err?.status && err.status < 500) throw err;
+    const items = (scope === 'user' || !scriptId)
+      ? await localRepo.getAllUserProductionRecycleBin(moduleType)
+      : await localRepo.getProductionRecycleBin(scriptId, moduleType);
+    const ownerId = getPlanningOwnerId();
+    const touchedScripts = new Set();
+    for (const it of items) {
+      await localRepo.permanentlyDeleteProductionRecycleBinItem(it.scriptId, it.id).catch(() => {});
+      if (it.moduleType === 'planning' && it.entityId && ownerId) {
+        touchedScripts.add(it.scriptId);
+        await localRepo.enqueuePlanningSyncOp(ownerId, {
+          operationId: makeOperationId('bin_del'),
+          scriptId: it.scriptId,
+          type: 'BIN_DELETE',
+          beatId: it.entityId,
+          payload: { binId: it.id, entityId: it.entityId, moduleType: 'planning' },
+          createdAt: new Date().toISOString()
+        });
+      }
+    }
+    for (const sid of touchedScripts) {
+      emitPlanningSyncChanged(sid, await getPlanningSyncStatus(sid));
+    }
+    return { success: true, moduleType, removedCount: items.length };
   }
-  return await request(`/production/${scriptId}/recycle-bin/empty`, {
-    method: 'POST',
-    body: JSON.stringify({ moduleType }),
-    moduleName: 'production-recycle-bin'
-  });
 }
 
 // =========================================================================
@@ -5844,6 +6021,28 @@ function buildPlanningSyncTransport() {
           moduleName: 'planning'
         });
       }
+      if (op.type === 'BIN_RESTORE') {
+        return await request(`/production/${op.scriptId}/recycle-bin/restore`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            binId: op.payload?.binId || '',
+            entityId: op.payload?.entityId || op.beatId,
+            moduleType: 'planning',
+            restoreParent: Boolean(op.payload?.restoreParent)
+          }),
+          moduleName: 'production-recycle-bin'
+        });
+      }
+      if (op.type === 'BIN_DELETE') {
+        const eid = op.payload?.entityId || op.beatId;
+        const binId = op.payload?.binId || eid;
+        return await request(`/production/${op.scriptId}/recycle-bin/${binId}?entityId=${encodeURIComponent(eid)}&moduleType=planning`, {
+          method: 'DELETE',
+          headers,
+          moduleName: 'production-recycle-bin'
+        });
+      }
       throw new Error(`Unknown planning op type: ${op.type}`);
     }
   };
@@ -5877,22 +6076,83 @@ export async function getPlanningSyncStatus(scriptId = null) {
   return { ...base, queue: filtered };
 }
 
-export async function syncPlanningQueueNow(scriptId = null) {
+let activePlanningSyncPromise = null;
+let planningSyncRetryTimer = null;
+
+function schedulePlanningRetryIfNeeded(remainingQueue = []) {
+  if (planningSyncRetryTimer) {
+    clearTimeout(planningSyncRetryTimer);
+    planningSyncRetryTimer = null;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  const now = Date.now();
+  const pendingNext = remainingQueue
+    .filter(q => q.status === 'pending')
+    .map(q => Number(q.nextRetryAt || now));
+  if (pendingNext.length === 0) return;
+  const earliest = Math.min(...pendingNext);
+  const delay = Math.max(500, Math.min(60000, earliest - now + 100));
+  planningSyncRetryTimer = setTimeout(() => {
+    planningSyncRetryTimer = null;
+    syncPlanningQueueNow(null, { ignoreBackoff: true }).catch(() => {});
+  }, delay);
+}
+
+export async function syncPlanningQueueNow(scriptId = null, { ignoreBackoff = false } = {}) {
   const ownerId = getPlanningOwnerId();
   if (!ownerId || isLocalMode()) return { status: 'local_mode', processed: 0, conflicts: 0, failed: 0 };
-  emitPlanningSyncChanged(scriptId, { code: 'syncing', label: 'Synchronizing...' });
-  const res = await replayPlanningQueue({
-    ownerId,
-    scriptId,
-    storage: buildPlanningSyncStorage(),
-    transport: buildPlanningSyncTransport()
-  });
-  if (scriptId && res.processed > 0) {
-    await getPlanningBeats(scriptId).catch(() => {});
-  }
-  const nextStatus = await getPlanningSyncStatus(scriptId);
-  emitPlanningSyncChanged(scriptId, nextStatus);
-  return res;
+  if (activePlanningSyncPromise) return activePlanningSyncPromise;
+
+  activePlanningSyncPromise = (async () => {
+    try {
+      const preQueue = await localRepo.getPlanningSyncQueue(ownerId);
+      const affectedScripts = new Set(
+        preQueue
+          .filter(q => !scriptId || q.scriptId === scriptId)
+          .map(q => q.scriptId)
+          .filter(Boolean)
+      );
+      if (scriptId) affectedScripts.add(scriptId);
+
+      emitPlanningSyncChanged(scriptId, { code: 'syncing', label: 'Synchronizing...' });
+      for (const sid of affectedScripts) {
+        if (sid !== scriptId) {
+          emitPlanningSyncChanged(sid, { code: 'syncing', label: 'Synchronizing...' });
+        }
+      }
+
+      const res = await replayPlanningQueue({
+        ownerId,
+        scriptId,
+        storage: buildPlanningSyncStorage(),
+        transport: buildPlanningSyncTransport(),
+        ignoreBackoff
+      });
+
+      if (res.status === 'unreachable') {
+        for (const sid of affectedScripts) {
+          planningCloudReachableByScript.set(sid, false);
+          emitPlanningSyncChanged(sid, await getPlanningSyncStatus(sid));
+        }
+      } else {
+        for (const sid of affectedScripts) {
+          await getPlanningBeats(sid, { skipAutoSync: true }).catch(() => {});
+          emitPlanningSyncChanged(sid, await getPlanningSyncStatus(sid));
+        }
+      }
+
+      const postQueue = await localRepo.getPlanningSyncQueue(ownerId);
+      schedulePlanningRetryIfNeeded(postQueue);
+      if (scriptId) {
+        emitPlanningSyncChanged(scriptId, await getPlanningSyncStatus(scriptId));
+      }
+      return res;
+    } finally {
+      activePlanningSyncPromise = null;
+    }
+  })();
+
+  return activePlanningSyncPromise;
 }
 
 export async function resolvePlanningConflict(scriptId, operationId, resolution) {
@@ -5908,6 +6168,7 @@ export async function resolvePlanningConflict(scriptId, operationId, resolution)
     storage: buildPlanningSyncStorage(),
     transport: buildPlanningSyncTransport()
   });
+  await getPlanningBeats(scriptId, { skipAutoSync: true }).catch(() => {});
   const nextStatus = await getPlanningSyncStatus(scriptId);
   emitPlanningSyncChanged(scriptId, nextStatus);
   return res;
@@ -5915,15 +6176,40 @@ export async function resolvePlanningConflict(scriptId, operationId, resolution)
 
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('online', () => {
-    syncPlanningQueueNow().catch(() => {});
+    syncPlanningQueueNow(null, { ignoreBackoff: true }).catch(() => {});
   });
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        syncPlanningQueueNow(null, { ignoreBackoff: true }).catch(() => {});
+      }
+    });
+  }
+  setTimeout(() => {
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      const ownerId = getPlanningOwnerId();
+      if (ownerId && !isLocalMode()) {
+        localRepo.getPlanningSyncQueue(ownerId).then(q => {
+          if (q.some(op => op.status === 'pending')) {
+            syncPlanningQueueNow(null, { ignoreBackoff: true }).catch(() => {});
+          }
+        }).catch(() => {});
+      }
+    }
+  }, 150);
 }
 
-export async function getPlanningBeats(scriptId) {
+export async function getPlanningBeats(scriptId, { skipAutoSync = false } = {}) {
   if (isLocalMode()) {
     return await localRepo.getPlanningBeats(scriptId);
   }
   const ownerId = getPlanningOwnerId();
+  if (!skipAutoSync && ownerId && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    const preOps = (await localRepo.getPlanningSyncQueue(ownerId)).filter(q => q.scriptId === scriptId && q.status === 'pending');
+    if (preOps.length > 0) {
+      await syncPlanningQueueNow(scriptId, { ignoreBackoff: true }).catch(() => {});
+    }
+  }
   const localBeats = await localRepo.getPlanningBeats(scriptId);
   const queueOps = ownerId ? (await localRepo.getPlanningSyncQueue(ownerId)).filter(q => q.scriptId === scriptId) : [];
   const tombstones = ownerId ? await localRepo.getPlanningTombstones(ownerId, scriptId) : [];
@@ -6096,12 +6382,14 @@ export async function deletePlanningBeat(scriptId, beatId, expectedUpdatedAt = n
     return res;
   } catch (err) {
     if (ownerId) {
+      const existingQ = await localRepo.getPlanningSyncQueue(ownerId);
+      const hasLocalOrigin = existingQ.some(q => q.scriptId === scriptId && q.beatId === beatId && (q.type === 'CREATE' || q.type === 'BIN_RESTORE'));
       await localRepo.enqueuePlanningSyncOp(ownerId, {
         operationId: opId,
         scriptId,
         type: 'DELETE',
         beatId,
-        payload: { expectedUpdatedAt },
+        payload: hasLocalOrigin ? { expectedUpdatedAt: null, forceDelete: true } : { expectedUpdatedAt },
         status: err?.status === 409 ? 'conflict' : 'pending',
         conflictData: err?.status === 409 ? { conflictReason: err.conflictReason, serverBeat: err.serverBeat } : null,
         createdAt: new Date().toISOString()
