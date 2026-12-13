@@ -61,8 +61,8 @@ export function renderProdSubNav(title, icon = 'tune', backUrl = null, extraActi
   const resolvedSubtitle = subtitle || 'Pre-Production Studio';
 
   return `
-    <div class="flex items-center justify-between gap-3 py-1 border-b border-slate-200/70 pb-3 mb-2">
-      <div class="flex items-center gap-2.5 min-w-0 flex-1">
+    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 sm:gap-3 py-1 border-b border-slate-200/70 pb-3 mb-2">
+      <div class="flex items-center gap-2.5 min-w-0 sm:flex-1">
         <button type="button" id="prod-subnav-back" data-scriptora-back="true" data-back-fallback="${resolvedBackUrl}" class="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 hover:text-slate-900 transition-colors flex items-center justify-center shrink-0 cursor-pointer" aria-label="Back" title="Back">
           <span class="material-symbols-outlined text-[18px]">arrow_back</span>
         </button>
@@ -73,7 +73,7 @@ export function renderProdSubNav(title, icon = 'tune', backUrl = null, extraActi
       </div>
 
       ${extraActionsHtml ? `
-        <div class="flex items-center gap-2 shrink-0">
+        <div class="flex items-center gap-2 flex-wrap sm:flex-nowrap sm:shrink-0">
           ${extraActionsHtml}
         </div>
       ` : ''}

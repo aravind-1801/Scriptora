@@ -1573,11 +1573,6 @@ function setupToolbarCollapseToggle() {
 export function closeTitlePageDoc() {
   if (activeDocumentTab === 'titlepage') {
     switchDocumentTab('screenplay');
-    try {
-      if (window.history.state?.editorTab === 'titlepage') {
-        window.history.back();
-      }
-    } catch (e) {}
   }
 }
 
@@ -1646,11 +1641,6 @@ export function switchDocumentTab(tab) {
       tabScreenplayBtn.className = 'doc-tab-btn flex items-center gap-1.5 px-3 py-1 font-medium border-b-2 border-transparent text-slate-600 hover:text-slate-900 bg-slate-200/60 hover:bg-slate-200 rounded-t-lg transition-all';
     }
     populateTitlePageDoc();
-    try {
-      if (window.history.state?.editorTab !== 'titlepage') {
-        window.history.pushState({ editorTab: 'titlepage' }, '');
-      }
-    } catch (e) {}
   } else {
     if (titlePageContainer) {
       titlePageContainer.classList.add('hidden');
@@ -6592,7 +6582,7 @@ function setupToolbarAndMenu(scriptId, navigate) {
           </div>
           <div class="text-slate-800 font-medium">${f.message}</div>
           ${f.suggestion ? `<div class="text-[11px] text-slate-500">${f.suggestion}</div>` : ''}
-          ${f.reliableLocation ? `<div><button type="button" class="diag-jump-btn mt-1 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-medium text-blue-700 hover:bg-blue-50 cursor-pointer" data-block-id="${f.blockId || ''}" data-scene-id="${f.sceneId || ''}">Jump to Location</button></div>` : ''}
+          ${f.reliableLocation ? `<div><button type="button" class="diag-jump-btn mt-1 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-medium text-blue-700 hover:bg-blue-50 cursor-pointer" data-block-id="${f.blockId || ''}" data-scene-id="${f.sceneId || ''}" data-scene-number="${f.sceneNumber || ''}" data-line-number="${f.line_number || ''}">Jump to Location</button></div>` : ''}
         </div>
       `);
     }
@@ -6601,19 +6591,44 @@ function setupToolbarAndMenu(scriptId, navigate) {
 
     listEl.querySelectorAll('.diag-jump-btn').forEach(btn => {
       btn.onclick = () => {
-        previousEditorScrollY = window.scrollY;
+        if (activeDocumentTab === 'titlepage') {
+          switchDocumentTab('screenplay');
+        }
+        const scrollEl = document.getElementById('editor-main-scroll');
+        previousEditorScrollY = scrollEl ? scrollEl.scrollTop : window.scrollY;
         const activeEl = document.activeElement?.closest?.('[data-block-id]');
         previousEditorBlockId = activeEl?.getAttribute?.('data-block-id') || null;
         if (diagReturnBtn) diagReturnBtn.classList.remove('hidden');
 
         const blkId = btn.getAttribute('data-block-id');
         const scId = btn.getAttribute('data-scene-id');
-        const target = (blkId && document.querySelector(`[data-block-id="${blkId}"]`))
-          || (scId && document.querySelector(`[data-scene-id="${scId}"]`));
+        const scNum = btn.getAttribute('data-scene-number');
+        const lineNum = Number(btn.getAttribute('data-line-number') || 0);
+
+        let target = (blkId && document.querySelector(`#screenplay-pages-container [data-block-id="${blkId}"]`))
+          || (scId && document.querySelector(`#screenplay-pages-container [data-scene-id="${scId}"]`))
+          || (scNum && document.querySelector(`#screenplay-pages-container [data-scene-number="${scNum}"]`));
+
+        if (!target && lineNum > 0) {
+          const allBlocks = document.querySelectorAll('#screenplay-pages-container .screenplay-block');
+          if (allBlocks.length > 0) {
+            target = allBlocks[Math.min(allBlocks.length - 1, Math.max(0, lineNum - 1))];
+          }
+        }
+
         if (target) {
           document.querySelectorAll('.diag-active-highlight').forEach(el => el.classList.remove('diag-active-highlight', 'ring-2', 'ring-blue-500', 'bg-blue-50/40'));
           target.classList.add('diag-active-highlight', 'ring-2', 'ring-blue-500', 'bg-blue-50/40');
-          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          if (window.innerWidth < 768) {
+            const drawer = document.getElementById('editor-diagnostics-drawer');
+            if (drawer) drawer.classList.add('hidden');
+          }
+          requestAnimationFrame(() => {
+            target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            try {
+              target.focus({ preventScroll: true });
+            } catch (_) {}
+          });
         } else {
           showToast('Target block is not currently rendered in viewport.');
         }

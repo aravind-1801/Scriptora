@@ -83,6 +83,9 @@ class Router {
   }
 
   cleanupActiveModule() {
+    if (typeof window !== 'undefined') {
+      window.__scriptoraEditorPopstate = null;
+    }
     if (this.activeModuleController) {
       try {
         this.activeModuleController.abort(new Error('Navigated away from module'));
@@ -262,22 +265,35 @@ class Router {
       this._backInProgress = false;
     }, 200);
 
+    document.querySelectorAll('#editor-autocomplete-dropdown, .scriptora-popup').forEach(el => {
+      try { el.remove(); } catch (_) {}
+    });
+
     // 1. Check overlays / sub-views first (modal, drawer, titlepage tab)
     if (this.triggerBackHandlers()) {
       return;
     }
 
-    // 2. Unwind browser history if previous in-app entry exists
+    // 2. Unwind browser history if previous in-app entry exists (and isn't /auth or /onboarding)
     const state = window.history.state || {};
     const appStep = typeof state.appStep === 'number' ? state.appStep : this.historyIndex;
-    if (appStep > 0) {
+    const prevPathNorm = state.prevPath ? this.normalizePath(state.prevPath) : null;
+    const isPrevAuth = prevPathNorm === '/auth' || prevPathNorm === '/onboarding';
+    if (appStep > 0 && !isPrevAuth) {
+      this._skipNextPopstateOverlayCheck = true;
+      setTimeout(() => { this._skipNextPopstateOverlayCheck = false; }, 300);
       window.history.back();
       return;
     }
 
     // 3. Pop the immediate preceding route from store navigation stack if available
     let prev = store.popHistory();
-    while (prev && this.normalizePath(prev) === this.normalizePath(this.currentPath)) {
+    while (
+      prev &&
+      (this.normalizePath(prev) === this.normalizePath(this.currentPath) ||
+        this.normalizePath(prev) === '/auth' ||
+        this.normalizePath(prev) === '/onboarding')
+    ) {
       prev = store.popHistory();
     }
 
@@ -372,16 +388,21 @@ class Router {
 
     // Listen to browser Back/Forward & hash changes
     window.addEventListener('popstate', (e) => {
-      if (typeof window.__scriptoraEditorPopstate === 'function') {
-        const handled = window.__scriptoraEditorPopstate(e);
-        if (handled) return;
-      }
+      const skipOverlays = this._skipNextPopstateOverlayCheck;
+      this._skipNextPopstateOverlayCheck = false;
 
-      // If an overlay or modal or dropdown was open, close it instead of leaving!
-      if (this.triggerBackHandlers()) {
-        const cur = this.getCurrentLocation();
-        window.history.pushState({ ...(window.history.state || {}), scriptoraPath: cur }, '', cur);
-        return;
+      if (!skipOverlays) {
+        if (typeof window.__scriptoraEditorPopstate === 'function') {
+          const handled = window.__scriptoraEditorPopstate(e);
+          if (handled) return;
+        }
+
+        // If an overlay or modal or dropdown was open, close it instead of leaving!
+        if (this.triggerBackHandlers()) {
+          const cur = this.getCurrentLocation();
+          window.history.pushState({ ...(window.history.state || {}), scriptoraPath: cur }, '', cur);
+          return;
+        }
       }
 
       // Normal browser popstate

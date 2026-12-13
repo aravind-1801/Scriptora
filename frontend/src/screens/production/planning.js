@@ -33,10 +33,10 @@ export function renderPlanningScreen(fromParam = null, scriptParam = null) {
 
       <main class="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-4 pt-16 pb-16 flex flex-col gap-3 fade-in">
         ${renderProdSubNav('Beat Planning', 'view_kanban', from || '/production', `
-          <div class="flex items-center gap-2">
+          <div class="flex items-center gap-2 flex-wrap w-full sm:w-auto">
             <button type="button" id="btn-planning-view-mode" class="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer">Cards View</button>
             <button type="button" id="btn-planning-density" class="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer">Expanded</button>
-            <button type="button" id="btn-add-beat" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">
+            <button type="button" id="btn-add-beat" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer ml-auto sm:ml-0">
               <span class="material-symbols-outlined text-[16px]">add</span>
               <span>Add Beat</span>
             </button>
@@ -175,8 +175,12 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
     openConflictBtn.onclick = () => openConflictResolutionModal();
   }
 
-  async function reloadBeats() {
-    beats = await api.getPlanningBeats(scriptId);
+  async function reloadBeats(fallbackBeat = null) {
+    const fetched = await api.getPlanningBeats(scriptId);
+    beats = Array.isArray(fetched) ? fetched : [];
+    if (fallbackBeat && !beats.some(b => b.id === fallbackBeat.id)) {
+      beats = [...beats, fallbackBeat];
+    }
     renderBeats();
     await refreshSyncIndicator();
   }
@@ -252,22 +256,31 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
         tags: overlay.querySelector('#beat-input-tags').value.split(',').map(s => s.trim()).filter(Boolean)
       };
       if (!payload.title) return;
+      let savedBeat = null;
       if (existing) {
-        await api.updatePlanningBeat(scriptId, existing.id, { ...payload, expectedUpdatedAt: existing.updatedAt });
+        savedBeat = await api.updatePlanningBeat(scriptId, existing.id, { ...payload, expectedUpdatedAt: existing.updatedAt });
+        if (savedBeat) {
+          beats = beats.map(b => (b.id === savedBeat.id ? savedBeat : b));
+        }
         showToast('Updated beat');
       } else {
-        await api.createPlanningBeat(scriptId, payload);
+        savedBeat = await api.createPlanningBeat(scriptId, payload);
+        if (savedBeat) {
+          beats = [...beats.filter(b => b.id !== savedBeat.id), savedBeat];
+        }
         showToast('Created beat');
       }
       close();
-      await reloadBeats();
+      renderBeats();
+      await reloadBeats(savedBeat);
     };
   }
 
   function renderBeats() {
-    if (!container) return;
+    const targetContainer = document.getElementById('planning-container') || container;
+    if (!targetContainer) return;
     if (beats.length === 0) {
-      container.innerHTML = `
+      targetContainer.innerHTML = `
         <div class="bg-white rounded-2xl border border-slate-200/80 p-8 text-center flex flex-col items-center gap-2">
           <span class="material-symbols-outlined text-3xl text-slate-300">view_kanban</span>
           <div class="text-sm font-bold text-slate-800">No beats or index cards yet</div>
@@ -281,7 +294,7 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
     }
 
     const wrapperCls = viewMode === 'cards' ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3' : 'flex flex-col gap-2';
-    container.innerHTML = `<div class="${wrapperCls}">
+    targetContainer.innerHTML = `<div class="${wrapperCls}">
       ${beats.map((b, idx) => {
         const cCls = COLOR_BADGE[b.color] || COLOR_BADGE.blue;
         return `
@@ -313,20 +326,20 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
       }).join('')}
     </div>`;
 
-    container.querySelectorAll('.beat-edit-btn').forEach(btn => {
+    targetContainer.querySelectorAll('.beat-edit-btn').forEach(btn => {
       btn.onclick = () => {
         const b = beats.find(x => x.id === btn.getAttribute('data-id'));
         if (b) openBeatModal(b);
       };
     });
-    container.querySelectorAll('.beat-dup-btn').forEach(btn => {
+    targetContainer.querySelectorAll('.beat-dup-btn').forEach(btn => {
       btn.onclick = async () => {
         await api.duplicatePlanningBeat(scriptId, btn.getAttribute('data-id'));
         showToast('Duplicated beat');
         await reloadBeats();
       };
     });
-    container.querySelectorAll('.beat-del-btn').forEach(btn => {
+    targetContainer.querySelectorAll('.beat-del-btn').forEach(btn => {
       btn.onclick = async () => {
         if (!window.confirm('Delete this beat card?')) return;
         const b = beats.find(x => x.id === btn.getAttribute('data-id'));
@@ -335,7 +348,7 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
         await reloadBeats();
       };
     });
-    container.querySelectorAll('.beat-move-up').forEach(btn => {
+    targetContainer.querySelectorAll('.beat-move-up').forEach(btn => {
       btn.onclick = async () => {
         const i = Number(btn.getAttribute('data-idx'));
         if (i <= 0) return;
@@ -345,7 +358,7 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
         await reloadBeats();
       };
     });
-    container.querySelectorAll('.beat-move-down').forEach(btn => {
+    targetContainer.querySelectorAll('.beat-move-down').forEach(btn => {
       btn.onclick = async () => {
         const i = Number(btn.getAttribute('data-idx'));
         if (i >= beats.length - 1) return;
@@ -355,7 +368,7 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
         await reloadBeats();
       };
     });
-    container.querySelectorAll('.beat-jump-scene').forEach(btn => {
+    targetContainer.querySelectorAll('.beat-jump-scene').forEach(btn => {
       btn.onclick = () => {
         const scId = btn.getAttribute('data-scene-id');
         navigate(`/editor/${scriptId}?sceneId=${encodeURIComponent(scId)}`);

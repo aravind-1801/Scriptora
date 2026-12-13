@@ -17,27 +17,50 @@ function normalizeTransitionToken(raw) {
 export function buildLineToBlockMap(screenplay) {
   const lineMap = [];
   if (!screenplay || !Array.isArray(screenplay.scenes)) return lineMap;
-  if (screenplay.title) {
-    lineMap.push({ sceneId: null, sceneNumber: null, blockId: null });
-    lineMap.push({ sceneId: null, sceneNumber: null, blockId: null });
-  }
+
+  const pushLines = (text, meta) => {
+    const subLines = String(text || '').split('\n');
+    for (let i = 0; i < subLines.length; i++) {
+      lineMap.push({ ...meta, text: subLines[i] });
+    }
+  };
+
   screenplay.scenes.forEach((sc, idx) => {
     const sceneNumber = sc.sceneNumber || idx + 1;
+    const blocks = Array.isArray(sc.blocks) ? sc.blocks : [];
+    const hasSceneBlock = blocks.some(b => b.type === 'scene' && String(b.content || '').trim());
     const heading = sc.heading || sc.slugline || '';
-    if (heading) {
-      lineMap.push({ sceneId: sc.id, sceneNumber, blockId: sc.blocks?.[0]?.id || null, text: heading });
-      lineMap.push({ sceneId: sc.id, sceneNumber, blockId: sc.blocks?.[0]?.id || null, text: '' });
+
+    if (!hasSceneBlock && heading && String(heading).trim()) {
+      if (lineMap.length > 0) lineMap.push({ sceneId: sc.id, sceneNumber, blockId: blocks[0]?.id || null, text: '' });
+      lineMap.push({ sceneId: sc.id, sceneNumber, blockId: blocks[0]?.id || null, text: String(heading).trim() });
+      lineMap.push({ sceneId: sc.id, sceneNumber, blockId: blocks[0]?.id || null, text: '' });
     }
-    for (const blk of (sc.blocks || [])) {
-      const content = String(blk.content || '');
-      if (blk.type === 'scene-heading' && heading && content.trim().toUpperCase() === heading.trim().toUpperCase()) {
-        continue;
+
+    for (const blk of blocks) {
+      const text = String(blk?.content || '').replace(/\r\n/g, '\n').trim();
+      if (!text) continue;
+      const bType = blk.type || 'action';
+      const meta = { sceneId: sc.id, sceneNumber, blockId: blk.id, blockType: bType };
+
+      if (bType === 'scene' || bType === 'transition' || bType === 'note' || (bType !== 'character' && bType !== 'parenthetical' && bType !== 'dialogue' && bType !== 'dual')) {
+        if (lineMap.length > 0 && lineMap[lineMap.length - 1].text !== '') {
+          lineMap.push({ ...meta, text: '' });
+        }
+        const outText = bType === 'note' && !text.startsWith('[[') ? `[[${text}]]` : text;
+        pushLines(outText, meta);
+        lineMap.push({ ...meta, text: '' });
+      } else if (bType === 'character') {
+        if (lineMap.length > 0 && lineMap[lineMap.length - 1].text !== '') {
+          lineMap.push({ ...meta, text: '' });
+        }
+        pushLines(text, meta);
+      } else if (bType === 'parenthetical') {
+        const parenText = text.startsWith('(') ? text : `(${text})`;
+        pushLines(parenText, meta);
+      } else {
+        pushLines(text, meta);
       }
-      const subLines = content.split('\n');
-      for (let i = 0; i < subLines.length; i++) {
-        lineMap.push({ sceneId: sc.id, sceneNumber, blockId: blk.id, blockType: blk.type, text: subLines[i] });
-      }
-      lineMap.push({ sceneId: sc.id, sceneNumber, blockId: blk.id, text: '' });
     }
   });
   return lineMap;

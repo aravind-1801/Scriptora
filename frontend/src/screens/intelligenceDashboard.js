@@ -138,11 +138,11 @@ export function renderIntelligenceDashboardScreen() {
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
             <button class="w-full py-1.5 px-3 bg-white hover:bg-slate-50 border border-slate-200 active:scale-[0.99] rounded-full text-xs font-medium text-slate-700 flex items-center justify-center gap-1.5 transition-colors shadow-xs" id="btn-gen-logline" type="button">
               <span class="material-symbols-outlined text-[15px] text-blue-600 shrink-0">description</span>
-              <span>Factual Logline Brief</span>
+              <span>Generate Logline</span>
             </button>
             <button class="w-full py-1.5 px-3 bg-white hover:bg-slate-50 border border-slate-200 active:scale-[0.99] rounded-full text-xs font-medium text-slate-700 flex items-center justify-center gap-1.5 transition-colors shadow-xs" id="btn-gen-synopsis" type="button">
               <span class="material-symbols-outlined text-[15px] text-blue-600 shrink-0">summarize</span>
-              <span>Scene Sequence Summary</span>
+              <span>Generate Synopsis</span>
             </button>
           </div>
 
@@ -151,13 +151,11 @@ export function renderIntelligenceDashboardScreen() {
             <div class="flex items-center justify-between pb-1.5 border-b border-slate-100">
               <div class="flex items-center gap-2 min-w-0">
                 <span class="material-symbols-outlined text-[17px] text-blue-600 shrink-0">analytics</span>
-                <span class="text-xs font-bold uppercase tracking-wider text-slate-700 font-heading truncate" id="ai-generated-title">Deterministic Output</span>
-                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-100 shrink-0" id="ai-generated-badge">Measured</span>
+                <span class="text-xs font-bold uppercase tracking-wider text-slate-700 font-heading truncate" id="ai-generated-title">Logline</span>
               </div>
               <div class="flex items-center gap-2 shrink-0">
-                <button class="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-700 py-0.5 px-2 rounded-lg bg-blue-50 border border-blue-100" id="ai-copy-btn" type="button">
-                  <span class="material-symbols-outlined text-[14px]">content_copy</span>
-                  <span id="ai-copy-text">Copy</span>
+                <button class="inline-flex items-center justify-center text-blue-600 hover:text-blue-700 p-1.5 rounded-lg bg-blue-50 border border-blue-100 cursor-pointer" id="ai-copy-btn" type="button" aria-label="Copy" title="Copy">
+                  <span class="material-symbols-outlined text-[15px]" id="ai-copy-icon">content_copy</span>
                 </button>
                 <button aria-label="Dismiss" class="text-slate-400 hover:text-slate-600 p-0.5 rounded" id="ai-close-btn" type="button">
                   <span class="material-symbols-outlined text-[16px]">close</span>
@@ -280,11 +278,10 @@ export function attachIntelligenceDashboardEvents(navigate) {
   const synopsisBtn = document.getElementById('btn-gen-synopsis');
   const aiContainer = document.getElementById('ai-generated-container');
   const aiTitle = document.getElementById('ai-generated-title');
-  const aiBadge = document.getElementById('ai-generated-badge');
   const aiBody = document.getElementById('ai-generated-body');
   const aiClose = document.getElementById('ai-close-btn');
   const aiCopy = document.getElementById('ai-copy-btn');
-  const aiCopyText = document.getElementById('ai-copy-text');
+  const aiCopyIcon = document.getElementById('ai-copy-icon');
   const queryInput = document.getElementById('ai-query-input');
   const querySubmit = document.getElementById('ai-query-submit');
 
@@ -308,15 +305,11 @@ export function attachIntelligenceDashboardEvents(navigate) {
   async function renderBrief(type) {
     if (!aiContainer || !scriptId) return;
     aiContainer.classList.remove('hidden');
-    aiTitle.textContent = type === 'logline' ? 'Deterministic Logline Brief' : 'Deterministic Scene Sequence Summary';
-    if (aiBadge) aiBadge.textContent = 'Computing...';
+    aiTitle.textContent = type === 'logline' ? 'Logline' : 'Synopsis';
     aiBody.textContent = 'Computing directly from screenplay structure...';
 
     const brief = await api.generateIntelligenceBrief(scriptId, type);
     aiBody.textContent = brief.text;
-    if (aiBadge) {
-      aiBadge.textContent = brief.source?.includes('user_saved') ? 'Saved + Telemetry' : 'Deterministic Brief';
-    }
   }
 
   if (loglineBtn) loglineBtn.onclick = () => renderBrief('logline');
@@ -325,8 +318,10 @@ export function attachIntelligenceDashboardEvents(navigate) {
   if (aiCopy) {
     aiCopy.onclick = () => {
       navigator.clipboard?.writeText(aiBody.textContent || '');
-      aiCopyText.textContent = 'Copied!';
-      setTimeout(() => { aiCopyText.textContent = 'Copy'; }, 1800);
+      if (aiCopyIcon) {
+        aiCopyIcon.textContent = 'check';
+        setTimeout(() => { aiCopyIcon.textContent = 'content_copy'; }, 1800);
+      }
       showToast('Copied to clipboard');
     };
   }
@@ -336,8 +331,7 @@ export function attachIntelligenceDashboardEvents(navigate) {
       const q = queryInput.value.trim();
       if (!q) return;
       aiContainer.classList.remove('hidden');
-      aiTitle.textContent = 'Deterministic Telemetry Answer';
-      if (aiBadge) aiBadge.textContent = 'Measured';
+      aiTitle.textContent = 'Screenplay Answer';
       aiBody.textContent = 'Inspecting screenplay blocks...';
 
       const answer = await api.queryIntelligence(q, scriptId);
