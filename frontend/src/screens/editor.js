@@ -49,6 +49,7 @@ let lastSavedDiagnosticsHash = null;
 let previousEditorScrollY = null;
 let previousEditorBlockId = null;
 let scheduleDiagnosticsRefresh = () => {};
+let triggerImmediateDiagnosticsRefresh = () => {};
 let autoSaveEnabled = isLocalMode()
   ? localRepo.getCachedAutoSave()
   : (typeof localStorage !== 'undefined' ? localStorage.getItem('scriptora_autosave') !== 'false' : true);
@@ -2732,6 +2733,7 @@ export function deleteCharacterRange(sel, options = {}) {
 
     activeBlockId = firstId;
     modelRevision++;
+    scheduleDiagnosticsRefresh();
     hasUnsavedChanges = true;
     updateSaveStatus('Unsaved');
     if (autoSaveEnabled) scheduleAutosave();
@@ -3105,6 +3107,7 @@ export function applyPastedContent(rawText, rawHtml = '', options = {}) {
 
     activeBlockId = firstId;
     modelRevision++;
+    scheduleDiagnosticsRefresh();
     hasUnsavedChanges = true;
     updateSaveStatus('Unsaved');
     if (autoSaveEnabled) scheduleAutosave();
@@ -3790,6 +3793,7 @@ function updateBlockModel(blockEl, text) {
       b.content = cleanedText;
     }
     modelRevision++;
+    scheduleDiagnosticsRefresh();
 
     // Structured metadata for scene heading (Does NOT push keystrokes to memory!)
     if (b.type === 'scene') {
@@ -3817,6 +3821,7 @@ function deleteBlock(sceneId, blockId) {
     scene.blocks.splice(bIdx, 1);
     hasUnsavedChanges = true;
     if (autoSaveEnabled) scheduleAutosave();
+    scheduleDiagnosticsRefresh();
   }
 
   // Remove empty scenes if more than 1 scene exists
@@ -5360,6 +5365,7 @@ async function performSave(isManual = false) {
       hasUnsavedChanges = false;
       lastSavedDiagnosticsHash = computeScreenplayHashSync(currentScreenplay);
       updateSaveStatus('Saved');
+      triggerImmediateDiagnosticsRefresh();
       if (isManual) showToast('Saved');
       saveResult = { success: true };
     } else {
@@ -5464,6 +5470,7 @@ function showScreenplayConflictModal(targetScriptId, err) {
 }
 
 function scheduleAutosave() {
+  scheduleDiagnosticsRefresh();
   if (!autoSaveEnabled) return; // Respect Auto-save OFF (Section 2)
   clearTimeout(saveDebounceTimer);
   saveDebounceTimer = setTimeout(async () => {
@@ -6653,6 +6660,11 @@ function setupToolbarAndMenu(scriptId, navigate) {
     });
   }
 
+  triggerImmediateDiagnosticsRefresh = function triggerImmediateDiagnosticsRefreshImpl() {
+    if (diagnosticsDebounceTimer) clearTimeout(diagnosticsDebounceTimer);
+    renderDiagnosticsDrawer();
+  };
+
   scheduleDiagnosticsRefresh = function scheduleDiagnosticsRefreshImpl() {
     if (diagnosticsDebounceTimer) clearTimeout(diagnosticsDebounceTimer);
     const freshEl = document.getElementById('diag-freshness-pill');
@@ -6662,8 +6674,8 @@ function setupToolbarAndMenu(scriptId, navigate) {
     }
     diagnosticsDebounceTimer = setTimeout(() => {
       renderDiagnosticsDrawer();
-    }, 900);
-  }
+    }, 400);
+  };
 
   if (currentScreenplay) {
     lastSavedDiagnosticsHash = computeScreenplayHashSync(currentScreenplay);
@@ -7095,6 +7107,7 @@ function setupModals(scriptId) {
         caption: caption || ''
       };
       modelRevision++;
+    scheduleDiagnosticsRefresh();
 
       const targetBlockId = savedActiveBlockBeforeImage || activeBlockId;
       let targetScene = null;

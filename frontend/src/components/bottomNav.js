@@ -9,9 +9,9 @@ function normalizeActiveTab(activeTab = 'workspace') {
 
 function renderTabLink({ id, href, tabKey, icon, label, ariaLabel, isActive }) {
   return `
-    <a href="${href}" data-nav-tab="${tabKey}" class="nav-tab-item flex flex-col items-center justify-center min-w-[48px] min-h-[44px] transition-colors ${isActive ? 'is-active text-primary font-semibold' : 'text-slate-500 hover:text-slate-800'}" id="${id}" aria-label="${ariaLabel || label}" title="${ariaLabel || label}"${isActive ? ' aria-current="page"' : ''}>
+    <a href="${href}" data-nav-tab="${tabKey}" class="nav-tab-item flex flex-col items-center justify-center min-w-0 px-0.5 min-h-[44px] transition-colors ${isActive ? 'is-active text-primary font-semibold' : 'text-slate-500 hover:text-slate-800'}" id="${id}" aria-label="${ariaLabel || label}" title="${ariaLabel || label}"${isActive ? ' aria-current="page"' : ''}>
       <span class="material-symbols-outlined nav-tab-icon text-[22px]">${icon}</span>
-      <span class="nav-tab-label text-[9.5px] font-medium leading-none">${label}</span>
+      <span class="nav-tab-label text-[9px] sm:text-[10px] font-medium leading-[1.25] whitespace-nowrap text-center">${label}</span>
     </a>
   `;
 }

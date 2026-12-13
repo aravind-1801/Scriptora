@@ -1791,7 +1791,16 @@ export async function restoreProductionRecycleBinItem(scriptId, binId, { restore
     }
   }
 
-  bucket[field] = list;
+  if (entry.moduleType === 'planning') {
+    const planningList = await getPlanningBeats(scriptId);
+    if (!planningList.some(b => b.id === snap.id)) {
+      planningList.push({ ...snap, scriptId, pending_sync: false, updatedAt: new Date().toISOString() });
+      planningList.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).forEach((b, i) => { b.order = i; });
+      await savePlanningBeatsList(scriptId, planningList);
+    }
+  } else {
+    bucket[field] = list;
+  }
   bucket.recycleBin = bin;
   await saveProductionBucket(scriptId, bucket);
   return { success: true, moduleType: entry.moduleType, restored: snap, parentRestored: Boolean(parent && restoreParent) };
@@ -2079,7 +2088,12 @@ export async function createPlanningBeat(scriptId, data = {}) {
     createdAt: now,
     updatedAt: now
   };
-  list.push(beat);
+  const existingIdx = beat.id ? list.findIndex(b => b.id === beat.id) : -1;
+  if (existingIdx !== -1) {
+    list[existingIdx] = { ...list[existingIdx], ...beat, order: list[existingIdx].order };
+  } else {
+    list.push(beat);
+  }
   await savePlanningBeatsList(scriptId, list);
   return beat;
 }
@@ -2134,9 +2148,30 @@ export async function reorderPlanningBeats(scriptId, orderedIds = []) {
 
 export async function deletePlanningBeat(scriptId, beatId) {
   const list = await getPlanningBeats(scriptId);
+  const removed = list.find(b => b.id === beatId) || null;
   const filtered = list.filter(b => b.id !== beatId);
   filtered.forEach((b, i) => { b.order = i; });
   await savePlanningBeatsList(scriptId, filtered);
+
+  if (removed) {
+    const bucket = await getProductionBucket(scriptId);
+    const bin = Array.isArray(bucket.recycleBin) ? bucket.recycleBin : [];
+    if (!bin.some(item => item.moduleType === 'planning' && item.entityId === removed.id)) {
+      bin.unshift({
+        id: `prb-planning-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        scriptId,
+        moduleType: 'planning',
+        entityId: removed.id,
+        title: String(removed.title || 'Beat Card'),
+        subtitle: String(removed.act || (removed.sceneNumber ? `Scene #${removed.sceneNumber}` : 'Beat Card')),
+        deletedAt: new Date().toISOString(),
+        snapshot: { ...removed }
+      });
+      bucket.recycleBin = bin;
+      await saveProductionBucket(scriptId, bucket);
+    }
+  }
+
   return { deleted: true, beatId };
 }
 

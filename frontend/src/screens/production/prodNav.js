@@ -73,7 +73,7 @@ export function renderProdSubNav(title, icon = 'tune', backUrl = null, extraActi
       </div>
 
       ${extraActionsHtml ? `
-        <div class="flex items-center gap-2 flex-wrap sm:flex-nowrap sm:shrink-0">
+        <div class="prod-subnav-actions w-full sm:w-auto flex items-center gap-2 flex-wrap sm:flex-nowrap sm:shrink-0">
           ${extraActionsHtml}
         </div>
       ` : ''}

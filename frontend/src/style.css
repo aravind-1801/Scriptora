@@ -1305,16 +1305,36 @@ html:not(.dark) .scriptora-otp-box {
   max-height: 0;
   opacity: 0;
   overflow: hidden;
+  white-space: nowrap;
+  text-align: center;
+  line-height: 1.25;
   transform: translateY(4px);
   transition: opacity 180ms cubic-bezier(0.16, 1, 0.3, 1), transform 180ms cubic-bezier(0.16, 1, 0.3, 1), max-height 180ms cubic-bezier(0.16, 1, 0.3, 1), margin-top 180ms ease;
   pointer-events: none;
 }
 
 .nav-tab-item.is-active .nav-tab-label {
-  max-height: 14px;
+  max-height: 18px;
   margin-top: 2px;
   opacity: 1;
   transform: translateY(0);
+}
+
+@media (max-width: 639px) {
+  .prod-subnav-actions > div {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    width: 100%;
+    gap: 0.5rem;
+  }
+  .prod-subnav-actions > div > button,
+  .prod-subnav-actions > div > a {
+    width: 100%;
+    justify-content: center;
+    min-width: 0;
+    white-space: nowrap;
+  }
 }
 
 /* ==========================================================================

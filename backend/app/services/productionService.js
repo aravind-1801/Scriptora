@@ -1,4 +1,5 @@
 import { db, persistScriptState } from '../models/db.js';
+import { restorePlanningBeatFromBin } from './planningService.js';
 import { extractProductionBreakdownDeterministic } from './deterministic/productionExtractor.js';
 
 // Pre-Production Service: Foundational Data Architecture & Operations
@@ -690,7 +691,7 @@ export function deleteProductionDocument(scriptId, docId) {
 }
 
 // 11. INDEPENDENT PRE-PRODUCTION RECYCLE BINS (Per-Module Isolation)
-const VALID_PRODUCTION_BIN_MODULES = new Set(['breakdown', 'schedule', 'call-sheets', 'resources', 'documents']);
+const VALID_PRODUCTION_BIN_MODULES = new Set(['breakdown', 'schedule', 'call-sheets', 'resources', 'documents', 'planning']);
 
 function pushToProductionRecycleBin(scriptId, moduleType, { entityId, title, subtitle, snapshot }) {
   if (!db.productionRecycleBin) db.productionRecycleBin = [];
@@ -796,6 +797,8 @@ function restoreSingleEntryIntoModule(scriptId, entry) {
       return { restored: snap, duplicateSkipped: true };
     }
     db.productionDocuments.unshift(snap);
+  } else if (entry.moduleType === 'planning') {
+    return restorePlanningBeatFromBin(scriptId, snap);
   }
   return { restored, duplicateSkipped: false };
 }

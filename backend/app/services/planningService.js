@@ -238,8 +238,43 @@ export function deletePlanningBeat(scriptId, beatId, options = {}) {
   tombs.push({ beatId, deletedAt: new Date().toISOString() });
   if (tombs.length > MAX_OP_LOG) tombs.splice(0, tombs.length - MAX_OP_LOG);
 
+  if (!db.productionRecycleBin) db.productionRecycleBin = [];
+  if (!db.productionRecycleBin.some(item => item.scriptId === scriptId && item.moduleType === 'planning' && item.entityId === removed.id)) {
+    db.productionRecycleBin.unshift({
+      id: `prb-planning-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      scriptId,
+      moduleType: 'planning',
+      entityId: removed.id,
+      title: String(removed.title || 'Beat Card'),
+      subtitle: String(removed.act || (removed.sceneNumber ? `Scene #${removed.sceneNumber}` : 'Beat Card')),
+      deletedAt: new Date().toISOString(),
+      snapshot: JSON.parse(JSON.stringify(removed))
+    });
+  }
+
   const res = { deleted: true, beatId };
   recordProcessedOp(scriptId, options.operationId, res);
   persistScriptState(scriptId);
   return res;
+}
+
+export function restorePlanningBeatFromBin(scriptId, snap) {
+  const list = ensureScriptBeats(scriptId);
+  const tombs = ensureScriptTombstones(scriptId);
+  const tIdx = tombs.findIndex(t => t.beatId === snap.id);
+  if (tIdx !== -1) tombs.splice(tIdx, 1);
+
+  if (list.some(b => b.id === snap.id)) {
+    return { restored: snap, duplicateSkipped: true };
+  }
+  const restored = {
+    ...snap,
+    scriptId,
+    order: Number.isFinite(Number(snap.order)) ? Number(snap.order) : list.length,
+    updatedAt: new Date().toISOString()
+  };
+  list.push(restored);
+  list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).forEach((b, i) => { b.order = i; });
+  persistScriptState(scriptId);
+  return { restored, duplicateSkipped: false };
 }

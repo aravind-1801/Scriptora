@@ -6,6 +6,8 @@ import * as api from '../../services/api.js';
 import { showToast } from '../../components/toast.js';
 import { resolveScreenplaySync } from '../../utils/intelligenceClient.js';
 import { openModal, closeModal } from '../../utils/popupPosition.js';
+import { mountProductionRecycleBin } from '../../components/productionRecycleBinModal.js';
+import { renderRecycleBinIcon } from '../../utils/recycleBinInteractions.js';
 
 const COLOR_BADGE = {
   blue: 'bg-blue-50 text-blue-700 border-blue-200',
@@ -33,10 +35,14 @@ export function renderPlanningScreen(fromParam = null, scriptParam = null) {
 
       <main class="flex-1 w-full max-w-5xl lg:max-w-[1120px] mx-auto px-3 sm:px-4 lg:px-8 pt-16 pb-16 flex flex-col gap-3 fade-in">
         ${renderProdSubNav('Beat Planning', 'view_kanban', from || '/production', `
-          <div class="flex items-center gap-2 flex-wrap w-full sm:w-auto">
+          <div class="flex items-center gap-2">
+            <button type="button" id="btn-planning-recycle-bin" class="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Beats Recycle Bin" aria-label="Beats Recycle Bin">
+              ${renderRecycleBinIcon('w-[15px] h-[15px]', 'text-red-600')}
+              <span class="hidden sm:inline">Recycle Bin</span>
+              <span id="planning-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
+            </button>
             <button type="button" id="btn-planning-view-mode" class="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer">Cards View</button>
-            <button type="button" id="btn-planning-density" class="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer">Expanded</button>
-            <button type="button" id="btn-add-beat" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer ml-auto sm:ml-0">
+            <button type="button" id="btn-add-beat" class="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">
               <span class="material-symbols-outlined text-[16px]">add</span>
               <span>Add Beat</span>
             </button>
@@ -77,7 +83,6 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
   if (!scriptId) return;
 
   let viewMode = 'cards'; // 'cards' | 'list'
-  let compact = false;
   let beats = [];
 
   const screenplay = resolveScreenplaySync(scriptId) || { scenes: [] };
@@ -85,8 +90,20 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
 
   const container = document.getElementById('planning-container');
   const viewBtn = document.getElementById('btn-planning-view-mode');
-  const densityBtn = document.getElementById('btn-planning-density');
   const addBtn = document.getElementById('btn-add-beat');
+
+  const recycleBinCtl = mountProductionRecycleBin({
+    buttonId: 'btn-planning-recycle-bin',
+    badgeId: 'planning-rb-badge',
+    scriptId,
+    moduleType: 'planning',
+    title: 'Beats Recycle Bin',
+    subtitle: 'Deleted beat cards can be restored or permanently removed.',
+    emptyLabel: 'No deleted beat cards in this recycle bin.',
+    onRestored: async () => {
+      await reloadBeats();
+    }
+  });
 
   const syncPill = document.getElementById('planning-sync-pill');
   const syncNowBtn = document.getElementById('btn-sync-planning-now');
@@ -311,14 +328,17 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
               </div>
             </div>
             <h4 class="font-heading font-bold text-sm text-slate-900 leading-snug">${b.title}</h4>
-            ${!compact && b.description ? `<p class="text-xs text-slate-600 leading-relaxed whitespace-pre-wrap">${b.description}</p>` : ''}
-            ${!compact && Array.isArray(b.tags) && b.tags.length > 0 ? `<div class="flex flex-wrap gap-1">${b.tags.map(t => `<span class="px-1.5 py-0.5 rounded bg-slate-50 border border-slate-200 text-[10px] text-slate-600">${t}</span>`).join('')}</div>` : ''}
+            ${b.description ? `<p class="text-xs text-slate-600 leading-relaxed whitespace-pre-wrap">${b.description}</p>` : ''}
+            ${Array.isArray(b.tags) && b.tags.length > 0 ? `<div class="flex flex-wrap gap-1">${b.tags.map(t => `<span class="px-1.5 py-0.5 rounded bg-slate-50 border border-slate-200 text-[10px] text-slate-600">${t}</span>`).join('')}</div>` : ''}
             <div class="mt-auto pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px]">
               ${b.sceneId ? `<button type="button" class="beat-jump-scene text-blue-600 hover:text-blue-700 font-semibold cursor-pointer" data-scene-id="${b.sceneId}">Go to Scene #${b.sceneNumber || '?'}</button>` : '<span class="text-slate-400">Unlinked</span>'}
-              <div class="flex items-center gap-1.5">
-                <button type="button" class="beat-edit-btn text-slate-600 hover:text-slate-900 font-medium cursor-pointer" data-id="${b.id}">Edit</button>
-                <button type="button" class="beat-dup-btn text-slate-600 hover:text-slate-900 font-medium cursor-pointer" data-id="${b.id}">Dup</button>
-                <button type="button" class="beat-del-btn text-rose-600 hover:text-rose-700 font-medium cursor-pointer" data-id="${b.id}">Del</button>
+              <div class="flex items-center gap-1">
+                <button type="button" class="beat-edit-btn w-7 h-7 rounded-lg hover:bg-slate-100 text-slate-600 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer" data-id="${b.id}" title="Edit Beat" aria-label="Edit Beat">
+                  <span class="material-symbols-outlined text-[16px]">edit</span>
+                </button>
+                <button type="button" class="beat-del-btn w-7 h-7 rounded-lg hover:bg-rose-50 text-rose-600 hover:text-rose-700 flex items-center justify-center transition-colors cursor-pointer" data-id="${b.id}" title="Move to Recycle Bin" aria-label="Delete Beat">
+                  <span class="material-symbols-outlined text-[16px]">delete</span>
+                </button>
               </div>
             </div>
           </article>
@@ -332,20 +352,13 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
         if (b) openBeatModal(b);
       };
     });
-    targetContainer.querySelectorAll('.beat-dup-btn').forEach(btn => {
-      btn.onclick = async () => {
-        await api.duplicatePlanningBeat(scriptId, btn.getAttribute('data-id'));
-        showToast('Duplicated beat');
-        await reloadBeats();
-      };
-    });
     targetContainer.querySelectorAll('.beat-del-btn').forEach(btn => {
       btn.onclick = async () => {
-        if (!window.confirm('Delete this beat card?')) return;
         const b = beats.find(x => x.id === btn.getAttribute('data-id'));
         await api.deletePlanningBeat(scriptId, btn.getAttribute('data-id'), b?.updatedAt || null);
-        showToast('Deleted beat');
+        showToast('Moved beat to Recycle Bin');
         await reloadBeats();
+        await recycleBinCtl.refreshBadge();
       };
     });
     targetContainer.querySelectorAll('.beat-move-up').forEach(btn => {
@@ -383,14 +396,8 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
       renderBeats();
     };
   }
-  if (densityBtn) {
-    densityBtn.onclick = () => {
-      compact = !compact;
-      densityBtn.textContent = compact ? 'Compact' : 'Expanded';
-      renderBeats();
-    };
-  }
   if (addBtn) addBtn.onclick = () => openBeatModal(null);
 
   await reloadBeats();
+  await recycleBinCtl.refreshBadge();
 }

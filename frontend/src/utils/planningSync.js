@@ -47,7 +47,9 @@ export function mergeCloudAndLocalBeats(cloudBeats = [], localBeats = [], queueO
   for (const lb of (localBeats || [])) {
     if (tombIds.has(lb.id)) continue;
     const pendingOp = pendingByBeatId.get(lb.id);
-    if (pendingOp || lb.pending_sync) {
+    if (pendingOp) {
+      byId.set(lb.id, { ...lb, pending_sync: true });
+    } else if (!byId.has(lb.id) && lb.pending_sync) {
       byId.set(lb.id, { ...lb, pending_sync: true });
     }
   }
