@@ -218,7 +218,7 @@ export function renderEditorScreen(scriptId, targetScene = null) {
       <header id="editor-fixed-header" class="shrink-0 sticky top-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200/90 shadow-[0_1px_4px_rgba(0,0,0,0.04)] transition-all">
         
         <!-- ROW 1: TOP APP HEADER (Order: Back, Title & Save Status, Auto-Save, Save Icon, Collab) -->
-        <div class="h-11 px-3 flex items-center justify-between max-w-5xl mx-auto">
+        <div class="h-12 px-3 flex items-center justify-between max-w-5xl mx-auto">
           <div class="flex items-center gap-2 min-w-0">
             <!-- Back button -->
             <button aria-label="Back to ${backLabel}" id="editor-back-btn" data-scriptora-back="true" data-back-fallback="/workspace" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-slate-600 hover:text-slate-900 hover:bg-slate-100 active:scale-95 transition-all text-xs font-semibold shrink-0 cursor-pointer" title="Back to ${backLabel}">
@@ -239,25 +239,25 @@ export function renderEditorScreen(scriptId, targetScene = null) {
           <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
             
             <!-- Combined Save & Auto-Save Control -->
-            <div class="inline-flex items-center rounded-full bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:border-slate-300 shadow-2xs transition-all overflow-hidden h-7">
-              <button id="editor-save-btn" class="flex items-center justify-center pl-2 pr-1.5 h-full text-blue-600 hover:text-blue-700 hover:bg-slate-50 active:scale-95 transition-all" title="Save screenplay now (Ctrl+S)" aria-label="Save Screenplay">
+            <div class="inline-flex items-center rounded-lg bg-slate-50 text-slate-700 font-caption text-xs border border-slate-200 hover:border-slate-300 transition-all overflow-hidden h-7">
+              <button id="editor-save-btn" class="flex items-center justify-center pl-2 pr-1.5 h-full text-blue-600 hover:text-blue-700 hover:bg-slate-100 active:scale-95 transition-all" title="Save screenplay now (Ctrl+S)" aria-label="Save Screenplay">
                 <span class="material-symbols-outlined text-[16px] text-blue-600" id="editor-save-icon">save</span>
               </button>
               <span class="w-[1px] h-3.5 bg-slate-200 shrink-0"></span>
-              <button id="btn-toggle-autosave" class="flex items-center gap-1.5 pl-1.5 pr-2.5 h-full hover:bg-slate-50 active:scale-95 transition-all text-xs font-medium text-slate-700 hover:text-slate-900" title="Toggle Auto-save (Current: ${autoSaveEnabled ? 'ON' : 'OFF'})">
+              <button id="btn-toggle-autosave" class="flex items-center gap-1.5 pl-1.5 pr-2.5 h-full hover:bg-slate-100 active:scale-95 transition-all text-xs font-medium text-slate-700 hover:text-slate-900" title="Toggle Auto-save (Current: ${autoSaveEnabled ? 'ON' : 'OFF'})">
                 <span class="w-1.5 h-1.5 rounded-full ${autoSaveEnabled ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}" id="autosave-dot"></span>
                 <span id="autosave-toggle-label">${autoSaveEnabled ? 'Auto' : 'Off'}</span>
               </button>
             </div>
 
             <!-- Master Toolbar Visibility Toggle [⋮] -->
-            <button id="btn-toggle-editor-toolbar" class="w-7 h-7 flex items-center justify-center ${editorToolbarExpanded ? 'text-blue-600 bg-blue-50 border-blue-200/90' : 'text-slate-600 hover:text-slate-900 bg-white border-slate-200 hover:bg-slate-50'} rounded-lg border active:scale-95 transition-all shadow-2xs shrink-0" title="${editorToolbarExpanded ? 'Collapse Editor Toolbars (Writing Mode)' : 'Expand Editor Toolbars (Tools & Formatting)'}" aria-label="Toggle Editor Toolbars">
+            <button id="btn-toggle-editor-toolbar" class="w-7 h-7 flex items-center justify-center ${editorToolbarExpanded ? 'text-blue-600 bg-blue-50 border-blue-200/90' : 'text-slate-600 hover:text-slate-900 bg-slate-50 border-slate-200 hover:bg-slate-100'} rounded-lg border active:scale-95 transition-all shrink-0" title="${editorToolbarExpanded ? 'Collapse Editor Toolbars (Writing Mode)' : 'Expand Editor Toolbars (Tools & Formatting)'}" aria-label="Toggle Editor Toolbars">
               <span class="material-symbols-outlined text-[18px]">more_vert</span>
             </button>
 
             <!-- Collaborate Link -->
-            <a href="/profile/collaborators?from=editor&scriptId=${scriptId}" id="editor-collab-btn" aria-label="Collaborators" class="w-8 h-8 flex items-center justify-center text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100 transition-colors no-underline" title="Collaborators">
-              <span class="material-symbols-outlined text-[19px]">group</span>
+            <a href="/profile/collaborators?from=editor&scriptId=${scriptId}" id="editor-collab-btn" aria-label="Collaborators" class="w-7 h-7 flex items-center justify-center text-slate-600 hover:text-slate-900 rounded-lg hover:bg-slate-100 transition-colors no-underline" title="Collaborators">
+              <span class="material-symbols-outlined text-[18px]">group</span>
             </a>
           </div>
         </div>
@@ -266,81 +266,84 @@ export function renderEditorScreen(scriptId, targetScene = null) {
         <div id="editor-collapsible-toolbars" class="${editorToolbarExpanded ? '' : 'hidden'} w-full transition-all duration-200">
           
           <!-- ROW A: HORIZONTAL EDITOR TOOLBAR ([⚙] Settings replaces old three-dot) -->
-          <div id="editor-toolbar-strip" class="w-full bg-slate-50/90 border-t border-slate-200/80 px-3 py-1 flex items-center gap-2 overflow-x-auto scrollbar-none text-nowrap max-w-5xl mx-auto transition-all toolbar-scroll">
+          <div id="editor-toolbar-strip" class="w-full bg-slate-50 border-t border-slate-200/80 transition-all">
+            <div class="max-w-5xl mx-auto px-3 py-1.5 flex items-center gap-1.5 overflow-x-auto scrollbar-none text-nowrap toolbar-scroll">
             
             <!-- [⚙] Settings Icon Button (Formerly three-dot, opens Screenplay Tools & Settings) -->
-            <button id="editor-more-menu-btn" class="flex items-center justify-center w-7 h-7 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 active:scale-95 transition-all shrink-0 shadow-2xs" title="Screenplay Tools & Settings">
-              <span class="material-symbols-outlined text-[18px]">settings</span>
+            <button id="editor-more-menu-btn" class="flex items-center justify-center w-7 h-7 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 active:scale-95 transition-all shrink-0" title="Screenplay Tools & Settings">
+              <span class="material-symbols-outlined text-[17px]">settings</span>
             </button>
 
           <!-- Production -->
-          <button id="btn-open-production" class="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-50 active:scale-95 transition-all shrink-0">
+          <button id="btn-open-production" class="h-7 flex items-center gap-1 px-2.5 rounded-lg bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-100 active:scale-95 transition-all shrink-0">
             <span class="material-symbols-outlined text-[15px] text-blue-600">movie</span>
             <span>Production</span>
           </button>
 
           <!-- Diagnostics Drawer Toggle -->
-          <button id="btn-editor-diagnostics" class="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-50 active:scale-95 transition-all shrink-0" title="Screenplay Lint &amp; Safe Quick Fixes">
+          <button id="btn-editor-diagnostics" class="h-7 flex items-center gap-1 px-2.5 rounded-lg bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-100 active:scale-95 transition-all shrink-0" title="Screenplay Lint &amp; Safe Quick Fixes">
             <span class="material-symbols-outlined text-[15px] text-blue-600">rule</span>
             <span>Diagnostics</span>
             <span id="editor-diag-badge" class="hidden px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">0</span>
           </button>
 
           <!-- Beat Sheets & Index Cards -->
-          <button id="btn-editor-planning" class="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-50 active:scale-95 transition-all shrink-0" title="Beat Sheets &amp; Index Card Planning">
+          <button id="btn-editor-planning" class="h-7 flex items-center gap-1 px-2.5 rounded-lg bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-100 active:scale-95 transition-all shrink-0" title="Beat Sheets &amp; Index Card Planning">
             <span class="material-symbols-outlined text-[15px] text-blue-600">view_kanban</span>
             <span>Beats</span>
           </button>
 
           <!-- Export -->
-          <button id="exportModalBtn" class="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-50 active:scale-95 transition-all shrink-0">
+          <button id="exportModalBtn" class="h-7 flex items-center gap-1 px-2.5 rounded-lg bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-100 active:scale-95 transition-all shrink-0">
             <span class="material-symbols-outlined text-[15px] text-blue-600">ios_share</span>
             <span>Export</span>
           </button>
 
-          <!-- Draft Version button (Moved to First Row between Export and Title Page as in reference) -->
-          <button id="versionsModalBtn" class="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-50 active:scale-95 transition-all shrink-0 whitespace-nowrap" title="Draft / Version History">
+          <!-- Draft Version button -->
+          <button id="versionsModalBtn" class="h-7 flex items-center gap-1 px-2.5 rounded-lg bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-100 active:scale-95 transition-all shrink-0 whitespace-nowrap" title="Draft / Version History">
             <span class="material-symbols-outlined text-[15px] text-blue-600">history</span>
             <span id="currentVersionTag">${script.draft || 'Draft 1.0'}</span>
           </button>
 
           <!-- Title Page button -->
-          <button id="btn-quick-title-page" class="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-50 active:scale-95 transition-all shrink-0" title="Screenplay Title Page Document">
+          <button id="btn-quick-title-page" class="h-7 flex items-center gap-1 px-2.5 rounded-lg bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-100 active:scale-95 transition-all shrink-0" title="Screenplay Title Page Document">
             <span class="material-symbols-outlined text-[15px] text-blue-600">article</span>
             <span>Title Page</span>
           </button>
 
           <!-- Scene #s Toggle -->
-          <button id="sceneNumberToggle" class="flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 font-caption text-xs font-semibold border border-blue-200/80 active:scale-95 transition-all shrink-0">
+          <button id="sceneNumberToggle" class="h-7 flex items-center gap-1 px-2.5 rounded-lg bg-blue-50 text-blue-700 font-caption text-xs font-semibold border border-blue-200/80 active:scale-95 transition-all shrink-0">
             <span class="material-symbols-outlined text-[15px]">pin</span>
             <span id="sceneNumberToggleText">Scene #s: On</span>
           </button>
 
           <!-- Find / Replace -->
-          <button id="btn-quick-find" class="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-50 active:scale-95 transition-all shrink-0">
+          <button id="btn-quick-find" class="h-7 flex items-center gap-1 px-2.5 rounded-lg bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-100 active:scale-95 transition-all shrink-0">
             <span class="material-symbols-outlined text-[15px] text-slate-600">find_replace</span>
             <span>Find</span>
           </button>
 
           <!-- Focus Mode -->
-          <button id="focusModeToggle" class="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-50 active:scale-95 transition-all shrink-0">
+          <button id="focusModeToggle" class="h-7 flex items-center gap-1 px-2.5 rounded-lg bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-100 active:scale-95 transition-all shrink-0">
             <span class="material-symbols-outlined text-[15px]">center_focus_strong</span>
             <span id="focusModeText">Focus</span>
           </button>
 
           <!-- Language -->
-          <button id="langToggleBtn" class="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-50 active:scale-95 transition-all shrink-0">
+          <button id="langToggleBtn" class="h-7 flex items-center gap-1 px-2.5 rounded-lg bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-100 active:scale-95 transition-all shrink-0">
             <span class="material-symbols-outlined text-[15px] text-blue-600">translate</span>
             <span id="langToggleText">EN / தமிழ்</span>
           </button>
+            </div>
         </div>
 
         <!-- ROW B: SECONDARY ACCESSORY CONTROLS (Scene Jump, B/I/U/S, Undo/Redo) -->
-        <div id="editor-secondary-accessory-bar" class="w-full bg-slate-50/60 border-t border-slate-200/70 px-3 py-1 flex items-center justify-between gap-2 max-w-5xl mx-auto transition-all">
+        <div id="editor-secondary-accessory-bar" class="w-full bg-slate-50 border-t border-slate-200/70 transition-all">
+          <div class="max-w-5xl mx-auto px-3 py-1.5 flex items-center justify-between gap-2">
           <div class="flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none min-w-0">
             <!-- Compact Scene Selector: small length for proper alignment -->
             <div class="relative w-28 sm:w-32 shrink-0">
-              <select id="navSceneSelect" class="w-full h-7 pl-2.5 pr-6 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold truncate appearance-none cursor-pointer focus:outline-none shadow-xs transition-colors">
+              <select id="navSceneSelect" class="w-full h-7 pl-2.5 pr-6 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold truncate appearance-none cursor-pointer focus:outline-none transition-colors">
                 <option value="">Scene 1 ▾</option>
               </select>
               <span class="material-symbols-outlined text-[14px] text-white absolute right-1.5 top-1/2 -translate-y-1/2 pointer-events-none">expand_more</span>
@@ -365,19 +368,21 @@ export function renderEditorScreen(scriptId, targetScene = null) {
 
           <!-- Undo / Redo controls in sub-row -->
           <div class="flex items-center gap-1 shrink-0">
-            <button id="btn-undo" class="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700 active:scale-95 transition-all" title="Undo (Ctrl+Z)">
+            <button id="btn-undo" class="w-7 h-7 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 flex items-center justify-center text-slate-700 active:scale-95 transition-all" title="Undo (Ctrl+Z)">
               <span class="material-symbols-outlined text-[16px]">undo</span>
             </button>
-            <button id="btn-redo" class="w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-700 active:scale-95 transition-all" title="Redo (Ctrl+Y)">
+            <button id="btn-redo" class="w-7 h-7 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 flex items-center justify-center text-slate-700 active:scale-95 transition-all" title="Redo (Ctrl+Y)">
               <span class="material-symbols-outlined text-[16px]">redo</span>
             </button>
+          </div>
           </div>
         </div>
       </div>
 
       <!-- ALWAYS-VISIBLE SCREENPLAY ELEMENT NAVIGATOR (PRIMARY WRITING CONTROL) -->
       <!-- Permanently visible below secondary toolbar area; completely independent of three-dot toggle -->
-      <div id="editor-accessory-tray" class="w-full bg-white border-t border-slate-200 px-3 py-1 flex flex-col gap-1 shadow-xs max-w-5xl mx-auto transition-all">
+      <div id="editor-accessory-tray" class="w-full bg-white border-t border-slate-200/80 transition-all">
+        <div class="max-w-5xl mx-auto px-3 py-1 flex flex-col gap-1">
         <!-- Professional Horizontal Element & Tool Bar (Icon above name, compact width, controlled scroll, NO text overlap!) -->
         <div class="flex items-center gap-1.5 overflow-x-auto scrollbar-none py-1 px-0.5 toolbar-scroll touch-pan-x" id="element-bar">
           <!-- 1. Scene -->
@@ -471,22 +476,25 @@ export function renderEditorScreen(scriptId, targetScene = null) {
             <span class="text-[9px] font-medium leading-none mt-1 truncate">Redo</span>
           </button>
         </div>
+        </div>
       </div>
 
         <!-- DOCUMENT TABS (Screenplay & Title Page parallel views as in reference) -->
-        <div id="editor-document-tabs" class="w-full bg-slate-100/90 border-t border-slate-200 px-3 flex items-center gap-1.5 max-w-5xl mx-auto overflow-x-auto scrollbar-none text-xs">
-          <button id="doc-tab-screenplay" class="doc-tab-btn flex items-center gap-1.5 px-3 py-1 font-medium border-b-2 border-blue-600 text-blue-700 bg-white rounded-t-lg transition-all shadow-2xs">
+        <div id="editor-document-tabs" class="w-full bg-slate-100 border-t border-slate-200/80 text-xs">
+          <div class="max-w-5xl mx-auto px-3 pt-1 flex items-center gap-1.5 overflow-x-auto scrollbar-none">
+          <button id="doc-tab-screenplay" class="doc-tab-btn flex items-center gap-1.5 px-3 py-1.5 font-medium border-b-2 border-blue-600 text-blue-700 bg-white rounded-t-lg transition-all">
             <span class="material-symbols-outlined text-[14px]">description</span>
             <span class="truncate max-w-[150px]" id="doc-tab-title-label">${script.title || 'Screenplay'}</span>
           </button>
           <div id="doc-tab-titlepage-wrap" class="flex items-center rounded-t-lg transition-all border-b-2 border-transparent bg-slate-200/60 hover:bg-slate-200 text-slate-600 hover:text-slate-900 group">
-            <button id="doc-tab-titlepage" type="button" class="doc-tab-btn flex items-center gap-1.5 pl-3 pr-1 py-1 font-medium cursor-pointer bg-transparent border-0 outline-none text-inherit">
+            <button id="doc-tab-titlepage" type="button" class="doc-tab-btn flex items-center gap-1.5 pl-3 pr-1 py-1.5 font-medium cursor-pointer bg-transparent border-0 outline-none text-inherit">
               <span class="material-symbols-outlined text-[14px]">article</span>
               <span>Title Page</span>
             </button>
             <button id="doc-tab-titlepage-close" type="button" class="w-5 h-5 flex items-center justify-center rounded-full hover:bg-slate-300 text-slate-400 hover:text-slate-800 mr-1.5 transition-colors cursor-pointer bg-transparent border-0 outline-none active:scale-95" title="Close Title Page" aria-label="Close Title Page">
               <span class="material-symbols-outlined text-[13px] pointer-events-none">close</span>
             </button>
+          </div>
           </div>
         </div>
 

@@ -67,7 +67,7 @@ export function renderIntelligenceSelectorScreen() {
               return `
                 <div data-script-id="${s.id}" data-script-title="${s.title}" class="script-select-card relative p-3.5 rounded-xl border ${isSelected ? 'border-blue-600 bg-blue-50/70' : 'border-slate-200/80 bg-white hover:bg-slate-50'} transition-all cursor-pointer flex items-center justify-between group shadow-xs">
                   <div class="flex items-center gap-3 min-w-0 relative z-10">
-                    <div class="shrink-0 w-9 h-9 rounded-lg ${isSelected ? 'bg-white border-blue-200 text-blue-600' : 'bg-slate-50 border-slate-200 text-slate-600'} border flex items-center justify-center shadow-xs">
+                    <div class="shrink-0 w-9 h-9 rounded-lg ${isSelected ? 'bg-blue-100/70 border-blue-200 text-blue-600' : 'bg-slate-50 border-slate-200 text-slate-600'} border flex items-center justify-center shadow-xs">
                       <span class="material-symbols-outlined text-[20px]">movie</span>
                     </div>
                     <div class="flex flex-col min-w-0">
@@ -98,7 +98,7 @@ export function renderIntelligenceSelectorScreen() {
       <input type="file" id="intel-import-file-input" accept=".txt,.fountain,.fdx,.md,.screenplay" class="hidden" />
 
       <!-- Sticky Bottom Action Tray -->
-      <div class="fixed left-0 right-0 z-30 bg-surface/90 backdrop-blur-md px-4 pt-2.5 pb-2 border-t border-slate-100 flex flex-col items-center gap-1 shadow-[0_-4px_16px_rgba(0,0,0,0.04)] max-w-2xl mx-auto" style="bottom: calc(3.5rem + 16px + env(safe-area-inset-bottom, 0px));">
+      <div class="fixed left-0 right-0 z-30 bg-surface/95 backdrop-blur-md px-4 pt-2.5 pb-2 border-t border-slate-200/80 flex flex-col items-center gap-1 shadow-[0_-4px_16px_rgba(0,0,0,0.04)] max-w-2xl mx-auto" style="bottom: calc(3.5rem + 16px + env(safe-area-inset-bottom, 0px));">
         <button type="button" id="submit-continue-analysis-btn" class="w-full h-11 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] transition-all text-white font-medium text-xs flex items-center justify-center gap-2 shadow-xs cursor-pointer">
           <span class="truncate font-semibold" id="selector-btn-label">${active ? `Continue to Context (${active.title})` : 'Import Screenplay to Analyze'}</span>
           <span class="material-symbols-outlined text-[16px]">arrow_forward</span>

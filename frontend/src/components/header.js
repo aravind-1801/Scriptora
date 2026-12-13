@@ -13,30 +13,34 @@ import {
 let headerThemeEventsBound = false;
 
 function getThemeIcon(appearance) {
-  const norm = normalizeAppearance(appearance);
-  if (norm === 'Dark') return 'dark_mode';
-  if (norm === 'System') return 'contrast';
-  return 'light_mode';
+  const effective = resolveEffectiveTheme(appearance);
+  return effective === 'dark' ? 'light_mode' : 'dark_mode';
+}
+
+function getThemeActionLabel(appearance) {
+  const effective = resolveEffectiveTheme(appearance);
+  return effective === 'dark' ? 'Switch to Light mode' : 'Switch to Dark mode';
 }
 
 function updateHeaderThemeUi(appearance) {
   const norm = normalizeAppearance(appearance);
   const iconEl = document.getElementById('header-theme-icon');
   if (iconEl) {
-    iconEl.textContent = getThemeIcon(norm);
+    const nextIcon = getThemeIcon(norm);
+    if (iconEl.textContent !== nextIcon) {
+      iconEl.textContent = nextIcon;
+    }
     iconEl.classList.remove('anim-theme-spin');
     void iconEl.offsetWidth;
     iconEl.classList.add('anim-theme-spin');
   }
-  document.querySelectorAll('#header-theme-menu [data-header-theme-opt]').forEach(opt => {
-    const isActive = opt.getAttribute('data-header-theme-opt') === norm;
-    opt.setAttribute('aria-checked', isActive ? 'true' : 'false');
-    opt.classList.toggle('bg-blue-50', isActive);
-    opt.classList.toggle('text-blue-600', isActive);
-    opt.classList.toggle('font-semibold', isActive);
-    const check = opt.querySelector('.theme-opt-check');
-    if (check) check.classList.toggle('hidden', !isActive);
-  });
+  const btn = document.getElementById('header-theme-btn');
+  if (btn) {
+    const label = getThemeActionLabel(norm);
+    btn.setAttribute('aria-label', label);
+    btn.setAttribute('title', label);
+    btn.setAttribute('aria-pressed', resolveEffectiveTheme(norm) === 'dark' ? 'true' : 'false');
+  }
 }
 
 function ensureHeaderThemeDelegatedEvents() {
@@ -45,73 +49,52 @@ function ensureHeaderThemeDelegatedEvents() {
 
   document.addEventListener('click', async (e) => {
     const toggleBtn = e.target.closest('#header-theme-btn');
-    const menu = document.getElementById('header-theme-menu');
+    if (!toggleBtn) return;
 
-    if (toggleBtn && menu) {
-      e.preventDefault();
-      e.stopPropagation();
-      const willOpen = menu.classList.contains('hidden');
-      menu.classList.toggle('hidden', !willOpen);
-      toggleBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
-      if (willOpen) {
-        updateHeaderThemeUi(store.state.settings?.appearance || getStoredAppearance());
+    e.preventDefault();
+    e.stopPropagation();
+
+    const currentAppearance = normalizeAppearance(store.state.settings?.appearance || getStoredAppearance());
+    const currentEffective = resolveEffectiveTheme(currentAppearance);
+    const chosen = currentEffective === 'dark' ? 'Light' : 'Dark';
+
+    const rect = toggleBtn.getBoundingClientRect();
+    const origin = {
+      x: rect.left + rect.width / 2,
+      y: rect.top + rect.height / 2
+    };
+
+    const { effectiveTheme } = applyTheme(chosen, { animate: true, origin });
+    updateHeaderThemeUi(chosen);
+
+    const currentSettings = store.state.settings || {};
+    const nextSettings = {
+      ...currentSettings,
+      appearance: chosen,
+      theme: effectiveTheme
+    };
+    store.state.settings = nextSettings;
+
+    const profileDesc = document.getElementById('desc-sheet-appearance');
+    if (profileDesc) {
+      profileDesc.textContent = `${chosen} · Scale: ${nextSettings.fontScale || 'Normal'}`;
+    }
+    document.querySelectorAll('.btn-theme-choice').forEach(b => {
+      const match = b.getAttribute('data-theme') === chosen;
+      b.className = `btn-theme-choice p-2.5 rounded-xl border flex flex-col items-center gap-1 text-xs font-semibold transition-all ${match ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`;
+    });
+
+    try {
+      if (isLocalMode()) {
+        await localRepo.saveSettings({ appearance: chosen, theme: effectiveTheme });
+      } else if (store.state.currentUser?.id) {
+        await api.updateSettings({ appearance: chosen, theme: effectiveTheme });
       }
-      return;
-    }
+    } catch (_) {}
 
-    const optBtn = e.target.closest('#header-theme-menu [data-header-theme-opt]');
-    if (optBtn) {
-      e.preventDefault();
-      e.stopPropagation();
-      const chosen = normalizeAppearance(optBtn.getAttribute('data-header-theme-opt'));
-      const btn = document.getElementById('header-theme-btn');
-      const rect = btn ? btn.getBoundingClientRect() : null;
-      const origin = rect
-        ? { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
-        : { x: e.clientX, y: e.clientY };
-
-      if (menu) menu.classList.add('hidden');
-      if (btn) btn.setAttribute('aria-expanded', 'false');
-
-      const { effectiveTheme } = applyTheme(chosen, { animate: true, origin });
-      updateHeaderThemeUi(chosen);
-
-      const currentSettings = store.state.settings || {};
-      const nextSettings = {
-        ...currentSettings,
-        appearance: chosen,
-        theme: effectiveTheme
-      };
-      store.state.settings = nextSettings;
-
-      const profileDesc = document.getElementById('desc-sheet-appearance');
-      if (profileDesc) {
-        profileDesc.textContent = `${chosen} · Scale: ${nextSettings.fontScale || 'Normal'}`;
-      }
-      document.querySelectorAll('.btn-theme-choice').forEach(b => {
-        const match = b.getAttribute('data-theme') === chosen;
-        b.className = `btn-theme-choice p-2.5 rounded-xl border flex flex-col items-center gap-1 text-xs font-semibold transition-all ${match ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}`;
-      });
-
-      try {
-        if (isLocalMode()) {
-          await localRepo.saveSettings({ appearance: chosen, theme: effectiveTheme });
-        } else if (store.state.currentUser?.id) {
-          await api.updateSettings({ appearance: chosen, theme: effectiveTheme });
-        }
-      } catch (_) {}
-
-      window.dispatchEvent(new CustomEvent('scriptora-theme-changed', {
-        detail: { appearance: chosen, effectiveTheme: resolveEffectiveTheme(chosen) }
-      }));
-      return;
-    }
-
-    if (menu && !menu.classList.contains('hidden') && !e.target.closest('#header-theme-menu')) {
-      menu.classList.add('hidden');
-      const btn = document.getElementById('header-theme-btn');
-      if (btn) btn.setAttribute('aria-expanded', 'false');
-    }
+    window.dispatchEvent(new CustomEvent('scriptora-theme-changed', {
+      detail: { appearance: chosen, effectiveTheme }
+    }));
   });
 
   window.addEventListener('scriptora-theme-changed', (e) => {
@@ -126,12 +109,8 @@ export function renderHeader(sectionTitle = 'Workspace', subtitle = 'Your writin
   const userInitials = store.state.currentUser?.initials || (store.state.currentUser?.displayName || store.state.currentUser?.name || store.state.currentUser?.email || (store.state.dataMode === 'local' ? 'LW' : 'U')).slice(0, 2).toUpperCase();
   const activeAppearance = normalizeAppearance(store.state.settings?.appearance || getStoredAppearance());
   const themeIcon = getThemeIcon(activeAppearance);
-
-  const themeOptions = [
-    { id: 'Light', label: 'Light', icon: 'light_mode' },
-    { id: 'Dark', label: 'Dark', icon: 'dark_mode' },
-    { id: 'System', label: 'System', icon: 'contrast' }
-  ];
+  const themeLabel = getThemeActionLabel(activeAppearance);
+  const isDarkEffective = resolveEffectiveTheme(activeAppearance) === 'dark';
 
   return `
     <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[100] focus:px-3 focus:py-2 focus:rounded-lg focus:bg-blue-600 focus:text-white focus:text-xs focus:font-semibold focus:shadow-md">Skip to main content</a>
@@ -146,26 +125,10 @@ export function renderHeader(sectionTitle = 'Workspace', subtitle = 'Your writin
         </a>
 
         <div class="flex items-center gap-1.5 relative">
-          <!-- Compact Theme Switcher immediately before Notifications -->
-          <div class="relative">
-            <button type="button" id="header-theme-btn" class="anim-theme-btn w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-on-surface hover:bg-slate-100 transition-colors cursor-pointer" aria-label="Theme preference" aria-haspopup="menu" aria-expanded="false" title="Theme: ${activeAppearance}">
-              <span class="material-symbols-outlined text-[20px]" id="header-theme-icon">${themeIcon}</span>
-            </button>
-            <div id="header-theme-menu" role="menu" aria-label="Theme selection" class="hidden absolute right-0 top-11 w-36 bg-white rounded-xl border border-slate-200 shadow-lg py-1 z-50">
-              ${themeOptions.map(opt => {
-                const isActive = activeAppearance === opt.id;
-                return `
-                  <button type="button" role="menuitemradio" aria-checked="${isActive ? 'true' : 'false'}" data-header-theme-opt="${opt.id}" class="w-full px-3 py-2 text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${isActive ? 'bg-blue-50 text-blue-600 font-semibold' : 'text-slate-700 hover:bg-slate-50'}">
-                    <span class="flex items-center gap-2">
-                      <span class="material-symbols-outlined text-[16px]">${opt.icon}</span>
-                      <span>${opt.label}</span>
-                    </span>
-                    <span class="material-symbols-outlined text-[15px] theme-opt-check ${isActive ? '' : 'hidden'}">check</span>
-                  </button>
-                `;
-              }).join('')}
-            </div>
-          </div>
+          <!-- Direct One-Click Light/Dark Theme Toggle -->
+          <button type="button" id="header-theme-btn" class="anim-theme-btn w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-on-surface hover:bg-slate-100 transition-colors cursor-pointer" aria-label="${themeLabel}" aria-pressed="${isDarkEffective ? 'true' : 'false'}" title="${themeLabel}">
+            <span class="material-symbols-outlined text-[20px]" id="header-theme-icon">${themeIcon}</span>
+          </button>
 
           <!-- Notification Bell connecting to /notifications -->
           <a href="/notifications" class="anim-bell-btn relative w-9 h-9 rounded-full flex items-center justify-center text-slate-600 hover:text-on-surface hover:bg-slate-100 transition-colors" aria-label="Notifications" id="header-notif-btn">

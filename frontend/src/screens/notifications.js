@@ -38,11 +38,11 @@ export function renderNotificationsScreen() {
           <!-- Top Meta Bar: Filter Tabs & State Simulator -->
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-1.5">
-              <button class="h-8 px-3 rounded-full bg-slate-900 text-white text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-all" id="filter-all-btn">
+              <button class="h-8 px-3 rounded-full bg-blue-600 text-white text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-all cursor-pointer" id="filter-all-btn">
                 <span>All</span>
                 <span class="px-1.5 py-0.2 rounded-full bg-white/20 text-[10px]" id="badge-all-count">0</span>
               </button>
-              <button class="h-8 px-3 rounded-full bg-slate-100 text-slate-600 hover:text-slate-900 text-xs font-medium flex items-center gap-1.5 transition-all" id="filter-unread-btn">
+              <button class="h-8 px-3 rounded-full bg-slate-100 text-slate-600 hover:text-slate-900 text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer" id="filter-unread-btn">
                 <span>Unread</span>
                 <span class="px-1.5 py-0.2 rounded-full bg-blue-600 text-white text-[10px]" id="badge-unread-count">0</span>
               </button>
@@ -73,7 +73,7 @@ export function renderNotificationsScreen() {
           </div>
 
           <!-- Real-time sync feedback telemetry -->
-          <div class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-100/80 text-slate-600 text-xs">
+          <div class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-100/80 border border-slate-200/70 text-slate-600 text-xs">
             <div class="flex items-center gap-1.5">
               <span class="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse"></span>
               <span class="text-[11px] font-medium">Local Workspace Activity Engine</span>
@@ -233,8 +233,8 @@ export function attachNotificationsEvents(navigate) {
   if (filterAll) {
     filterAll.onclick = () => {
       filter = 'all';
-      filterAll.className = "h-8 px-3 rounded-full bg-slate-900 text-white text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-all";
-      filterUnread.className = "h-8 px-3 rounded-full bg-slate-100 text-slate-600 hover:text-slate-900 text-xs font-medium flex items-center gap-1.5 transition-all";
+      filterAll.className = "h-8 px-3 rounded-full bg-blue-600 text-white text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-all cursor-pointer";
+      filterUnread.className = "h-8 px-3 rounded-full bg-slate-100 text-slate-600 hover:text-slate-900 text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer";
       loadData();
     };
   }
@@ -242,8 +242,8 @@ export function attachNotificationsEvents(navigate) {
   if (filterUnread) {
     filterUnread.onclick = () => {
       filter = 'unread';
-      filterUnread.className = "h-8 px-3 rounded-full bg-slate-900 text-white text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-all";
-      filterAll.className = "h-8 px-3 rounded-full bg-slate-100 text-slate-600 hover:text-slate-900 text-xs font-medium flex items-center gap-1.5 transition-all";
+      filterUnread.className = "h-8 px-3 rounded-full bg-blue-600 text-white text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-all cursor-pointer";
+      filterAll.className = "h-8 px-3 rounded-full bg-slate-100 text-slate-600 hover:text-slate-900 text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer";
       loadData();
     };
   }

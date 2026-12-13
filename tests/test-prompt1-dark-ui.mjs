@@ -191,11 +191,11 @@ try {
   `);
   ok(headerOrderOk, 'Header button order is Theme -> Notifications -> Profile');
 
-  // 3. Switch to Dark via header menu and verify exact palette + persistence across reload
+  // 3. Switch to Dark via one-click header toggle (no dropdown) and verify exact palette + persistence across reload
   await cdp.eval(`document.getElementById('header-theme-btn').click();`);
-  await cdp.waitFor(`!document.getElementById('header-theme-menu')?.classList.contains('hidden')`);
-  await cdp.eval(`document.querySelector('[data-header-theme-opt="Dark"]').click();`);
   await sleep(300);
+  const noDropdownMenu = await cdp.eval(`!document.getElementById('header-theme-menu')`);
+  ok(noDropdownMenu, 'Header theme button is a direct one-click toggle with no dropdown menu');
 
   const darkStyles = await cdp.eval(`
     (() => {
@@ -221,16 +221,33 @@ try {
   const persistedDark = await cdp.eval(`document.documentElement.classList.contains('dark') && localStorage.getItem('scriptora_appearance') === 'Dark'`);
   ok(persistedDark, 'Dark theme persists across page reload');
 
-  // 4. Test System mode with prefers-color-scheme emulation
+  // 4. Test System mode from Profile Appearance settings + prefers-color-scheme emulation + header override
   await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
-  await cdp.eval(`document.getElementById('header-theme-btn').click();`);
-  await cdp.eval(`document.querySelector('[data-header-theme-opt="System"]').click();`);
+  await cdp.eval(`window.scriptoraRouter.navigate('/profile');`);
+  await cdp.waitFor(`Boolean(document.querySelector('[data-sheet="sheet-appearance"]'))`);
+  await cdp.eval(`document.querySelector('[data-sheet="sheet-appearance"]').click();`);
+  await cdp.waitFor(`Boolean(document.querySelector('.btn-theme-choice[data-theme="System"]'))`);
+  await cdp.eval(`
+    document.querySelector('.btn-theme-choice[data-theme="System"]').click();
+    document.getElementById('btn-save-cfg-appearance').click();
+  `);
   await sleep(150);
   const sysLight = await cdp.eval(`!document.documentElement.classList.contains('dark')`);
   await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
   await sleep(150);
   const sysDark = await cdp.eval(`document.documentElement.classList.contains('dark')`);
-  ok(sysLight && sysDark, 'System mode responds live to prefers-color-scheme', JSON.stringify({ sysLight, sysDark }));
+  ok(sysLight && sysDark, 'System mode from Profile responds live to prefers-color-scheme', JSON.stringify({ sysLight, sysDark }));
+
+  // Header toggle while System (currently Dark) is active switches to Light and persists Light
+  await cdp.eval(`document.getElementById('header-theme-btn').click();`);
+  await sleep(250);
+  const toggledFromSys = await cdp.eval(`!document.documentElement.classList.contains('dark') && localStorage.getItem('scriptora_appearance') === 'Light'`);
+  ok(toggledFromSys, 'Header toggle while System is active switches to opposite explicit theme (Light)');
+  // Switch back to Dark for Editor test below
+  await cdp.eval(`document.getElementById('header-theme-btn').click();`);
+  await sleep(300);
+  await cdp.send('Page.navigate', { url: `http://127.0.0.1:${FRONTEND_PORT}/Scriptora/workspace` });
+  await cdp.waitFor(`Boolean(document.getElementById('btn-new-screenplay-card'))`);
 
   // 5. Create screenplay, open Editor in Dark mode, verify white paper + selection toolbar
   await cdp.eval(`document.getElementById('btn-new-screenplay-card').click();`);

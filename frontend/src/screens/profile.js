@@ -750,11 +750,11 @@ export function renderProfileScreen(fromParam = null, scriptParam = null) {
               <span class="text-[11px] font-semibold text-slate-600">Theme Preference</span>
               <div class="grid grid-cols-3 gap-2">
                 ${[
-                  { id: 'Light', label: 'Light', icon: 'light_mode' },
-                  { id: 'Dark', label: 'Dark', icon: 'dark_mode' },
-                  { id: 'System', label: 'System', icon: 'devices' }
+                  { id: 'Light', label: 'Light', icon: 'light_mode', title: 'Always use Light theme' },
+                  { id: 'Dark', label: 'Dark', icon: 'dark_mode', title: 'Always use Dark theme' },
+                  { id: 'System', label: 'System (Default)', icon: 'devices', title: 'Follow system theme' }
                 ].map(t => `
-                  <button type="button" class="btn-theme-choice p-2.5 rounded-xl border flex flex-col items-center gap-1 text-xs font-semibold transition-all ${settings.appearance === t.id ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}" data-theme="${t.id}">
+                  <button type="button" title="${t.title}" class="btn-theme-choice p-2.5 rounded-xl border flex flex-col items-center gap-1 text-[11px] sm:text-xs font-semibold transition-all text-center leading-tight ${settings.appearance === t.id ? 'border-blue-600 bg-blue-50 text-blue-700' : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'}" data-theme="${t.id}">
                     <span class="material-symbols-outlined text-[18px]">${t.icon}</span>
                     <span>${t.label}</span>
                   </button>
@@ -1161,6 +1161,11 @@ export function attachProfileEvents(navigate, fromParam = null, scriptParam = nu
 
   // 3. Save Appearance Settings
   let selectedTheme = normalizeAppearance(store.state.settings?.appearance || 'Light');
+  window.addEventListener('scriptora-theme-changed', (ev) => {
+    if (ev?.detail?.appearance) {
+      selectedTheme = normalizeAppearance(ev.detail.appearance);
+    }
+  });
   document.querySelectorAll('.btn-theme-choice').forEach(btn => {
     btn.onclick = () => {
       selectedTheme = normalizeAppearance(btn.getAttribute('data-theme'));
