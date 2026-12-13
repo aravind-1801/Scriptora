@@ -83,6 +83,30 @@ async function bootstrap() {
       });
     });
 
+    // Lightweight privacy-safe Core Web Vitals observer (zero PII / screenplay data)
+    if (typeof PerformanceObserver === 'function') {
+      try {
+        const lcpObs = new PerformanceObserver((list) => {
+          const entries = list.getEntries();
+          const last = entries[entries.length - 1];
+          if (last) {
+            recordDiagnostic({ module: 'perf', operation: 'web_vital_lcp', outcome: 'measured', durationMs: Math.round(last.startTime) });
+          }
+        });
+        lcpObs.observe({ type: 'largest-contentful-paint', buffered: true });
+      } catch (_) {}
+      try {
+        let clsScore = 0;
+        const clsObs = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            if (!entry.hadRecentInput) clsScore += entry.value;
+          }
+          recordDiagnostic({ module: 'perf', operation: 'web_vital_cls', outcome: 'measured', detail: String(Number(clsScore.toFixed(4))) });
+        });
+        clsObs.observe({ type: 'layout-shift', buffered: true });
+      } catch (_) {}
+    }
+
     console.log(`Scriptora initialized in ${isLocalMode() ? 'local-first (IndexedDB)' : 'cloud'} mode.`);
   } catch (err) {
     console.error("Scriptora bootstrap failed:", err);

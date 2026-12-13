@@ -5,6 +5,7 @@ import { store } from '../../state/store.js';
 import * as api from '../../services/api.js';
 import { showToast } from '../../components/toast.js';
 import { exportBreakdownPdf } from '../../services/pdfExport.js';
+import { prepareExportPayload, exportClientPdf, exportClientCsv } from '../../utils/exportClient.js';
 import { openModal, closeModal } from '../../utils/popupPosition.js';
 import { mountProductionRecycleBin } from '../../components/productionRecycleBinModal.js';
 import { renderRecycleBinIcon } from '../../utils/recycleBinInteractions.js';
@@ -18,6 +19,7 @@ const CATEGORY_CONFIG = {
   'Stunts': { icon: 'sports_kabaddi' },
   'Costumes': { icon: 'checkroom' },
   'Vehicles': { icon: 'commute' },
+  'Animals': { icon: 'pets' },
   'Sound': { icon: 'music_note' },
   'Hair & Makeup': { icon: 'face' }
 };
@@ -52,9 +54,13 @@ export function renderBreakdownScreen(fromParam = null, scriptParam = null) {
               <span class="hidden sm:inline">Recycle Bin</span>
               <span id="breakdown-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
             </button>
-            <button id="btn-export-breakdown-pdf" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Export genuine Script Breakdown Report PDF">
+            <button id="btn-auto-extract-breakdown" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Extract Cast, Locations, Props, Vehicles, Costumes, FX & Animals deterministically from active screenplay (marks unconfirmed items Needs Review)">
+              <span class="material-symbols-outlined text-[16px]">auto_fix_high</span>
+              <span class="hidden sm:inline">Auto-Extract</span>
+            </button>
+            <button id="btn-export-breakdown-pdf" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Open Production Export Center (PDF & CSV)">
               <span class="material-symbols-outlined text-[16px]">download</span>
-              <span class="hidden sm:inline">Export PDF</span>
+              <span class="hidden sm:inline">Export Center</span>
             </button>
             <button id="btn-add-element" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-2xs transition-all cursor-pointer">
               <span class="material-symbols-outlined text-[16px]">add</span>
@@ -139,6 +145,10 @@ export function renderBreakdownScreen(fromParam = null, scriptParam = null) {
             <button class="cat-btn px-1 py-1.5 rounded-lg font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 inline-flex flex-col items-center justify-center gap-0.5 cursor-pointer shrink-0 h-[44px] w-[68px] overflow-hidden" data-cat="Vehicles">
               <span class="material-symbols-outlined text-[14px] text-slate-400 leading-none">commute</span>
               <span class="text-[9px] text-center leading-tight w-full px-0.5">Vehicles</span>
+            </button>
+            <button class="cat-btn px-1 py-1.5 rounded-lg font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 inline-flex flex-col items-center justify-center gap-0.5 cursor-pointer shrink-0 h-[44px] w-[68px] overflow-hidden" data-cat="Animals">
+              <span class="material-symbols-outlined text-[14px] text-slate-400 leading-none">pets</span>
+              <span class="text-[9px] text-center leading-tight w-full px-0.5">Animals</span>
             </button>
           </div>
         </div>
@@ -1208,20 +1218,116 @@ export async function attachBreakdownEvents(navigate, fromParam = null, scriptPa
     };
   }
 
+  const autoExtractBtn = document.getElementById('btn-auto-extract-breakdown');
+  if (autoExtractBtn) {
+    autoExtractBtn.onclick = async () => {
+      try {
+        autoExtractBtn.disabled = true;
+        const res = await api.autoExtractProductionBreakdown(scriptId, { apply: true });
+        showToast(`Deterministic extraction: ${res.addedCount || 0} added (Needs Review), ${res.preservedConfirmedCount || 0} confirmed preserved`);
+        renderList();
+      } catch (err) {
+        console.error(err);
+        showToast(err?.message || 'Auto-extract failed', 'error');
+      } finally {
+        autoExtractBtn.disabled = false;
+      }
+    };
+  }
+
   const exportBreakdownBtn = document.getElementById('btn-export-breakdown-pdf');
   if (exportBreakdownBtn) {
     exportBreakdownBtn.onclick = async () => {
       try {
-        const list = await api.getProductionBreakdown(scriptId, currentCategory, currentScene);
-        const activeScript = store.state.scripts?.find(s => s.id === scriptId) || store.state.activeScript;
-        exportBreakdownPdf(list, {
-          title: activeScript?.title || 'Screenplay',
-          draft: activeScript?.draft || 'Draft 1.0'
-        });
-        showToast(`Exported Breakdown Report (${list.length} elements) PDF`);
+        const list = await api.getProductionBreakdown(scriptId, null, null);
+        const activeScript = store.state.scripts?.find(s => s.id === scriptId) || store.state.activeScript || { id: scriptId, title: 'Screenplay', draft: 'Draft 1.0' };
+        const payload = prepareExportPayload(activeScript, list);
+
+        const modalHtml = `
+          <div id="export-center-modal" class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-5 flex flex-col gap-4">
+              <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div>
+                  <h3 class="font-heading font-bold text-base text-slate-900">Production Export Center</h3>
+                  <p class="text-[11px] text-slate-500">${payload.script.title} · ${payload.scenes.length} scenes · ${payload.breakdown.length} elements</p>
+                </div>
+                <button id="btn-close-export-center" class="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer" aria-label="Close Export Center">
+                  <span class="material-symbols-outlined text-[18px]">close</span>
+                </button>
+              </div>
+              ${payload.isPartial ? `<div class="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">Partial analysis: ${payload.scenes.length === 0 ? 'screenplay has 0 parsed scenes' : 'using deterministic auto-extraction preview'}. Unconfirmed items remain marked <strong>Needs Review</strong> (${payload.needsReviewCount}).</div>` : ''}
+              <div class="flex flex-col gap-2">
+                <label class="text-xs font-semibold text-slate-700" for="export-format-select">Format</label>
+                <select id="export-format-select" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white text-slate-800">
+                  <option value="pdf">PDF (Multi-page Branded Vector Report)</option>
+                  <option value="csv">CSV (UTF-8 Spreadsheet)</option>
+                </select>
+                <label class="text-xs font-semibold text-slate-700 mt-1" for="export-type-select">Export View</label>
+                <select id="export-type-select" class="px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white text-slate-800">
+                  <option value="complete_breakdown">Complete Production Breakdown</option>
+                  <option value="scene_breakdown">Scene-by-Scene Breakdown</option>
+                  <option value="cast_list">Cast List</option>
+                  <option value="location_list">Location List</option>
+                  <option value="props_elements">Props &amp; Production Elements</option>
+                  <option value="needs_review">Needs Review Items (${payload.needsReviewCount})</option>
+                  <option value="lint_report">Screenplay Lint Report (${payload.lintFindings.length})</option>
+                </select>
+              </div>
+              <div id="export-preview-note" class="text-[11px] text-slate-500 bg-slate-50 rounded-xl p-2.5 border border-slate-100">
+                Includes scene references, source snippets, and Needs Review status.
+              </div>
+              <div class="flex items-center justify-end gap-2 pt-1">
+                <button id="btn-cancel-export-center" class="px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer">Cancel</button>
+                <button id="btn-run-export-center" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">Download Export</button>
+              </div>
+            </div>
+          </div>
+        `;
+        const wrap = document.createElement('div');
+        wrap.innerHTML = modalHtml;
+        const overlay = wrap.firstElementChild;
+        openModal(overlay);
+
+        const fmtEl = overlay.querySelector('#export-format-select');
+        const typeEl = overlay.querySelector('#export-type-select');
+        const pdfOpts = `
+          <option value="complete_breakdown">Complete Production Breakdown</option>
+          <option value="scene_breakdown">Scene-by-Scene Breakdown</option>
+          <option value="cast_list">Cast List</option>
+          <option value="location_list">Location List</option>
+          <option value="props_elements">Props &amp; Production Elements</option>
+          <option value="needs_review">Needs Review Items (${payload.needsReviewCount})</option>
+          <option value="lint_report">Screenplay Lint Report (${payload.lintFindings.length})</option>
+        `;
+        const csvOpts = `
+          <option value="scene_breakdown">Scene Breakdown (CSV)</option>
+          <option value="cast_breakdown">Cast Breakdown (CSV)</option>
+          <option value="location_breakdown">Location Breakdown (CSV)</option>
+          <option value="props_elements">Props &amp; Elements (CSV)</option>
+        `;
+        fmtEl.onchange = () => {
+          typeEl.innerHTML = fmtEl.value === 'csv' ? csvOpts : pdfOpts;
+        };
+
+        const close = () => {
+          closeModal(overlay);
+          overlay.remove();
+        };
+        overlay.querySelector('#btn-close-export-center').onclick = close;
+        overlay.querySelector('#btn-cancel-export-center').onclick = close;
+        overlay.querySelector('#btn-run-export-center').onclick = () => {
+          if (fmtEl.value === 'csv') {
+            exportClientCsv(payload, typeEl.value);
+            showToast('Exported CSV breakdown');
+          } else {
+            exportClientPdf(payload, typeEl.value);
+            showToast('Exported PDF report');
+          }
+          close();
+        };
       } catch (err) {
         console.error(err);
-        showToast('Failed to export breakdown PDF');
+        showToast('Failed to open Export Center');
       }
     };
   }

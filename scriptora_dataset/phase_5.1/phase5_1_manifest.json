@@ -1,0 +1,109 @@
+{
+  "phase": "5.1",
+  "title": "SCRIPTORA Commercial ML Productization Architecture",
+  "mode": "DESIGN_ONLY_NO_TRAINING_NO_CODE_CHANGES",
+  "generated_at_utc": "2026-12-08T04:46:48.333010+00:00",
+  "artifact_count_including_manifest": 12,
+  "research_assets_status": "PRESERVED_RESEARCH_ONLY_NOT_CLEARED_FOR_COMMERCIAL_USE",
+  "partition_bucket_counts": {
+    "1_COMMERCIAL_TRAINING_ELIGIBLE": 2,
+    "2_COMMERCIAL_EVALUATION_ONLY": 3,
+    "3_NON_COMMERCIAL_RESEARCH_DATA": 10,
+    "4_RESEARCH_ONLY_DATA": 6,
+    "5_PENDING_PERMISSION": 9,
+    "6_UNVERIFIED_SOURCES": 5,
+    "7_EXCLUDED_SOURCES": 26
+  },
+  "eligibility_state_counts": {
+    "EXCLUDED": 26,
+    "NON_COMMERCIAL_ONLY": 10,
+    "PENDING_PERMISSION": 9,
+    "RESEARCH_ONLY": 6,
+    "UNVERIFIED": 5,
+    "VERIFIED_COMMERCIAL": 5
+  },
+  "module_readiness_counts": {
+    "Ready for rule-based implementation": 10,
+    "Ready for rule-based implementation (lexical state) / Requires future model (semantic contradiction)": 1,
+    "Ready for rule-based implementation (name normalization) / Requires additional commercial data (pronoun coref)": 1,
+    "Requires a future model": 1,
+    "Requires a future model (Text LLM integration)": 1,
+    "Requires additional commercial data": 4,
+    "Requires expert annotation": 1
+  },
+  "csv_summary": {
+    "commercial_dataset_eligibility_matrix.csv": {
+      "rows": 61,
+      "cols": 13
+    },
+    "ml_module_readiness_matrix.csv": {
+      "rows": 19,
+      "cols": 9
+    },
+    "model_development_roadmap.csv": {
+      "rows": 14,
+      "cols": 10
+    },
+    "phase5_1_risk_and_dependency_register.csv": {
+      "rows": 10,
+      "cols": 8
+    }
+  },
+  "artifacts": [
+    {
+      "file": "current_application_architecture.md",
+      "bytes": 7521,
+      "sha256": "1def3ad840966d84a2579fc72e1459df684749301db0805cbdc4a365f7491e75"
+    },
+    {
+      "file": "commercial_dataset_eligibility_matrix.csv",
+      "bytes": 25970,
+      "sha256": "34ca49c2a5261c8b58df2ba0e4c29fa7281eba04b17944263a604564841e09e4"
+    },
+    {
+      "file": "ml_module_readiness_matrix.csv",
+      "bytes": 8262,
+      "sha256": "b788f66d596ca1532bd048eae4e56e7c9fb2688825b08a501a57c8bcbe523cfc"
+    },
+    {
+      "file": "commercial_ml_pipeline_design.md",
+      "bytes": 8451,
+      "sha256": "7c1109d8d5dee072a40837b6c2df5a5a0f5a5218092ed7d26468938a217e6c35"
+    },
+    {
+      "file": "production_inference_architecture.md",
+      "bytes": 8133,
+      "sha256": "fb16b94e66c08d19f7ac548674ad542ea6ec749576cee22f074eb145ae2e5344"
+    },
+    {
+      "file": "api_contract_proposal.md",
+      "bytes": 7394,
+      "sha256": "ce87ee035a60e8e685d8fbf0c9d33dbe6a980bd33542aa0c1d0e1470884b452c"
+    },
+    {
+      "file": "model_development_roadmap.csv",
+      "bytes": 5800,
+      "sha256": "92d03c0a3526dc1a5c36c62132a32e1057b0972789b32c79cf9150f456fde596"
+    },
+    {
+      "file": "research_to_product_boundary.md",
+      "bytes": 6419,
+      "sha256": "ebe60c756efd3ca5c2af7598b1a325682ea9b6d4a60de41f21eb01ead0ad874d"
+    },
+    {
+      "file": "phase5_1_risk_and_dependency_register.csv",
+      "bytes": 4521,
+      "sha256": "be8035d7f057a94260a018d2375ebf10be84984e0c6cb7efc7f21c38101a73ae"
+    },
+    {
+      "file": "phase5_1_recommendations.md",
+      "bytes": 5553,
+      "sha256": "5b30fa2c5ab9700d7fc5a03dcf1bdcc8a89f89e664c89bd52629dfb6fd7b3f19"
+    },
+    {
+      "file": "phase5_1_productization_architecture_report.md",
+      "bytes": 12267,
+      "sha256": "936f0d7271b4283f54136db2af3fd450689d905a3d2c7cc2fb18b674daaa0d98"
+    }
+  ]
+}

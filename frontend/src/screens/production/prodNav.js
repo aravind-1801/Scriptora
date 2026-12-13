@@ -42,6 +42,7 @@ export function getBackLabelFromUrl(url) {
   if (clean.includes('/schedule') || clean.includes('/stripboard')) return 'Schedule';
   if (clean.includes('/scenes') || clean.includes('/scene-hub')) return 'Scenes';
   if (clean.includes('/breakdown')) return 'Breakdown';
+  if (clean.includes('/planning')) return 'Beat Planning';
   if (clean.includes('/call-sheets')) return 'Call Sheets';
   if (clean.includes('/dialogue-sides') || clean.includes('/sides')) return 'Sides';
   if (clean.includes('/documents')) return 'Documents';

@@ -7,23 +7,36 @@ import { renderBottomNav, updateBottomNav } from './components/bottomNav.js';
 import { renderAuthScreen, attachAuthEvents } from './screens/auth.js';
 import { renderWelcomeScreen, attachWelcomeEvents } from './screens/welcome.js';
 import { renderWorkspaceScreen, attachWorkspaceEvents } from './screens/workspace.js';
-import { renderEditorScreen, attachEditorEvents } from './screens/editor.js';
-import { renderIntelligenceSelectorScreen, attachIntelligenceSelectorEvents } from './screens/intelligenceSelector.js';
-import { renderIntelligenceContextScreen, attachIntelligenceContextEvents } from './screens/intelligenceContext.js';
-import { renderIntelligenceDashboardScreen, attachIntelligenceDashboardEvents } from './screens/intelligenceDashboard.js';
-import { renderIndividualAnalysisSelectorScreen, attachIndividualAnalysisSelectorEvents } from './screens/individualAnalysisSelector.js';
-import { renderIndividualAnalysisScreen, attachIndividualAnalysisEvents } from './screens/individualAnalysis.js';
-import { renderProfileScreen, attachProfileEvents } from './screens/profile.js';
-import { renderCollaboratorsScreen, attachCollaboratorsEvents } from './screens/collaborators.js';
-import { renderNotificationsScreen, attachNotificationsEvents } from './screens/notifications.js';
-import { renderProductionScreen, attachProductionEvents } from './screens/production.js';
-import { renderAiChatScreen, attachAiChatEvents } from './screens/aiChat.js';
-import { renderBreakdownScreen, attachBreakdownEvents } from './screens/production/breakdown.js';
-import { renderCallSheetsScreen, attachCallSheetsEvents } from './screens/production/callSheets.js';
-import { renderDialogueSidesScreen, attachDialogueSidesEvents } from './screens/production/dialogueSides.js';
-import { renderScheduleScreen, attachScheduleEvents } from './screens/production/schedule.js';
-import { renderStoryboardScreen, attachStoryboardEvents } from './screens/production/storyboard.js';
 import { unlockBodyScroll, closeModal, pruneDetachedModals } from './utils/popupPosition.js';
+
+const routeModuleCache = new Map();
+const ROUTE_LOADERS = {
+  editor: () => import('./screens/editor.js'),
+  intelSelect: () => import('./screens/intelligenceSelector.js'),
+  intelContext: () => import('./screens/intelligenceContext.js'),
+  intelDash: () => import('./screens/intelligenceDashboard.js'),
+  indSelect: () => import('./screens/individualAnalysisSelector.js'),
+  indAnalysis: () => import('./screens/individualAnalysis.js'),
+  profile: () => import('./screens/profile.js'),
+  collaborators: () => import('./screens/collaborators.js'),
+  notifications: () => import('./screens/notifications.js'),
+  production: () => import('./screens/production.js'),
+  aiChat: () => import('./screens/aiChat.js'),
+  breakdown: () => import('./screens/production/breakdown.js'),
+  planning: () => import('./screens/production/planning.js'),
+  legal: () => import('./screens/legal.js'),
+  callSheets: () => import('./screens/production/callSheets.js'),
+  dialogueSides: () => import('./screens/production/dialogueSides.js'),
+  schedule: () => import('./screens/production/schedule.js'),
+  storyboard: () => import('./screens/production/storyboard.js')
+};
+
+async function loadRouteModule(key) {
+  if (routeModuleCache.has(key)) return routeModuleCache.get(key);
+  const mod = await ROUTE_LOADERS[key]();
+  routeModuleCache.set(key, mod);
+  return mod;
+}
 
 
 class Router {
@@ -38,6 +51,22 @@ class Router {
     this.historyIndex = 0;
     this.activeModuleController = null;
     this.moduleCleanups = [];
+    this._resolveGeneration = 0;
+  }
+
+  renderChunkSkeleton(activeTab = 'workspace', sectionTitle = 'Loading') {
+    const html = `
+      ${renderHeader(sectionTitle, '')}
+      <main class="flex-1 flex flex-col relative w-full pt-16 pb-20 bg-surface">
+        <div class="w-full max-w-2xl mx-auto px-4 pt-4 space-y-4 animate-pulse">
+          <div class="h-7 w-40 rounded-lg bg-slate-200/70"></div>
+          <div class="h-28 w-full rounded-2xl bg-slate-200/60"></div>
+          <div class="h-20 w-full rounded-xl bg-slate-200/50"></div>
+        </div>
+      </main>
+      ${renderBottomNav(activeTab)}
+    `;
+    if (this.appEl) this.appEl.innerHTML = html;
   }
 
   registerCleanup(fn) {
@@ -145,6 +174,7 @@ class Router {
     if (norm === '/production') return 'Production';
     if (norm.startsWith('/production/schedule')) return 'Schedule';
     if (norm.startsWith('/production/breakdown')) return 'Breakdown';
+    if (norm.startsWith('/production/planning')) return 'Beat Planning';
     if (norm.startsWith('/production/call-sheets')) return 'Call Sheets';
     if (norm.startsWith('/production/dialogue-sides')) return 'Dialogue Sides';
     if (norm.startsWith('/production/storyboard')) return 'Storyboard';
@@ -154,6 +184,8 @@ class Router {
     if (norm === '/intelligence/dashboard') return 'Analysis';
     if (norm.startsWith('/intelligence/analysis')) return 'Vectors';
     if (norm === '/profile') return 'Profile';
+    if (norm === '/privacy') return 'Privacy Policy';
+    if (norm === '/terms') return 'Terms of Service';
     if (norm === '/profile/collaborators') return 'Collaborators';
     if (norm === '/notifications') return 'Notifications';
     if (norm === '/chat') return 'AI Chat';
@@ -414,7 +446,16 @@ class Router {
     this.resolve(cleanPath);
   }
 
-  resolve(fullPath) {
+  async resolve(fullPath) {
+    const resolveGen = ++this._resolveGeneration;
+    const isStaleResolve = () => resolveGen !== this._resolveGeneration;
+    const loadLazy = async (key, skeletonTab, skeletonTitle) => {
+      if (!routeModuleCache.has(key) && this.appEl) {
+        this.renderChunkSkeleton(skeletonTab, skeletonTitle);
+      }
+      const mod = await loadRouteModule(key);
+      return isStaleResolve() ? null : mod;
+    };
     const firstQ = fullPath.indexOf('?');
     const pathPart = firstQ === -1 ? fullPath : fullPath.slice(0, firstQ);
     const queryPart = firstQ === -1 ? '' : fullPath.slice(firstQ + 1);
@@ -454,12 +495,14 @@ class Router {
     const isAuth = isResolved && (localMode
       ? hasLocalAuthenticatedSessionSync()
       : (isSessionUsableStatus(store.state.authStatus) && Boolean(store.state.currentUser?.id)));
-    const publicPaths = ['/welcome', '/auth'];
+    const publicPaths = ['/welcome', '/auth', '/privacy', '/terms'];
 
     if (!isAuth && !publicPaths.includes(path)) {
       this.navigate('/auth', true);
       return;
     }
+
+    const isOnboardingPending = !localMode && isAuth && store.state.currentUser?.onboardingCompleted === false;
 
     if (isAuth && path === '/auth') {
       this.navigate('/workspace', true);
@@ -469,7 +512,7 @@ class Router {
     // Match routes
     if (path === '/') {
       if (isAuth) {
-        this.navigate('/workspace', true);
+        this.navigate(isOnboardingPending ? '/welcome' : '/workspace', true);
       } else {
         this.navigate('/auth', true);
       }
@@ -477,6 +520,14 @@ class Router {
     }
 
     if (path === '/welcome') {
+      if (!localMode && !isAuth) {
+        this.navigate('/auth', true);
+        return;
+      }
+      if (!localMode && isAuth && !isOnboardingPending) {
+        this.navigate('/workspace', true);
+        return;
+      }
       this.render(renderWelcomeScreen(), () => attachWelcomeEvents(this.navigate.bind(this)), { isPublic: true });
       return;
     }
@@ -511,9 +562,11 @@ class Router {
       const targetScene = query.get('scene');
       store.selectScript(scriptId);
       const currentScript = store.state.scripts?.find(s => s.id === scriptId) || { title: 'Untitled Screenplay' };
+      const mod = await loadLazy('editor', 'workspace', 'Editor');
+      if (!mod) return;
       this.render(
-        renderEditorScreen(scriptId, targetScene),
-        () => attachEditorEvents(scriptId, this.navigate.bind(this)),
+        mod.renderEditorScreen(scriptId, targetScene),
+        () => mod.attachEditorEvents(scriptId, this.navigate.bind(this)),
         { activeTab: 'workspace', sectionTitle: 'Editor', subtitle: currentScript.title || 'Screenplay Studio', hideHeader: true, hideNav: true }
       );
       return;
@@ -521,36 +574,44 @@ class Router {
 
     // Strict Intelligence flow: /intelligence ALWAYS enters at Script Selector
     if (path === '/intelligence' || path === '/intelligence/select') {
+      const mod = await loadLazy('intelSelect', 'intelligence', 'Intelligence');
+      if (!mod) return;
       this.render(
-        renderIntelligenceSelectorScreen(),
-        () => attachIntelligenceSelectorEvents(this.navigate.bind(this)),
+        mod.renderIntelligenceSelectorScreen(),
+        () => mod.attachIntelligenceSelectorEvents(this.navigate.bind(this)),
         { activeTab: 'intelligence', sectionTitle: 'Intelligence', subtitle: 'Script Selector' }
       );
       return;
     }
 
     if (path === '/intelligence/context') {
+      const mod = await loadLazy('intelContext', 'intelligence', 'Intelligence');
+      if (!mod) return;
       this.render(
-        renderIntelligenceContextScreen(),
-        () => attachIntelligenceContextEvents(this.navigate.bind(this)),
+        mod.renderIntelligenceContextScreen(),
+        () => mod.attachIntelligenceContextEvents(this.navigate.bind(this)),
         { activeTab: 'intelligence', sectionTitle: 'Intelligence', subtitle: 'Context Calibration' }
       );
       return;
     }
 
     if (path === '/intelligence/dashboard' || path === '/intelligence/overview') {
+      const mod = await loadLazy('intelDash', 'intelligence', 'Intelligence');
+      if (!mod) return;
       this.render(
-        renderIntelligenceDashboardScreen(),
-        () => attachIntelligenceDashboardEvents(this.navigate.bind(this)),
+        mod.renderIntelligenceDashboardScreen(),
+        () => mod.attachIntelligenceDashboardEvents(this.navigate.bind(this)),
         { activeTab: 'intelligence', sectionTitle: 'Intelligence', subtitle: 'Script Analysis' }
       );
       return;
     }
 
     if (path === '/intelligence/analysis' || path === '/intelligence/analysis/select') {
+      const mod = await loadLazy('indSelect', 'intelligence', 'Intelligence');
+      if (!mod) return;
       this.render(
-        renderIndividualAnalysisSelectorScreen(),
-        () => attachIndividualAnalysisSelectorEvents(this.navigate.bind(this)),
+        mod.renderIndividualAnalysisSelectorScreen(),
+        () => mod.attachIndividualAnalysisSelectorEvents(this.navigate.bind(this)),
         { activeTab: 'intelligence', sectionTitle: 'Intelligence', subtitle: 'Analyse Individually' }
       );
       return;
@@ -560,10 +621,24 @@ class Router {
       const type = path.split('/')[3] || 'pacing';
       const fromParam = query.get('from');
       const scriptParam = query.get('scriptId');
+      const mod = await loadLazy('indAnalysis', 'intelligence', 'Intelligence');
+      if (!mod) return;
       this.render(
-        renderIndividualAnalysisScreen(type, fromParam, scriptParam),
-        () => attachIndividualAnalysisEvents(type, this.navigate.bind(this), fromParam, scriptParam),
+        mod.renderIndividualAnalysisScreen(type, fromParam, scriptParam),
+        () => mod.attachIndividualAnalysisEvents(type, this.navigate.bind(this), fromParam, scriptParam),
         { activeTab: 'intelligence', sectionTitle: 'Intelligence', subtitle: 'Vector Analysis' }
+      );
+      return;
+    }
+
+    if (path === '/privacy' || path === '/terms') {
+      const mode = path === '/terms' ? 'terms' : 'privacy';
+      const mod = await loadLazy('legal', 'profile', 'Legal');
+      if (!mod) return;
+      this.render(
+        mod.renderLegalScreen(mode),
+        () => mod.attachLegalEvents(this.navigate.bind(this)),
+        { activeTab: 'profile', sectionTitle: 'Legal', subtitle: mode === 'terms' ? 'Terms of Service' : 'Privacy Policy' }
       );
       return;
     }
@@ -571,9 +646,11 @@ class Router {
     if (path === '/profile') {
       const fromParam = query.get('from');
       const scriptParam = query.get('scriptId');
+      const mod = await loadLazy('profile', 'profile', 'Profile');
+      if (!mod) return;
       this.render(
-        renderProfileScreen(fromParam, scriptParam),
-        () => attachProfileEvents(this.navigate.bind(this), fromParam, scriptParam),
+        mod.renderProfileScreen(fromParam, scriptParam),
+        () => mod.attachProfileEvents(this.navigate.bind(this), fromParam, scriptParam),
         { activeTab: 'profile', sectionTitle: 'Profile', subtitle: 'Account & preferences.' }
       );
       return;
@@ -582,18 +659,22 @@ class Router {
     if (path === '/profile/collaborators') {
       const fromParam = query.get('from');
       const scriptParam = query.get('scriptId');
+      const mod = await loadLazy('collaborators', 'profile', 'Collaborators');
+      if (!mod) return;
       this.render(
-        renderCollaboratorsScreen(fromParam, scriptParam),
-        () => attachCollaboratorsEvents(this.navigate.bind(this), fromParam, scriptParam),
+        mod.renderCollaboratorsScreen(fromParam, scriptParam),
+        () => mod.attachCollaboratorsEvents(this.navigate.bind(this), fromParam, scriptParam),
         { activeTab: 'profile', sectionTitle: 'Profile', subtitle: 'Collaborators' }
       );
       return;
     }
 
     if (path === '/notifications') {
+      const mod = await loadLazy('notifications', 'workspace', 'Notifications');
+      if (!mod) return;
       this.render(
-        renderNotificationsScreen(),
-        () => attachNotificationsEvents(this.navigate.bind(this)),
+        mod.renderNotificationsScreen(),
+        () => mod.attachNotificationsEvents(this.navigate.bind(this)),
         { activeTab: 'workspace', sectionTitle: 'Notifications', subtitle: 'Activity Stream' }
       );
       return;
@@ -603,10 +684,26 @@ class Router {
     if (path === '/production' || path === '/pre-production') {
       const fromParam = query.get('from');
       const scriptParam = query.get('scriptId');
+      const mod = await loadLazy('production', 'production', 'Pre-Production');
+      if (!mod) return;
       this.render(
-        renderProductionScreen(fromParam, scriptParam),
-        () => attachProductionEvents(this.navigate.bind(this), fromParam, scriptParam),
+        mod.renderProductionScreen(fromParam, scriptParam),
+        () => mod.attachProductionEvents(this.navigate.bind(this), fromParam, scriptParam),
         { activeTab: 'production', sectionTitle: 'Pre-Production', subtitle: 'Production Workspace & Tools' }
+      );
+      return;
+    }
+
+    // 4.0 Beat Sheets & Index-Card Planning Screen
+    if (path === '/production/planning') {
+      const fromParam = query.get('from');
+      const scriptParam = query.get('scriptId');
+      const mod = await loadLazy('planning', 'production', 'Planning');
+      if (!mod) return;
+      this.render(
+        mod.renderPlanningScreen(fromParam, scriptParam),
+        () => mod.attachPlanningEvents(this.navigate.bind(this), fromParam, scriptParam),
+        { activeTab: 'production', sectionTitle: 'Planning', subtitle: 'Beat Sheets & Index Cards' }
       );
       return;
     }
@@ -615,9 +712,11 @@ class Router {
     if (path === '/production/breakdown') {
       const fromParam = query.get('from');
       const scriptParam = query.get('scriptId');
+      const mod = await loadLazy('breakdown', 'production', 'Pre-Production');
+      if (!mod) return;
       this.render(
-        renderBreakdownScreen(fromParam, scriptParam),
-        () => attachBreakdownEvents(this.navigate.bind(this), fromParam, scriptParam),
+        mod.renderBreakdownScreen(fromParam, scriptParam),
+        () => mod.attachBreakdownEvents(this.navigate.bind(this), fromParam, scriptParam),
         { activeTab: 'production', sectionTitle: 'Pre-Production', subtitle: 'Script Breakdown Workspace' }
       );
       return;
@@ -642,9 +741,11 @@ class Router {
       const fromParam = query.get('from');
       const scriptParam = query.get('scriptId');
       const csId = callSheetMatch[1] || query.get('csId');
+      const mod = await loadLazy('callSheets', 'production', 'Pre-Production');
+      if (!mod) return;
       this.render(
-        renderCallSheetsScreen(fromParam, scriptParam, csId),
-        (lifecycle) => attachCallSheetsEvents(this.navigate.bind(this), fromParam, scriptParam, csId, lifecycle),
+        mod.renderCallSheetsScreen(fromParam, scriptParam, csId),
+        (lifecycle) => mod.attachCallSheetsEvents(this.navigate.bind(this), fromParam, scriptParam, csId, lifecycle),
         { activeTab: 'production', sectionTitle: 'Pre-Production', subtitle: csId ? 'Call Sheet Inspector' : 'Call Sheets Workspace' }
       );
       return;
@@ -654,9 +755,11 @@ class Router {
     if (path === '/production/dialogue-sides' || path === '/production/dialogue-sheets' || path === '/production/sides') {
       const fromParam = query.get('from');
       const scriptParam = query.get('scriptId');
+      const mod = await loadLazy('dialogueSides', 'production', 'Pre-Production');
+      if (!mod) return;
       this.render(
-        renderDialogueSidesScreen(fromParam, scriptParam),
-        (lifecycle) => attachDialogueSidesEvents(this.navigate.bind(this), fromParam, scriptParam, lifecycle),
+        mod.renderDialogueSidesScreen(fromParam, scriptParam),
+        (lifecycle) => mod.attachDialogueSidesEvents(this.navigate.bind(this), fromParam, scriptParam, lifecycle),
         { activeTab: 'production', sectionTitle: 'Pre-Production', subtitle: 'Dialogue Sheets & Actor Sides' }
       );
       return;
@@ -666,9 +769,11 @@ class Router {
     if (path === '/production/schedule' || path === '/production/stripboard') {
       const fromParam = query.get('from');
       const scriptParam = query.get('scriptId');
+      const mod = await loadLazy('schedule', 'production', 'Pre-Production');
+      if (!mod) return;
       this.render(
-        renderScheduleScreen(fromParam, scriptParam),
-        (lifecycle) => attachScheduleEvents(this.navigate.bind(this), fromParam, scriptParam, lifecycle),
+        mod.renderScheduleScreen(fromParam, scriptParam),
+        (lifecycle) => mod.attachScheduleEvents(this.navigate.bind(this), fromParam, scriptParam, lifecycle),
         { activeTab: 'production', sectionTitle: 'Pre-Production', subtitle: 'Master Shooting Schedule & Stripboard' }
       );
       return;
@@ -678,9 +783,11 @@ class Router {
     if (path === '/production/storyboard' || path === '/production/storyboards') {
       const fromParam = query.get('from');
       const scriptParam = query.get('scriptId');
+      const mod = await loadLazy('storyboard', 'production', 'Pre-Production');
+      if (!mod) return;
       this.render(
-        renderStoryboardScreen(fromParam, scriptParam),
-        () => attachStoryboardEvents(this.navigate.bind(this), fromParam, scriptParam),
+        mod.renderStoryboardScreen(fromParam, scriptParam),
+        () => mod.attachStoryboardEvents(this.navigate.bind(this), fromParam, scriptParam),
         { activeTab: 'production', sectionTitle: 'Pre-Production', subtitle: 'Storyboard Studio' }
       );
       return;
@@ -688,9 +795,11 @@ class Router {
 
     // 3. AI CHAT (Universal Assistant)
     if (path === '/chat' || path === '/ai-chat' || path === '/writer-room' || path === '/ai-writer-room') {
+      const mod = await loadLazy('aiChat', 'chat', 'AI Chat');
+      if (!mod) return;
       this.render(
-        renderAiChatScreen(),
-        () => attachAiChatEvents(this.navigate.bind(this)),
+        mod.renderAiChatScreen(),
+        () => mod.attachAiChatEvents(this.navigate.bind(this)),
         { activeTab: 'chat', sectionTitle: 'AI Chat', subtitle: 'Universal Assistant' }
       );
       return;

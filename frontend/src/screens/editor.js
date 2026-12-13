@@ -4,6 +4,9 @@ import { isLocalMode } from '../services/dataMode.js';
 import * as localRepo from '../services/localRepository.js';
 import { showToast } from '../components/toast.js';
 import { LOGO_URL } from '../utils/brand.js';
+import { computeEditorDiagnostics, applyQuickFixToScreenplay } from '../utils/editorDiagnostics.js';
+import { computeScreenplayHashSync } from '../engine/screenplayAnalytics.js';
+import { openModal, closeModal } from '../utils/popupPosition.js';
 import {
   isValidCharacterName,
   cleanCharacterName,
@@ -40,6 +43,12 @@ let currentFindIndex = -1;
 let savedScrollBeforeFind = null;
 let savedActiveBlockBeforeFind = null;
 let savedActiveBlockBeforeImage = null;
+let diagnosticsDebounceTimer = null;
+let diagnosticsSeq = 0;
+let lastSavedDiagnosticsHash = null;
+let previousEditorScrollY = null;
+let previousEditorBlockId = null;
+let scheduleDiagnosticsRefresh = () => {};
 let autoSaveEnabled = isLocalMode()
   ? localRepo.getCachedAutoSave()
   : (typeof localStorage !== 'undefined' ? localStorage.getItem('scriptora_autosave') !== 'false' : true);
@@ -158,6 +167,7 @@ function handleSpaceNavigation(blockEl, editableEl) {
   highlightElementButton(nextType);
   hasUnsavedChanges = true;
   if (autoSaveEnabled) scheduleAutosave();
+  scheduleDiagnosticsRefresh();
 
   return true;
 }
@@ -267,6 +277,19 @@ export function renderEditorScreen(scriptId, targetScene = null) {
           <button id="btn-open-production" class="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-50 active:scale-95 transition-all shrink-0">
             <span class="material-symbols-outlined text-[15px] text-blue-600">movie</span>
             <span>Production</span>
+          </button>
+
+          <!-- Diagnostics Drawer Toggle -->
+          <button id="btn-editor-diagnostics" class="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-50 active:scale-95 transition-all shrink-0" title="Screenplay Lint &amp; Safe Quick Fixes">
+            <span class="material-symbols-outlined text-[15px] text-blue-600">rule</span>
+            <span>Diagnostics</span>
+            <span id="editor-diag-badge" class="hidden px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">0</span>
+          </button>
+
+          <!-- Beat Sheets & Index Cards -->
+          <button id="btn-editor-planning" class="flex items-center gap-1 px-2.5 py-1 rounded-full bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-50 active:scale-95 transition-all shrink-0" title="Beat Sheets &amp; Index Card Planning">
+            <span class="material-symbols-outlined text-[15px] text-blue-600">view_kanban</span>
+            <span>Beats</span>
           </button>
 
           <!-- Export -->
@@ -468,6 +491,29 @@ export function renderEditorScreen(scriptId, targetScene = null) {
         </div>
 
       </header>
+
+      <!-- COMPACT COLLAPSIBLE DIAGNOSTICS DRAWER (Phase 5.7) -->
+      <section id="editor-diagnostics-drawer" class="hidden fixed top-24 right-3 z-40 w-[calc(100vw-1.5rem)] max-w-md bg-white/95 backdrop-blur-md border border-slate-200 rounded-2xl shadow-xl p-3 flex flex-col gap-2.5 max-h-[68vh]">
+        <div class="flex items-center justify-between border-b border-slate-100 pb-2">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="material-symbols-outlined text-[17px] text-blue-600">rule</span>
+            <span class="font-heading font-bold text-xs text-slate-900">Diagnostics</span>
+            <span id="diag-freshness-pill" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">Saved Analysis</span>
+          </div>
+          <div class="flex items-center gap-1">
+            <button id="btn-diag-return-pos" type="button" class="hidden px-2 py-1 rounded-lg text-[10px] font-semibold bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer" title="Return to previous editor position">Back to Pos</button>
+            <button id="btn-diag-close" type="button" class="w-6 h-6 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer" aria-label="Close Diagnostics">
+              <span class="material-symbols-outlined text-[16px]">close</span>
+            </button>
+          </div>
+        </div>
+        <div id="diag-counts-bar" class="flex items-center gap-2 text-[11px] font-medium">
+          <span class="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200">Errors: <strong id="diag-cnt-err">0</strong></span>
+          <span class="px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">Warnings: <strong id="diag-cnt-warn">0</strong></span>
+          <span class="px-2 py-0.5 rounded bg-slate-50 text-slate-600 border border-slate-200">Info: <strong id="diag-cnt-info">0</strong></span>
+        </div>
+        <div id="diag-list-container" class="overflow-y-auto flex flex-col gap-2 pr-1 text-xs"></div>
+      </section>
 
       <!-- ========================================================= -->
       <!-- FIND & REPLACE COMPACT FLOATING POPUP OVERLAY             -->
@@ -1338,6 +1384,7 @@ export async function attachEditorEvents(scriptId, navigate) {
   // 8. Element Bar (Screenplay tools 1-18) & Text Formatting Controls (B, I, U, S)
   setupElementBar();
   setupTextFormattingControls();
+  setupSelectionFloatingToolbar();
   setupDocumentZoomControls();
 
   // 9. Document Tabs & Title Page parallel view (Prompt 24)
@@ -1352,6 +1399,34 @@ export async function attachEditorEvents(scriptId, navigate) {
 
   // 12. Autocomplete dropdown setup
   setupAutocomplete();
+
+  // 13. Mobile/Tablet Virtual Keyboard viewport sync
+  if (window.visualViewport) {
+    const syncViewportForKeyboard = () => {
+      const editorRoot = document.getElementById('editor-root');
+      if (!editorRoot) return;
+      const vv = window.visualViewport;
+      if (vv && vv.height > 180) {
+        editorRoot.style.height = `${Math.round(vv.height)}px`;
+        editorRoot.style.maxHeight = `${Math.round(vv.height)}px`;
+      }
+      if (activeBlockId) {
+        const activeBlockEl = document.getElementById(activeBlockId);
+        if (activeBlockEl && document.activeElement && document.getElementById('screenplay-pages-container')?.contains(document.activeElement)) {
+          try { activeBlockEl.scrollIntoView({ block: 'nearest', behavior: 'auto' }); } catch (_) {}
+        }
+      }
+    };
+    window.visualViewport.addEventListener('resize', syncViewportForKeyboard);
+    window.scriptoraRouter?.registerCleanup?.(() => {
+      window.visualViewport?.removeEventListener('resize', syncViewportForKeyboard);
+      const editorRoot = document.getElementById('editor-root');
+      if (editorRoot) {
+        editorRoot.style.height = '';
+        editorRoot.style.maxHeight = '';
+      }
+    });
+  }
 }
 
 function handleGlobalKeydown(e) {
@@ -2814,8 +2889,15 @@ function classifyPastedLine(line, prevType, hasNextLine, defaultType, hadBlankLi
   const trimmed = line.trim();
   if (!trimmed) return defaultType || 'action';
 
+  // Fountain forced syntax (P2 ds_27 rules)
+  if (/^\.(?!\.).+/.test(trimmed)) return 'scene';
+  if (/^!/.test(trimmed)) return 'action';
+  if (/^@(?!.*:$).+/.test(trimmed) && hasNextLine) return 'character';
+  if (/^>.*[^<]$/.test(trimmed) || trimmed === '>') return 'transition';
+  if (/^\[\[.*\]\]$/.test(trimmed) || /^#{1,6}\s*.+/.test(trimmed) || (/^=/.test(trimmed) && !/^={3,}/.test(trimmed))) return 'note';
+
   // Scene Heading
-  if (/^(INT\.|EXT\.|INT\.\/EXT\.|INT\/EXT\.|I\/E\.?|EST\.)(\s|$|-)/i.test(trimmed)) {
+  if (/^(INT\.|EXT\.|INT\.\/EXT\.|EXT\.\/INT\.|INT\/EXT\.|I\/E\.?|EST\.)(\s|$|-)/i.test(trimmed)) {
     return 'scene';
   }
 
@@ -3176,11 +3258,21 @@ export function attachContainerListeners() {
       const activeContainer = document.getElementById('screenplay-pages-container');
       if (!activeContainer) return;
       const sel = window.getSelection();
-      if (!sel || sel.rangeCount === 0) return;
+      if (!sel || sel.rangeCount === 0) {
+        hideSelectionFloatingToolbar();
+        return;
+      }
       const node = sel.anchorNode;
-      if (!node) return;
+      if (!node) {
+        hideSelectionFloatingToolbar();
+        return;
+      }
       const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
-      if (!el || !activeContainer.contains(el)) return;
+      if (!el || !activeContainer.contains(el)) {
+        hideSelectionFloatingToolbar();
+        return;
+      }
+      updateSelectionFloatingToolbar(sel, activeContainer);
 
       const block = el.closest('.screenplay-block:not([data-block-type="pagebreak"])');
       if (block) {
@@ -4124,22 +4216,67 @@ function handleBlockKeydown(e, blockEl, editableEl) {
     return;
   }
 
+function splitEditableAtCursor(editableEl) {
+  if (!editableEl) return { beforeHtml: '', afterHtml: '', didSplit: false };
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || !editableEl.contains(sel.anchorNode)) {
+    const existing = cleanScreenplayContent(editableEl.innerHTML);
+    return { beforeHtml: existing, afterHtml: '', didSplit: false };
+  }
+  const range = sel.getRangeAt(0);
+  const beforeRange = document.createRange();
+  beforeRange.selectNodeContents(editableEl);
+  beforeRange.setEnd(range.startContainer, range.startOffset);
+
+  const afterRange = document.createRange();
+  afterRange.selectNodeContents(editableEl);
+  afterRange.setStart(range.endContainer, range.endOffset);
+
+  const beforeDiv = document.createElement('div');
+  beforeDiv.appendChild(beforeRange.cloneContents());
+  const afterDiv = document.createElement('div');
+  afterDiv.appendChild(afterRange.cloneContents());
+
+  const beforeHtml = (beforeDiv.innerText.length === 0 && !beforeDiv.querySelector('br'))
+    ? ''
+    : cleanScreenplayContent(beforeDiv.innerHTML);
+  const rawAfter = cleanScreenplayContent(afterDiv.innerHTML).replace(/^(?:<br\s*\/?>)+/i, '');
+  const afterHtml = (afterDiv.innerText.length === 0 && !afterDiv.querySelector('br'))
+    ? ''
+    : rawAfter;
+
+  return {
+    beforeHtml,
+    afterHtml,
+    didSplit: afterHtml.length > 0 || !range.collapsed
+  };
+}
+
   // ENTER key handling: Contextual screenplay transition flow
   if (e.key === 'Enter' && !e.shiftKey) {
     hideAutocomplete();
+    const { beforeHtml, afterHtml, didSplit } = splitEditableAtCursor(editableEl);
+    const applyBeforeSplit = () => {
+      if (!didSplit) return;
+      editableEl.innerHTML = beforeHtml || '<br>';
+      updateBlockModel(blockEl, beforeHtml);
+    };
+    const nextCursorMode = afterHtml ? 'start' : 'end';
 
     // 1. SCENE -> ACTION
     if (type === 'scene') {
       e.preventDefault();
+      applyBeforeSplit();
       const parsed = parseSceneHeading(editableEl.innerText);
       if (parsed.location) commitLocationToMemory(parsed.location);
-      insertNewBlockAfter(sceneId, blockId, 'action', '');
+      insertNewBlockAfter(sceneId, blockId, 'action', afterHtml, { cursorAt: nextCursorMode });
       return;
     }
 
     // 2. CHARACTER -> DIALOGUE or PARENTHETICAL (with Automatic Continuation CONT'D - Section 10)
     if (type === 'character') {
       e.preventDefault();
+      applyBeforeSplit();
       const rawText = editableEl.innerText.trim();
       const baseName = cleanCharacterName(rawText);
       const userExt = extractCharacterExtension(rawText);
@@ -4189,14 +4326,15 @@ function handleBlockKeydown(e, blockEl, editableEl) {
       editableEl.innerText = finalCue;
       updateBlockModel(blockEl, finalCue);
       commitCharacterToMemory(baseName);
-      insertNewBlockAfter(sceneId, blockId, 'dialogue', '');
+      insertNewBlockAfter(sceneId, blockId, 'dialogue', afterHtml, { cursorAt: nextCursorMode });
       return;
     }
 
     // 3. DIALOGUE -> ACTION
     if (type === 'dialogue') {
       e.preventDefault();
-      insertNewBlockAfter(sceneId, blockId, 'action', '');
+      applyBeforeSplit();
+      insertNewBlockAfter(sceneId, blockId, 'action', afterHtml, { cursorAt: nextCursorMode });
       return;
     }
 
@@ -4204,60 +4342,67 @@ function handleBlockKeydown(e, blockEl, editableEl) {
     if (type === 'parenthetical') {
       e.preventDefault();
       hideAutocomplete();
+      applyBeforeSplit();
       let text = (editableEl.innerText || '').trim();
       let inner = text.replace(/^\(+/, '').replace(/\)+$/, '').trim();
       let formatted = inner.length > 0 ? `(${inner})` : '()';
       editableEl.innerText = formatted;
       updateBlockModel(blockEl, formatted);
-      insertNewBlockAfter(sceneId, blockId, 'dialogue', '');
+      insertNewBlockAfter(sceneId, blockId, 'dialogue', afterHtml, { cursorAt: nextCursorMode });
       return;
     }
 
     // 5. TRANSITION -> NEXT SCENE (Does NOT force a new page!)
     if (type === 'transition') {
       e.preventDefault();
-      createNewSceneAfter(sceneId, blockId);
+      applyBeforeSplit();
+      createNewSceneAfter(sceneId, blockId, afterHtml);
       return;
     }
 
     // 6. SHOT / NOTE / OUTLINE -> ACTION
     if (type === 'shot' || type === 'note' || type === 'outline') {
       e.preventDefault();
-      insertNewBlockAfter(sceneId, blockId, 'action', '');
+      applyBeforeSplit();
+      insertNewBlockAfter(sceneId, blockId, 'action', afterHtml, { cursorAt: nextCursorMode });
       return;
     }
 
     // 7. ACT / END ACT / SEQUENCE -> NEW SCENE HEADING
     if (type === 'act' || type === 'endact' || type === 'sequence') {
       e.preventDefault();
-      insertNewBlockAfter(sceneId, blockId, 'scene', '');
+      applyBeforeSplit();
+      insertNewBlockAfter(sceneId, blockId, 'scene', afterHtml, { cursorAt: nextCursorMode });
       return;
     }
 
     // 8. LYRICS -> continue LYRICS
     if (type === 'lyrics') {
       e.preventDefault();
-      insertNewBlockAfter(sceneId, blockId, 'lyrics', '');
+      applyBeforeSplit();
+      insertNewBlockAfter(sceneId, blockId, 'lyrics', afterHtml, { cursorAt: nextCursorMode });
       return;
     }
 
     // 9. ACTION / TEXT -> continue ACTION
     if (type === 'action' || type === 'text') {
       e.preventDefault();
-      insertNewBlockAfter(sceneId, blockId, type, '');
+      applyBeforeSplit();
+      insertNewBlockAfter(sceneId, blockId, type, afterHtml, { cursorAt: nextCursorMode });
       return;
     }
   }
 }
 
 // Insert new block directly as next line with contextual navigation flow
-function insertNewBlockAfter(sceneId, targetBlockId, newType, initialContent) {
+function insertNewBlockAfter(sceneId, targetBlockId, newType, initialContent, options = {}) {
   const scene = currentScreenplay?.scenes?.find(s => s.id === sceneId);
   if (!scene) return null;
   const targetIdx = scene.blocks.findIndex(b => b.id === targetBlockId);
+  const placeCursor = options.cursorAt === 'start' ? setCursorAtStart : setCursorAtEnd;
 
-  // If next block is already of target type and currently empty, seamlessly focus it
-  if (targetIdx !== -1 && scene.blocks[targetIdx + 1] && scene.blocks[targetIdx + 1].type === newType && !scene.blocks[targetIdx + 1].content.trim()) {
+  // If next block is already of target type and currently empty, seamlessly focus it (only when not splitting text)
+  if (!initialContent && targetIdx !== -1 && scene.blocks[targetIdx + 1] && scene.blocks[targetIdx + 1].type === newType && !scene.blocks[targetIdx + 1].content.trim()) {
     const existingNext = scene.blocks[targetIdx + 1];
     const existingEl = document.getElementById(existingNext.id);
     if (existingEl) {
@@ -4306,7 +4451,7 @@ function insertNewBlockAfter(sceneId, targetBlockId, newType, initialContent) {
     const ed = getBlockEditable(newEl);
     if (ed) {
       activeBlockId = newBlockId;
-      setCursorAtEnd(ed);
+      placeCursor(ed);
       highlightElementButton(newType);
       try {
         newEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -4331,7 +4476,7 @@ function insertNewBlockAfter(sceneId, targetBlockId, newType, initialContent) {
           const ed2 = getBlockEditable(el);
           if (ed2) {
             activeBlockId = newBlockId;
-            setCursorAtEnd(ed2);
+            placeCursor(ed2);
             highlightElementButton(newType);
             try {
               el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -4348,7 +4493,7 @@ function insertNewBlockAfter(sceneId, targetBlockId, newType, initialContent) {
         const ed = getBlockEditable(el);
         if (ed) {
           activeBlockId = newBlockId;
-          setCursorAtEnd(ed);
+          placeCursor(ed);
           highlightElementButton(newType);
           try {
             el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -4360,8 +4505,29 @@ function insertNewBlockAfter(sceneId, targetBlockId, newType, initialContent) {
   return newBlock;
 }
 
+function recalculateSceneNumbers() {
+  if (!currentScreenplay || !Array.isArray(currentScreenplay.scenes)) return;
+  const hasAnySceneHeading = currentScreenplay.scenes.some(sc =>
+    Array.isArray(sc.blocks) && sc.blocks.some(b => b.type === 'scene')
+  );
+  if (!hasAnySceneHeading) {
+    currentScreenplay.scenes.forEach((sc, idx) => { sc.number = idx + 1; });
+    return;
+  }
+  let actualNum = 0;
+  currentScreenplay.scenes.forEach((sc) => {
+    const hasHeading = Array.isArray(sc.blocks) && sc.blocks.some(b => b.type === 'scene');
+    if (hasHeading) {
+      actualNum += 1;
+      sc.number = actualNum;
+    } else {
+      sc.number = 0;
+    }
+  });
+}
+
 // Create new scene after transition WITHOUT FORCING A NEW PAGE (Section 11 & 23)
-function createNewSceneAfter(sceneId, fromBlockId = null) {
+function createNewSceneAfter(sceneId, fromBlockId = null, initialTrailingHtml = '') {
   const sceneIdx = currentScreenplay.scenes.findIndex(s => s.id === sceneId);
   const nextSceneNum = currentScreenplay.scenes.length + 1;
   const newSceneId = generateUniqueBlockId('scene');
@@ -4383,7 +4549,7 @@ function createNewSceneAfter(sceneId, fromBlockId = null) {
     actId: currentScreenplay.acts?.[0]?.id || 'act-1',
     slugline: '',
     blocks: [
-      { id: newHeadingBlockId, type: 'scene', content: '' },
+      { id: newHeadingBlockId, type: 'scene', content: initialTrailingHtml || '' },
       ...trailingBlocks
     ]
   };
@@ -4394,10 +4560,8 @@ function createNewSceneAfter(sceneId, fromBlockId = null) {
     currentScreenplay.scenes.push(newScene);
   }
 
-  // Renumber scenes sequentially
-  currentScreenplay.scenes.forEach((sc, idx) => {
-    sc.number = idx + 1;
-  });
+  // Renumber only actual scenes (FADE IN / preamble-only blocks do not increment scene count)
+  recalculateSceneNumbers();
 
   renderScreenplayPages();
   populateNavigators();
@@ -4519,6 +4683,7 @@ function convertBlockType(blockEl, newType) {
 
   hasUnsavedChanges = true;
   if (autoSaveEnabled) scheduleAutosave();
+  scheduleDiagnosticsRefresh();
 
   // If converting to/from scene, re-render pages to ensure scene numbers & grouping are recalculated;
   // otherwise, replace block element in-place for instant 60 FPS transitions without tearing down the DOM
@@ -5186,12 +5351,16 @@ async function performSave(isManual = false) {
       }
     }
     const syncedCleanly = modelRevision === saveStartRevision;
+    if (res?.screenplay?.revision && currentScreenplay) {
+      currentScreenplay.revision = res.screenplay.revision;
+    }
     if (res?.offlineQueued) {
       updateSaveStatus('Saved offline');
       if (isManual) showToast('Saved locally — will sync when back online');
       saveResult = { success: true, offlineQueued: true };
     } else if (syncedCleanly) {
       hasUnsavedChanges = false;
+      lastSavedDiagnosticsHash = computeScreenplayHashSync(currentScreenplay);
       updateSaveStatus('Saved');
       if (isManual) showToast('Saved');
       saveResult = { success: true };
@@ -5203,9 +5372,14 @@ async function performSave(isManual = false) {
     }
   } catch (err) {
     hasUnsavedChanges = true;
-    updateSaveStatus('Save failed');
-    if (isManual) {
-      showToast(err?.message || "Couldn't save changes · Tap retry", 'error');
+    if (err?.status === 409) {
+      updateSaveStatus('Conflict needs attention');
+      showScreenplayConflictModal(targetScriptId, err);
+    } else {
+      updateSaveStatus('Save failed');
+      if (isManual) {
+        showToast(err?.message || "Couldn't save changes · Tap retry", 'error');
+      }
     }
     saveResult = { success: false, error: err };
   } finally {
@@ -5218,6 +5392,77 @@ async function performSave(isManual = false) {
     }
   }
   return saveResult;
+}
+
+function showScreenplayConflictModal(targetScriptId, err) {
+  if (typeof document === 'undefined' || document.getElementById('screenplay-conflict-modal')) return;
+  const serverRev = err?.serverRevision ?? '?';
+  const localRev = currentScreenplay?.revision ?? '?';
+  const html = `
+    <div id="screenplay-conflict-modal" class="scriptora-modal-overlay fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs hidden flex items-center justify-center p-4">
+      <div class="scriptora-modal-card bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-5 flex flex-col gap-3">
+        <div class="flex items-center justify-between border-b border-slate-100 pb-2">
+          <div class="flex items-center gap-2">
+            <span class="material-symbols-outlined text-rose-600 text-[20px]">warning</span>
+            <h3 class="font-heading font-bold text-base text-slate-900">Screenplay Save Conflict</h3>
+          </div>
+          <button type="button" id="btn-close-sp-conflict" class="w-7 h-7 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer" aria-label="Close">✕</button>
+        </div>
+        <p class="text-xs text-slate-600 leading-relaxed">
+          A newer version of this screenplay (<strong>Revision ${serverRev}</strong>) was saved elsewhere while you were editing <strong>Revision ${localRev}</strong>. Your local edits are preserved and have not been overwritten.
+        </p>
+        <div class="flex flex-col gap-2 pt-1">
+          <button type="button" id="btn-sp-conflict-download" class="w-full py-2 px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer">Download Local Backup (JSON)</button>
+          <button type="button" id="btn-sp-conflict-reload" class="w-full py-2 px-3 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold cursor-pointer">Load Latest Server Version (Discard Local)</button>
+          <button type="button" id="btn-sp-conflict-overwrite" class="w-full py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">Keep My Local Version &amp; Overwrite Server</button>
+        </div>
+      </div>
+    </div>
+  `;
+  const wrap = document.createElement('div');
+  wrap.innerHTML = html;
+  const overlay = wrap.firstElementChild;
+  openModal(overlay);
+  const close = () => {
+    closeModal(overlay);
+    overlay.remove();
+  };
+  overlay.querySelector('#btn-close-sp-conflict').onclick = close;
+  overlay.querySelector('#btn-sp-conflict-download').onclick = () => {
+    const blob = new Blob([JSON.stringify(currentScreenplay, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(currentScreenplay?.title || 'screenplay').replace(/[^a-zA-Z0-9_-]+/g, '_')}_local_backup.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast('Downloaded local backup JSON');
+  };
+  overlay.querySelector('#btn-sp-conflict-reload').onclick = () => {
+    if (err?.serverScreenplay) {
+      currentScreenplay = err.serverScreenplay;
+      hasUnsavedChanges = false;
+      renderScreenplayPages();
+      populateNavigators();
+      updateSaveStatus('Saved');
+      showToast(`Loaded server Revision ${serverRev}`);
+    }
+    close();
+  };
+  overlay.querySelector('#btn-sp-conflict-overwrite').onclick = async () => {
+    close();
+    try {
+      const res = await api.saveScreenplay(targetScriptId, currentScreenplay, { forceOverwrite: true });
+      if (res?.screenplay?.revision) currentScreenplay.revision = res.screenplay.revision;
+      hasUnsavedChanges = false;
+      updateSaveStatus('Saved');
+      showToast('Saved local version to server');
+    } catch (saveErr) {
+      showToast(saveErr?.message || 'Overwrite failed', 'error');
+    }
+  };
 }
 
 function scheduleAutosave() {
@@ -5714,6 +5959,74 @@ export function updateUndoRedoButtonStates() {
   });
 }
 
+function hideSelectionFloatingToolbar() {
+  const bar = document.getElementById('editor-selection-toolbar');
+  if (bar) bar.classList.remove('is-visible');
+}
+
+function updateSelectionFloatingToolbar(sel, container) {
+  const bar = document.getElementById('editor-selection-toolbar');
+  if (!bar) return;
+  if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !sel.toString().trim()) {
+    bar.classList.remove('is-visible');
+    return;
+  }
+  const range = sel.getRangeAt(0);
+  if (!container.contains(range.commonAncestorContainer)) {
+    bar.classList.remove('is-visible');
+    return;
+  }
+  const rect = range.getBoundingClientRect();
+  if (!rect || (rect.width === 0 && rect.height === 0)) {
+    bar.classList.remove('is-visible');
+    return;
+  }
+
+  const topHeader = document.getElementById('editor-fixed-header');
+  const minTop = (topHeader ? topHeader.getBoundingClientRect().bottom : 56) + 8;
+  const barHeight = 36;
+  const showBelow = rect.top - barHeight - 8 < minTop;
+  const top = showBelow
+    ? Math.min(window.innerHeight - barHeight - 12, rect.bottom + 8)
+    : Math.max(minTop, rect.top - barHeight - 8);
+  const left = Math.max(76, Math.min(window.innerWidth - 76, rect.left + rect.width / 2));
+
+  bar.style.top = `${Math.round(top)}px`;
+  bar.style.left = `${Math.round(left)}px`;
+  bar.classList.add('is-visible');
+}
+
+function setupSelectionFloatingToolbar() {
+  document.getElementById('editor-selection-toolbar')?.remove();
+  const bar = document.createElement('div');
+  bar.id = 'editor-selection-toolbar';
+  bar.setAttribute('role', 'toolbar');
+  bar.setAttribute('aria-label', 'Selection formatting');
+  bar.className = 'bg-white border border-slate-200 shadow-lg rounded-xl px-1.5 py-1 flex items-center gap-0.5';
+  bar.innerHTML = `
+    <button type="button" data-sel-cmd="bold" class="w-7 h-7 rounded-lg flex items-center justify-center text-slate-700 hover:bg-slate-100 text-xs font-bold cursor-pointer" title="Bold" aria-label="Bold">B</button>
+    <button type="button" data-sel-cmd="italic" class="w-7 h-7 rounded-lg flex items-center justify-center text-slate-700 hover:bg-slate-100 text-xs italic font-serif cursor-pointer" title="Italic" aria-label="Italic">I</button>
+    <button type="button" data-sel-cmd="underline" class="w-7 h-7 rounded-lg flex items-center justify-center text-slate-700 hover:bg-slate-100 text-xs underline cursor-pointer" title="Underline" aria-label="Underline">U</button>
+  `;
+  bar.addEventListener('mousedown', (e) => e.preventDefault());
+  bar.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-sel-cmd]');
+    if (!btn) return;
+    e.preventDefault();
+    handleToolbarToolClick(btn.getAttribute('data-sel-cmd'));
+  });
+  document.body.appendChild(bar);
+
+  const mainScroll = document.getElementById('editor-main-scroll');
+  const onScrollHide = () => hideSelectionFloatingToolbar();
+  mainScroll?.addEventListener('scroll', onScrollHide, { passive: true });
+
+  window.scriptoraRouter?.registerCleanup?.(() => {
+    mainScroll?.removeEventListener('scroll', onScrollHide);
+    bar.remove();
+  });
+}
+
 function handleToolbarToolClick(type) {
   // 1. Text formatting commands (Operate on selection or future typing)
   if (type === 'bold') {
@@ -6143,6 +6456,231 @@ function setupToolbarAndMenu(scriptId, navigate) {
     }
   };
   if (prodBtn) prodBtn.onclick = openProductionFromEditor;
+
+  const diagBtn = document.getElementById('btn-editor-diagnostics');
+  const diagDrawer = document.getElementById('editor-diagnostics-drawer');
+  const diagCloseBtn = document.getElementById('btn-diag-close');
+  const diagReturnBtn = document.getElementById('btn-diag-return-pos');
+  const planningBtn = document.getElementById('btn-editor-planning');
+
+  if (planningBtn) {
+    planningBtn.onclick = () => {
+      const targetScriptId = scriptId || store.state.selectedScriptId || store.state.scripts?.[0]?.id || null;
+      if (targetScriptId) {
+        navigate(`/production/planning?from=editor&scriptId=${encodeURIComponent(targetScriptId)}`);
+      }
+    };
+  }
+
+  function applyInlineDiagnosticIndicators(diag) {
+    const allBlocks = document.querySelectorAll('#screenplay-pages-container [data-block-id]');
+    allBlocks.forEach(el => {
+      el.classList.remove('diag-inline-error', 'diag-inline-warning', 'diag-inline-info', 'border-l-2', 'border-rose-500', 'border-amber-500', 'border-slate-400');
+      el.removeAttribute('data-diag-severity');
+    });
+    if (!diag) return;
+    const byBlock = new Map();
+    const rank = { ERROR: 3, WARNING: 2, INFO: 1 };
+    const collect = (item) => {
+      if (!item?.reliableLocation || !item?.blockId) return;
+      const prev = byBlock.get(item.blockId);
+      if (!prev || (rank[item.severity] || 0) > (rank[prev.severity] || 0)) {
+        byBlock.set(item.blockId, item);
+      }
+    };
+    (diag.findings || []).forEach(collect);
+    (diag.quickFixes || []).forEach(collect);
+
+    for (const [blkId, item] of byBlock.entries()) {
+      const el = document.querySelector(`#screenplay-pages-container [data-block-id="${blkId}"]`);
+      if (!el) continue;
+      const sev = item.severity || 'INFO';
+      el.setAttribute('data-diag-severity', sev);
+      el.classList.add('border-l-2');
+      if (sev === 'ERROR') {
+        el.classList.add('diag-inline-error', 'border-rose-500');
+      } else if (sev === 'WARNING') {
+        el.classList.add('diag-inline-warning', 'border-amber-500');
+      } else {
+        el.classList.add('diag-inline-info', 'border-slate-400');
+      }
+      if (!el.getAttribute('title')) {
+        el.setAttribute('title', `${sev}: ${item.message || item.title || ''}`);
+      }
+    }
+  }
+
+  function renderDiagnosticsDrawer() {
+    if (!currentScreenplay) return;
+    const seq = ++diagnosticsSeq;
+    const diag = computeEditorDiagnostics(currentScreenplay, lastSavedDiagnosticsHash);
+    if (seq !== diagnosticsSeq) return;
+    applyInlineDiagnosticIndicators(diag);
+
+    const badge = document.getElementById('editor-diag-badge');
+    const totalIssues = diag.errorCount + diag.warningCount;
+    if (badge) {
+      badge.textContent = String(totalIssues);
+      badge.classList.toggle('hidden', totalIssues === 0);
+    }
+    const errEl = document.getElementById('diag-cnt-err');
+    const warnEl = document.getElementById('diag-cnt-warn');
+    const infoEl = document.getElementById('diag-cnt-info');
+    if (errEl) errEl.textContent = String(diag.errorCount);
+    if (warnEl) warnEl.textContent = String(diag.warningCount);
+    if (infoEl) infoEl.textContent = String(diag.infoCount);
+
+    const freshEl = document.getElementById('diag-freshness-pill');
+    if (freshEl) {
+      if (hasUnsavedChanges || diag.isOutdatedRelativeToSaved) {
+        freshEl.textContent = 'Live Draft (Unsaved Edits)';
+        freshEl.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200';
+      } else {
+        freshEl.textContent = 'Saved Analysis';
+        freshEl.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200';
+      }
+    }
+
+    const listEl = document.getElementById('diag-list-container');
+    if (!listEl) return;
+
+    if (diag.findings.length === 0 && diag.quickFixes.length === 0) {
+      listEl.innerHTML = '<div class="text-slate-500 py-4 text-center">No deterministic formatting issues detected.</div>';
+      return;
+    }
+
+    const itemsHtml = [];
+    for (const qf of diag.quickFixes) {
+      itemsHtml.push(`
+        <div class="p-2.5 rounded-xl border border-blue-200 bg-blue-50/50 flex flex-col gap-1.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-blue-900">${qf.title}</span>
+            <span class="px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800">Safe Fix</span>
+          </div>
+          <div class="font-mono text-[10px] bg-white rounded p-1.5 border border-slate-200">
+            <div class="text-rose-700 line-through">${qf.before}</div>
+            <div class="text-emerald-700">${qf.after}</div>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" class="diag-jump-btn px-2 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer" data-block-id="${qf.blockId}" data-scene-id="${qf.sceneId}">Jump to Line</button>
+            <button type="button" class="diag-apply-fix-btn px-2 py-1 rounded-lg bg-blue-600 text-white text-[11px] font-semibold hover:bg-blue-700 cursor-pointer" data-fix-id="${qf.fixId}">Apply Fix (Undoable)</button>
+          </div>
+        </div>
+      `);
+    }
+
+    for (const f of diag.findings) {
+      const sevCls = f.severity === 'ERROR'
+        ? 'bg-rose-50 text-rose-700 border-rose-200'
+        : f.severity === 'WARNING'
+          ? 'bg-amber-50 text-amber-800 border-amber-200'
+          : 'bg-slate-100 text-slate-700 border-slate-200';
+      const locLabel = f.sceneNumber ? `Scene #${f.sceneNumber}${f.line_number ? ` · L${f.line_number}` : ''}` : (f.line_number ? `Line ${f.line_number}` : 'Document');
+      itemsHtml.push(`
+        <div class="p-2.5 rounded-xl border border-slate-200 bg-white flex flex-col gap-1">
+          <div class="flex items-center justify-between gap-2">
+            <span class="px-1.5 py-0.5 rounded text-[10px] font-bold border ${sevCls}">${f.severity}</span>
+            <span class="text-[10px] text-slate-500 font-mono">${locLabel}</span>
+          </div>
+          <div class="text-slate-800 font-medium">${f.message}</div>
+          ${f.suggestion ? `<div class="text-[11px] text-slate-500">${f.suggestion}</div>` : ''}
+          ${f.reliableLocation ? `<div><button type="button" class="diag-jump-btn mt-1 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-medium text-blue-700 hover:bg-blue-50 cursor-pointer" data-block-id="${f.blockId || ''}" data-scene-id="${f.sceneId || ''}">Jump to Location</button></div>` : ''}
+        </div>
+      `);
+    }
+
+    listEl.innerHTML = itemsHtml.join('');
+
+    listEl.querySelectorAll('.diag-jump-btn').forEach(btn => {
+      btn.onclick = () => {
+        previousEditorScrollY = window.scrollY;
+        const activeEl = document.activeElement?.closest?.('[data-block-id]');
+        previousEditorBlockId = activeEl?.getAttribute?.('data-block-id') || null;
+        if (diagReturnBtn) diagReturnBtn.classList.remove('hidden');
+
+        const blkId = btn.getAttribute('data-block-id');
+        const scId = btn.getAttribute('data-scene-id');
+        const target = (blkId && document.querySelector(`[data-block-id="${blkId}"]`))
+          || (scId && document.querySelector(`[data-scene-id="${scId}"]`));
+        if (target) {
+          document.querySelectorAll('.diag-active-highlight').forEach(el => el.classList.remove('diag-active-highlight', 'ring-2', 'ring-blue-500', 'bg-blue-50/40'));
+          target.classList.add('diag-active-highlight', 'ring-2', 'ring-blue-500', 'bg-blue-50/40');
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } else {
+          showToast('Target block is not currently rendered in viewport.');
+        }
+      };
+    });
+
+    listEl.querySelectorAll('.diag-apply-fix-btn').forEach(btn => {
+      btn.onclick = () => {
+        const fid = btn.getAttribute('data-fix-id');
+        const fix = diag.quickFixes.find(q => q.fixId === fid);
+        if (!fix) return;
+        recordUndoSnapshot();
+        const applied = applyQuickFixToScreenplay(currentScreenplay, fix);
+        if (applied) {
+          hasUnsavedChanges = true;
+          renderScreenplayPages();
+          if (autoSaveEnabled) scheduleAutosave();
+          renderDiagnosticsDrawer();
+          showToast('Applied deterministic formatting fix (Ctrl+Z to undo)');
+        }
+      };
+    });
+  }
+
+  scheduleDiagnosticsRefresh = function scheduleDiagnosticsRefreshImpl() {
+    if (diagnosticsDebounceTimer) clearTimeout(diagnosticsDebounceTimer);
+    const freshEl = document.getElementById('diag-freshness-pill');
+    if (freshEl) {
+      freshEl.textContent = 'Outdated — Refreshing...';
+      freshEl.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200';
+    }
+    diagnosticsDebounceTimer = setTimeout(() => {
+      renderDiagnosticsDrawer();
+    }, 900);
+  }
+
+  if (currentScreenplay) {
+    lastSavedDiagnosticsHash = computeScreenplayHashSync(currentScreenplay);
+  }
+
+  if (diagBtn && diagDrawer) {
+    diagBtn.onclick = () => {
+      diagDrawer.classList.toggle('hidden');
+      if (!diagDrawer.classList.contains('hidden')) {
+        renderDiagnosticsDrawer();
+      }
+    };
+  }
+  if (diagCloseBtn && diagDrawer) {
+    diagCloseBtn.onclick = () => diagDrawer.classList.add('hidden');
+  }
+  if (diagReturnBtn) {
+    diagReturnBtn.onclick = () => {
+      if (previousEditorBlockId) {
+        const prevBlk = document.querySelector(`[data-block-id="${previousEditorBlockId}"]`);
+        if (prevBlk) {
+          prevBlk.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          return;
+        }
+      }
+      if (previousEditorScrollY !== null) {
+        window.scrollTo({ top: previousEditorScrollY, behavior: 'smooth' });
+      }
+    };
+  }
+
+  const jumpSceneId = typeof window !== 'undefined' ? new URLSearchParams(window.location.search || '').get('sceneId') : null;
+  if (jumpSceneId) {
+    setTimeout(() => {
+      const targetSceneEl = document.querySelector(`[data-scene-id="${jumpSceneId}"]`);
+      if (targetSceneEl) {
+        targetSceneEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 150);
+  }
   if (menuProdBtn) {
     menuProdBtn.onclick = () => {
       closeEditorSubViewByName('moreMenu');

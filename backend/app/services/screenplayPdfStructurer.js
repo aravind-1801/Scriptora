@@ -734,19 +734,7 @@ export function buildNativeScreenplayFromClassified({
   let currentScene = null;
   let sceneNum = 0;
   let wordCount = 0;
-
-  const ensureOpeningScene = () => {
-    if (!currentScene) {
-      sceneNum += 1;
-      currentScene = {
-        id: `scene-${sceneNum}`,
-        number: sceneNum,
-        slugline: '',
-        blocks: []
-      };
-      scenes.push(currentScene);
-    }
-  };
+  let preambleBlocks = [];
 
   for (const rawBlock of blocks) {
     const cleanBlock = { ...rawBlock };
@@ -758,25 +746,27 @@ export function buildNativeScreenplayFromClassified({
 
     if (cleanBlock.type === 'scene') {
       sceneNum += 1;
+      const headingBlock = {
+        id: cleanBlock.id || makeBlockId(sceneNum),
+        type: 'scene',
+        content: cleanBlock.content || ''
+      };
+      if (cleanBlock.uncertain) {
+        headingBlock.uncertain = true;
+        headingBlock.uncertainReason = cleanBlock.uncertainReason;
+      }
+      const leading = preambleBlocks.length > 0 ? preambleBlocks : [];
+      preambleBlocks = [];
       currentScene = {
         id: `scene-${sceneNum}`,
         number: sceneNum,
         slugline: cleanBlock.content || '',
-        blocks: [
-          {
-            id: cleanBlock.id || makeBlockId(sceneNum),
-            type: 'scene',
-            content: cleanBlock.content || ''
-          }
-        ]
+        blocks: [...leading, headingBlock]
       };
-      if (cleanBlock.uncertain) {
-        currentScene.blocks[0].uncertain = true;
-        currentScene.blocks[0].uncertainReason = cleanBlock.uncertainReason;
-      }
       scenes.push(currentScene);
+    } else if (!currentScene) {
+      preambleBlocks.push(cleanBlock);
     } else {
-      ensureOpeningScene();
       currentScene.blocks.push(cleanBlock);
     }
   }
@@ -786,7 +776,9 @@ export function buildNativeScreenplayFromClassified({
       id: 'scene-1',
       number: 1,
       slugline: '',
-      blocks: [{ id: makeBlockId(1), type: 'scene', content: '' }]
+      blocks: preambleBlocks.length > 0
+        ? preambleBlocks
+        : [{ id: makeBlockId(1), type: 'scene', content: '' }]
     });
   }
 

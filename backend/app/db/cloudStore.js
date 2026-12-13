@@ -57,7 +57,13 @@ export async function verifyDurablePersistence() {
       pgPool = new Pool({
         connectionString: process.env.DATABASE_URL,
         ssl: { rejectUnauthorized: false },
-        connectionTimeoutMillis: 10000
+        max: 10,
+        idleTimeoutMillis: 30000,
+        connectionTimeoutMillis: 10000,
+        statement_timeout: 15000
+      });
+      pgPool.on('error', (err) => {
+        console.error('[cloudStore] Unexpected PostgreSQL pool error:', err?.message || err);
       });
       await initPostgresSchema(pgPool);
     }
@@ -338,7 +344,13 @@ export async function loadAllShards() {
       pgPool = new Pool({
         connectionString: process.env.DATABASE_URL,
         ssl: { rejectUnauthorized: false },
-        connectionTimeoutMillis: 10000
+        max: 10,
+        idleTimeoutMillis: 30000,
+        connectionTimeoutMillis: 10000,
+        statement_timeout: 15000
+      });
+      pgPool.on('error', (err) => {
+        console.error('[cloudStore] Unexpected PostgreSQL pool error:', err?.message || err);
       });
       await initPostgresSchema(pgPool);
     }

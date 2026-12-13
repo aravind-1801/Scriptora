@@ -1,16 +1,51 @@
+:root {
+  --bg: #f9f9f8;
+  --surface: #ffffff;
+  --raised: #f3f4f3;
+  --line: #e2e8f0;
+  --text: #1a1c1c;
+  --mut: #64748b;
+  --dim: #94a3b8;
+  --accent: #2563eb;
+  --accent-dot: #2563eb;
+  --accent-text: #1d4ed8;
+  --accent-ink: #ffffff;
+  --accent-soft: #eff6ff;
+  --danger: #dc2626;
+  --outer: #f1f5f9;
+}
+
+html.dark {
+  --bg: #121417;
+  --surface: #1c1f24;
+  --raised: #262a31;
+  --line: #2e333b;
+  --text: #e6e8eb;
+  --mut: #a0a6ae;
+  --dim: #8a919b;
+  --accent: #2563eb;
+  --accent-dot: #2563eb;
+  --accent-text: #6f9bff;
+  --accent-ink: #ffffff;
+  --accent-soft: #262a31;
+  --danger: #ed4956;
+  --outer: #0b0c0e;
+  color-scheme: dark;
+}
+
 @layer base {
   html, body {
     width: 100%;
     margin: 0;
     padding: 0;
-    background-color: #f9f9f8;
-    color: #1a1c1c;
+    background-color: var(--bg);
+    color: var(--text);
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   }
   body {
     overscroll-behavior: none;
     -webkit-font-smoothing: antialiased;
-    min-height: max(884px, 100dvh);
+    min-height: 100dvh;
   }
   .pb-safe {
     padding-bottom: max(env(safe-area-inset-bottom, 0px), 12px);
@@ -60,9 +95,18 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .fade-in {
-    animation: none !important;
+  .fade-in, *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
+}
+
+/* Keyboard-only focus-visible accessibility ring */
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
 }
 
 /* Focus and active tap transitions */
@@ -564,6 +608,567 @@ h1.page-heading {
   body, html {
     width: 210mm;
     height: 297mm;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+}
+
+/* ==========================================================================
+   SCRIPTORA Reference-Accurate Dark Theme Overrides (html.dark)
+   Preserves white screenplay paper (.screenplay-page-sheet, .screenplay-title-page-sheet)
+   ========================================================================== */
+html.dark body,
+html.dark #app,
+html.dark #scriptora-app-shell,
+html.dark #scriptora-global-content,
+html.dark main.bg-surface,
+html.dark .bg-surface {
+  background-color: var(--bg) !important;
+  color: var(--text) !important;
+}
+
+html.dark [data-global-header="true"],
+html.dark #editor-fixed-header,
+html.dark #scriptora-bottom-nav {
+  background-color: rgba(18, 20, 23, 0.92) !important;
+  border-color: var(--line) !important;
+  box-shadow: none !important;
+}
+
+html.dark #editor-toolbar-strip,
+html.dark #element-bar,
+html.dark .bg-surface-container-low,
+html.dark .bg-surface-container,
+html.dark .bg-slate-50,
+html.dark .bg-slate-50\/90,
+html.dark .bg-slate-100 {
+  background-color: var(--raised) !important;
+}
+
+html.dark .bg-white:not(.screenplay-page-sheet):not(.screenplay-title-page-sheet):not(.keep-light-surface),
+html.dark .bg-surface-container-lowest:not(.screenplay-page-sheet):not(.screenplay-title-page-sheet) {
+  background-color: var(--surface) !important;
+}
+
+html.dark .scriptora-modal-card {
+  background-color: var(--surface) !important;
+  border-color: var(--line) !important;
+  color: var(--text) !important;
+  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.55) !important;
+}
+
+html.dark .scriptora-modal-overlay {
+  background-color: rgba(11, 12, 14, 0.72) !important;
+}
+
+html.dark .border-slate-100,
+html.dark .border-slate-200,
+html.dark .border-slate-200\/80,
+html.dark .border-slate-200\/90,
+html.dark .border-slate-200\/70,
+html.dark .border-surface-container-high\/60,
+html.dark .divide-slate-100 > :not([hidden]) ~ :not([hidden]),
+html.dark .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: var(--line) !important;
+}
+
+html.dark .border-blue-200\/90,
+html.dark .border-blue-200 {
+  border-color: var(--line) !important;
+}
+
+html.dark .hover\:border-blue-400:hover,
+html.dark .hover\:border-blue-300:hover {
+  border-color: var(--accent-text) !important;
+}
+
+html.dark .text-slate-900,
+html.dark .text-slate-800,
+html.dark .text-on-surface,
+html.dark .text-on-background,
+html.dark .page-heading,
+html.dark h1.page-heading {
+  color: var(--text) !important;
+}
+
+html.dark .text-slate-700,
+html.dark .text-slate-600,
+html.dark .text-on-surface-variant {
+  color: var(--mut) !important;
+}
+
+html.dark .text-slate-500,
+html.dark .text-slate-400 {
+  color: var(--dim) !important;
+}
+
+html.dark .text-primary,
+html.dark .text-blue-600,
+html.dark .text-blue-700 {
+  color: var(--accent-text) !important;
+}
+
+html.dark .bg-primary,
+html.dark .bg-blue-600 {
+  background-color: var(--accent) !important;
+  color: var(--accent-ink) !important;
+}
+
+html.dark .bg-blue-600 .text-white,
+html.dark .bg-blue-600,
+html.dark .bg-primary {
+  color: var(--accent-ink) !important;
+}
+
+html.dark .bg-blue-50,
+html.dark .bg-blue-50\/80,
+html.dark .bg-blue-50\/40,
+html.dark .bg-blue-100\/70,
+html.dark .bg-blue-100 {
+  background-color: var(--accent-soft) !important;
+}
+
+html.dark .text-red-600,
+html.dark .text-rose-600,
+html.dark .text-rose-700 {
+  color: var(--danger) !important;
+}
+
+html.dark .bg-rose-50,
+html.dark .bg-rose-100,
+html.dark .bg-red-50 {
+  background-color: rgba(237, 73, 86, 0.14) !important;
+}
+
+html.dark .hover\:bg-slate-50:hover,
+html.dark .hover\:bg-slate-100:hover,
+html.dark .hover\:bg-blue-50\/40:hover {
+  background-color: var(--raised) !important;
+}
+
+html.dark input:not(.screenplay-keep-light),
+html.dark select:not(.screenplay-keep-light),
+html.dark textarea:not(.screenplay-keep-light) {
+  background-color: var(--raised) !important;
+  color: var(--text) !important;
+  border-color: var(--line) !important;
+}
+
+html.dark input::placeholder,
+html.dark textarea::placeholder {
+  color: var(--dim) !important;
+}
+
+html.dark #nav-tab-chat {
+  background-color: var(--raised) !important;
+  color: var(--accent-text) !important;
+  border-color: var(--line) !important;
+  --tw-ring-color: var(--bg) !important;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45) !important;
+}
+
+html.dark #nav-tab-chat.bg-blue-600 {
+  background-color: var(--accent) !important;
+  color: var(--accent-ink) !important;
+  border-color: var(--accent-text) !important;
+}
+
+html.dark #global-toast {
+  background-color: var(--raised) !important;
+  color: var(--text) !important;
+  border: 1px solid var(--line) !important;
+}
+
+/* Explicit white paper preservation inside dark editor */
+html.dark #editor-main-scroll {
+  background-color: var(--outer) !important;
+}
+
+.screenplay-page-sheet,
+.screenplay-title-page-sheet,
+html.dark .screenplay-page-sheet,
+html.dark .screenplay-title-page-sheet {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+}
+
+html.dark .screenplay-page-sheet .screenplay-block,
+html.dark .screenplay-page-sheet .screenplay-block-text,
+html.dark .screenplay-title-page-sheet .tp-field {
+  color: #0f172a !important;
+}
+
+/* ==========================================================================
+   SCRIPTORA Microinteractions (200-400ms, transform/opacity, reduced-motion safe)
+   ========================================================================== */
+
+/* 1. Connected Progress Line */
+.scriptora-stepper-track {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0;
+}
+
+.scriptora-stepper-line {
+  height: 2px;
+  width: 28px;
+  background-color: var(--line);
+  overflow: hidden;
+  border-radius: 9999px;
+}
+
+.scriptora-stepper-line-fill {
+  height: 100%;
+  width: 100%;
+  background-color: var(--accent);
+  transform-origin: left center;
+  transform: scaleX(0);
+  transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.scriptora-stepper-line.is-complete .scriptora-stepper-line-fill {
+  transform: scaleX(1);
+}
+
+/* 2. Skeleton-to-Content Smooth Reveal */
+@keyframes scriptoraSkeletonReveal {
+  0% { opacity: 0; transform: translateY(4px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+.scriptora-content-reveal {
+  animation: scriptoraSkeletonReveal 240ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* 4. Elastic Scrolling Container */
+.scriptora-elastic-list {
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+/* 5. Swipe-to-Action Row */
+.scriptora-swipe-wrapper {
+  position: relative;
+  overflow: hidden;
+}
+
+.scriptora-swipe-actions {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: stretch;
+  z-index: 1;
+}
+
+.scriptora-swipe-foreground {
+  position: relative;
+  z-index: 2;
+  background-color: var(--surface);
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+}
+
+/* 6. Hold-to-Confirm Progress Fill */
+.scriptora-hold-btn {
+  position: relative;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.scriptora-hold-fill {
+  position: absolute;
+  inset: 0;
+  background-color: rgba(237, 73, 86, 0.28);
+  transform-origin: left center;
+  transform: scaleX(0);
+  pointer-events: none;
+}
+
+/* 7. Editor Selection Toolbar (360ms fade-in) */
+#editor-selection-toolbar {
+  position: fixed;
+  z-index: 60;
+  opacity: 0;
+  transform: translate(-50%, -4px) scale(0.97);
+  transition: opacity 360ms cubic-bezier(0.16, 1, 0.3, 1), transform 360ms cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+
+#editor-selection-toolbar.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0) scale(1);
+  pointer-events: auto;
+}
+
+/* 8. Completion Particles */
+.scriptora-particle-dot {
+  position: fixed;
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  pointer-events: none;
+  z-index: 9999;
+  transition: transform 360ms cubic-bezier(0.16, 1, 0.3, 1), opacity 360ms ease-out;
+  will-change: transform, opacity;
+}
+
+/* 10. Animated Empty State (220ms) */
+@keyframes scriptoraEmptyEnter {
+  0% { opacity: 0; transform: translateY(8px) scale(0.98); }
+  100% { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.scriptora-empty-enter {
+  animation: scriptoraEmptyEnter 220ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* ==========================================================================
+   SCRIPTORA Prompt 2: Animated Icon Collection, Button & Input Interactions
+   ========================================================================== */
+
+/* Context-specific icon micro-animations (150-280ms) */
+@keyframes scriptoraBellSwing {
+  0% { transform: rotate(0deg); }
+  25% { transform: rotate(14deg); }
+  55% { transform: rotate(-11deg); }
+  80% { transform: rotate(6deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes scriptoraTrashTilt {
+  0% { transform: rotate(0deg) scale(1); }
+  40% { transform: rotate(-8deg) scale(1.06); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+
+@keyframes scriptoraThemePop {
+  0% { transform: rotate(-35deg) scale(0.84); opacity: 0.7; }
+  100% { transform: rotate(0deg) scale(1); opacity: 1; }
+}
+
+.anim-bell-btn:hover .material-symbols-outlined,
+.anim-bell-ring {
+  transform-origin: top center;
+  animation: scriptoraBellSwing 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.anim-trash-btn:hover .material-symbols-outlined,
+.anim-trash-btn:focus-visible .material-symbols-outlined {
+  animation: scriptoraTrashTilt 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.anim-theme-btn .material-symbols-outlined {
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.anim-theme-btn:hover .material-symbols-outlined {
+  transform: rotate(16deg) scale(1.08);
+}
+
+.anim-theme-spin {
+  animation: scriptoraThemePop 240ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.anim-icon-pop {
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), color 160ms ease;
+}
+
+button:hover .anim-icon-pop,
+a:hover .anim-icon-pop {
+  transform: scale(1.08);
+}
+
+button:active .anim-icon-pop,
+a:active .anim-icon-pop {
+  transform: scale(0.92);
+}
+
+.anim-close-btn .material-symbols-outlined {
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.anim-close-btn:hover .material-symbols-outlined {
+  transform: rotate(90deg);
+}
+
+/* Consistent button press & loading feedback */
+button:not(:disabled),
+a[role="button"] {
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease, border-color 150ms ease, color 150ms ease, opacity 150ms ease;
+}
+
+button:not(:disabled):active {
+  transform: scale(0.985);
+}
+
+button.is-loading {
+  opacity: 0.78;
+  pointer-events: none;
+  cursor: wait !important;
+}
+
+/* 01. Float Label Input (hint stays visible above/inside) */
+.scriptora-float-field {
+  position: relative;
+}
+
+.scriptora-float-input {
+  width: 100%;
+  height: 44px;
+  padding: 16px 36px 4px 12px;
+  font-size: 13px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background-color: var(--raised);
+  color: var(--text);
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+}
+
+html:not(.dark) .scriptora-float-input {
+  background-color: #f8fafc;
+  border-color: #e2e8f0;
+  color: #0f172a;
+}
+
+.scriptora-float-input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.scriptora-float-label {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dim);
+  pointer-events: none;
+  transform-origin: left top;
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1), top 180ms cubic-bezier(0.16, 1, 0.3, 1), color 180ms ease, font-size 180ms ease;
+}
+
+.scriptora-float-input:focus + .scriptora-float-label,
+.scriptora-float-input:not(:placeholder-shown) + .scriptora-float-label {
+  top: 7px;
+  transform: translateY(0) scale(0.82);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+/* 04. Validation fixed-height slot (prevents layout jumps) */
+.scriptora-validation-slot {
+  min-height: 18px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 16px;
+  transition: opacity 160ms ease, color 160ms ease;
+}
+
+/* 05. Segmented 6-Digit OTP Boxes */
+.scriptora-otp-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.scriptora-otp-box {
+  height: 46px;
+  text-align: center;
+  font-family: 'Courier Prime', monospace;
+  font-size: 18px;
+  font-weight: 700;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background-color: var(--raised);
+  color: var(--text);
+  transition: border-color 160ms ease, transform 160ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 160ms ease;
+}
+
+html:not(.dark) .scriptora-otp-box {
+  background-color: #f8fafc;
+  border-color: #cbd5e1;
+  color: #0f172a;
+}
+
+.scriptora-otp-box:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16);
+  transform: translateY(-1px);
+}
+
+.scriptora-otp-box.is-filled {
+  border-color: var(--accent-text);
+}
+
+.nav-tab-item {
+  position: relative;
+}
+
+.nav-tab-icon {
+  transition: transform 190ms cubic-bezier(0.16, 1, 0.3, 1), color 180ms ease;
+  transform: translateY(4px) scale(1);
+  will-change: transform;
+}
+
+.nav-tab-item.is-active .nav-tab-icon {
+  transform: translateY(-2px) scale(1);
+  font-variation-settings: 'FILL' 1;
+}
+
+@keyframes scriptoraNavIconExpand {
+  0% { transform: translateY(4px) scale(1); }
+  50% { transform: translateY(-3px) scale(1.08); }
+  100% { transform: translateY(-2px) scale(1); }
+}
+
+.nav-tab-item.is-active.is-just-selected .nav-tab-icon {
+  animation: scriptoraNavIconExpand 210ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.nav-tab-label {
+  display: block;
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  transform: translateY(4px);
+  transition: opacity 180ms cubic-bezier(0.16, 1, 0.3, 1), transform 180ms cubic-bezier(0.16, 1, 0.3, 1), max-height 180ms cubic-bezier(0.16, 1, 0.3, 1), margin-top 180ms ease;
+  pointer-events: none;
+}
+
+.nav-tab-item.is-active .nav-tab-label {
+  max-height: 14px;
+  margin-top: 2px;
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scriptora-stepper-line-fill,
+  .scriptora-content-reveal,
+  .scriptora-elastic-list,
+  .scriptora-swipe-foreground,
+  #editor-selection-toolbar,
+  .scriptora-particle-dot,
+  .scriptora-empty-enter,
+  .anim-bell-ring,
+  .anim-theme-spin,
+  .anim-icon-pop,
+  .scriptora-float-label,
+  .scriptora-otp-box,
+  .nav-tab-icon,
+  .nav-tab-label,
+  .nav-tab-item.is-active.is-just-selected .nav-tab-icon {
+    animation: none !important;
+    transition-duration: 0.01ms !important;
   }
 }
 

@@ -150,7 +150,7 @@ export function attachNotificationsEvents(navigate) {
 
     if (simState === 'empty' || (filter === 'unread' && notifications.filter(n => n.unread).length === 0)) {
       feedContainer.innerHTML = `
-        <div class="p-8 bg-white border border-slate-200/80 rounded-2xl flex flex-col items-center text-center gap-2">
+        <div class="p-8 bg-white border border-slate-200/80 rounded-2xl flex flex-col items-center text-center gap-2 scriptora-empty-enter">
           <div class="w-12 h-12 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center">
             <span class="material-symbols-outlined text-2xl">check_circle</span>
           </div>

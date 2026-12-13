@@ -9,6 +9,16 @@ import { positionPopup, openModal, closeModal } from '../utils/popupPosition.js'
 import { renderPdfImportModalHtml, attachPdfImportModalEvents } from '../components/pdfImportModal.js';
 import { renderWorkspaceRecycleBinModalHtml, attachWorkspaceRecycleBinEvents } from '../components/workspaceRecycleBinModal.js';
 import { renderRecycleBinIcon } from '../utils/recycleBinInteractions.js';
+import { attachElasticScroll, attachSwipeToAction, triggerCompletionParticles } from '../utils/microinteractions.js';
+function esc(val) {
+  return String(val ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function getDraftSceneSnippet(draft) {
   if (!draft) return '';
   try {
@@ -60,7 +70,7 @@ export function renderWorkspaceScreen() {
   return `
     ${renderHeader('Workspace', 'Your writing space.')}
 
-    <main class="flex-1 flex flex-col relative w-full pt-16 pb-20 bg-surface">
+    <main id="main-content" tabindex="-1" class="flex-1 flex flex-col relative w-full pt-16 pb-20 bg-surface focus:outline-none">
       <div class="flex flex-col w-full max-w-2xl mx-auto px-4 pt-3 pb-8 space-y-5 fade-in">
         
         <!-- Header Title & Telemetry -->
@@ -70,7 +80,7 @@ export function renderWorkspaceScreen() {
             <p class="text-xs text-slate-500 mt-0.5 truncate">Your writing space.</p>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
-            <button type="button" id="btn-workspace-recycle-bin" class="inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs px-2.5 py-1.5 rounded-xl font-semibold shadow-2xs transition-colors cursor-pointer" title="Recycle Bin">
+            <button type="button" id="btn-workspace-recycle-bin" class="anim-trash-btn inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs px-2.5 py-1.5 rounded-xl font-semibold shadow-2xs transition-colors cursor-pointer" title="Recycle Bin">
               ${renderRecycleBinIcon('w-4 h-4', 'text-red-600')}
               <span class="hidden sm:inline">Recycle Bin</span>
               <span id="workspace-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
@@ -92,16 +102,16 @@ export function renderWorkspaceScreen() {
                 ${currentDraft.updated || 'Recently'}
               </span>
             </div>
-            <h2 class="font-semibold text-base text-slate-900 mt-2 font-heading tracking-tight">${currentDraft.title}</h2>
-            <p class="text-xs text-slate-500 mt-0.5">${currentDraft.draft} · ${sceneLabel} · ${currentDraft.pages || 1} pages</p>
+            <h2 class="font-semibold text-base text-slate-900 mt-2 font-heading tracking-tight">${esc(currentDraft.title)}</h2>
+            <p class="text-xs text-slate-500 mt-0.5">${esc(currentDraft.draft)} · ${esc(sceneLabel)} · ${currentDraft.pages || 1} pages</p>
             
             <div class="rounded-xl p-3 mt-3 bg-slate-50 border border-slate-100">
               <div class="flex items-center justify-between text-xs font-bold text-blue-600 uppercase tracking-wider">
-                <span>${sceneLabel.toUpperCase()}</span>
+                <span>${esc(sceneLabel.toUpperCase())}</span>
                 <span class="material-symbols-outlined text-[15px] text-slate-400">movie</span>
               </div>
               <p class="font-mono italic text-[11px] text-slate-600 mt-1 line-clamp-2 leading-relaxed">
-                ${getDraftSceneSnippet(currentDraft)}
+                ${esc(getDraftSceneSnippet(currentDraft))}
               </p>
             </div>
 
@@ -115,7 +125,7 @@ export function renderWorkspaceScreen() {
         <!-- New / Import Screenplay Action Cards -->
         ${!hasScripts ? `
           <!-- State A: Zero screenplays -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 scriptora-empty-enter" id="workspace-empty-state">
             <button type="button" id="btn-new-screenplay-card" aria-label="Create New Screenplay" class="w-full group bg-white hover:bg-blue-50/40 active:scale-[0.99] rounded-2xl border-2 border-dashed border-blue-200/90 hover:border-blue-400 p-6 sm:py-8 sm:px-5 flex flex-col items-center justify-center text-center transition-all shadow-xs focus:outline-none focus:ring-2 focus:ring-blue-500/20 cursor-pointer">
               <div class="w-12 h-12 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center mb-2.5 group-hover:scale-105 group-hover:bg-blue-100 transition-all shadow-xs">
                 <span class="material-symbols-outlined text-[26px] font-bold">add</span>
@@ -130,6 +140,23 @@ export function renderWorkspaceScreen() {
               <h3 class="font-heading font-bold text-base text-slate-900 tracking-tight">Import Script (PDF)</h3>
               <p class="text-xs text-slate-500 font-medium mt-1">Parse PDF into editable scenes.</p>
             </button>
+          </div>
+          <div class="bg-slate-50 border border-slate-200/80 rounded-2xl p-4 flex flex-col gap-2" aria-label="Getting Started Guide">
+            <div class="text-xs font-bold uppercase tracking-wider text-slate-500 font-heading">Writer Workflow</div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs text-slate-600">
+              <div class="bg-white rounded-xl border border-slate-200/70 p-2.5">
+                <strong class="text-slate-900 block">1. Write or Import</strong>
+                <span>Author in A4 Fountain format or import PDF/FDX drafts offline or online.</span>
+              </div>
+              <div class="bg-white rounded-xl border border-slate-200/70 p-2.5">
+                <strong class="text-slate-900 block">2. Deterministic Diagnostics</strong>
+                <span>Jump straight to lint issues, apply safe fixes, and inspect real telemetry.</span>
+              </div>
+              <div class="bg-white rounded-xl border border-slate-200/70 p-2.5">
+                <strong class="text-slate-900 block">3. Plan &amp; Export</strong>
+                <span>Organize Beat Sheets &amp; Index Cards and export Unicode PDF/CSV breakdowns.</span>
+              </div>
+            </div>
           </div>
         ` : `
           <!-- State B: Screenplays exist (Sleek compact horizontal cards) -->
@@ -176,23 +203,29 @@ export function renderWorkspaceScreen() {
           </div>
 
           <!-- Scripts Library Container -->
-          <div class="bg-white rounded-xl border border-slate-100 shadow-sm divide-y divide-slate-100 overflow-hidden" id="screenplays-library-list">
+          <div class="bg-white rounded-xl border border-slate-100 shadow-sm divide-y divide-slate-100 overflow-hidden max-h-[60vh] overflow-y-auto no-scrollbar" id="screenplays-library-list">
             ${scripts.map(script => `
-              <div data-script-id="${script.id}" class="script-item-row px-3.5 py-3 flex items-center justify-between hover:bg-slate-50 transition-colors cursor-pointer group">
-                <div class="flex items-center gap-3 min-w-0 pr-2 flex-1">
-                  <div class="w-8 h-8 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0 group-hover:bg-blue-50 group-hover:text-blue-600 transition-colors">
-                    <span class="material-symbols-outlined text-[16px]">movie</span>
-                  </div>
-                  <div class="flex flex-col min-w-0">
-                    <span class="text-xs font-semibold text-slate-900 truncate">${script.title}</span>
-                    <span class="text-[11px] text-slate-500 truncate mt-0.5">${script.draft} · ${script.pages} pages · Edited ${script.updated}</span>
-                  </div>
+              <div data-script-id="${esc(script.id)}" class="scriptora-swipe-wrapper">
+                <div class="scriptora-swipe-actions">
+                  <button type="button" data-swipe-open class="px-3.5 bg-blue-600 text-white text-[11px] font-semibold flex items-center justify-center cursor-pointer" aria-label="Open ${esc(script.title)}">Open</button>
+                  <button type="button" data-swipe-delete class="px-3.5 bg-red-600 text-white text-[11px] font-semibold flex items-center justify-center cursor-pointer" aria-label="Move ${esc(script.title)} to Recycle Bin">Delete</button>
                 </div>
+                <div data-script-id="${esc(script.id)}" class="script-item-row scriptora-swipe-foreground px-3.5 py-3 flex items-center justify-between hover:bg-slate-50 transition-colors cursor-pointer group">
+                  <div class="flex items-center gap-3 min-w-0 pr-2 flex-1">
+                    <div class="w-8 h-8 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0 group-hover:bg-blue-50 group-hover:text-blue-600 transition-colors">
+                      <span class="material-symbols-outlined text-[16px]">movie</span>
+                    </div>
+                    <div class="flex flex-col min-w-0">
+                      <span class="text-xs font-semibold text-slate-900 truncate">${esc(script.title)}</span>
+                      <span class="text-[11px] text-slate-500 truncate mt-0.5">${esc(script.draft)} · ${script.pages} pages · Edited ${esc(script.updated)}</span>
+                    </div>
+                  </div>
 
-                <div class="relative">
-                  <button type="button" class="script-more-btn w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors" data-script-id="${script.id}" aria-label="More actions">
-                    <span class="material-symbols-outlined text-[18px]">more_vert</span>
-                  </button>
+                  <div class="relative">
+                    <button type="button" class="script-more-btn w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors" data-script-id="${esc(script.id)}" aria-label="More actions for ${esc(script.title)}">
+                      <span class="material-symbols-outlined text-[18px]">more_vert</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             `).join('')}
@@ -222,7 +255,7 @@ export function renderWorkspaceScreen() {
             </div>
             <h3 class="font-bold text-base text-slate-900">Create New Screenplay</h3>
           </div>
-          <button id="close-new-script-modal" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100">
+          <button type="button" id="close-new-script-modal" aria-label="Close modal" class="anim-close-btn w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100">
             <span class="material-symbols-outlined text-[18px]">close</span>
           </button>
         </div>
@@ -311,26 +344,53 @@ export function attachWorkspaceEvents(navigate) {
     };
   }
 
-  // Row clicks to open editor
+  // Row clicks to open editor + Swipe-to-Action + Elastic list scroll
+  const libraryListEl = document.getElementById('screenplays-library-list');
+  if (libraryListEl) attachElasticScroll(libraryListEl);
+
+  document.querySelectorAll('.scriptora-swipe-wrapper').forEach(wrapper => {
+    const sid = wrapper.getAttribute('data-script-id');
+    attachSwipeToAction(wrapper, {
+      onOpen: async () => {
+        await store.selectScript(sid);
+        navigate(`/editor/${sid}`);
+      },
+      onDelete: async () => {
+        if (confirm("Move this screenplay to Recycle Bin? You can restore it or delete it forever inside Recycle Bin.")) {
+          await api.deleteScript(sid);
+          await store.refreshScripts();
+          showToast('Screenplay moved to Recycle Bin');
+          navigate('/workspace', true);
+        }
+      }
+    });
+  });
+
   document.querySelectorAll('.script-item-row').forEach(row => {
     row.onclick = async (e) => {
       if (e.target.closest('.script-more-btn')) return;
+      const wrapper = row.closest('.scriptora-swipe-wrapper');
+      if (wrapper && wrapper.dataset.swipeOpenState === 'open') return;
       const scriptId = row.getAttribute('data-script-id');
       await store.selectScript(scriptId);
       navigate(`/editor/${scriptId}`);
     };
   });
 
-  // Search input live filter
+  // Search input live filter (debounced 120ms to avoid DOM thrashing on long lists)
   const searchInput = document.getElementById('screenplay-search');
   if (searchInput) {
+    let searchTimer = null;
     searchInput.oninput = (e) => {
       const term = e.target.value.toLowerCase().trim();
-      const rows = document.querySelectorAll('#screenplays-library-list .script-item-row');
-      rows.forEach(r => {
-        const title = r.querySelector('.font-semibold')?.textContent.toLowerCase() || '';
-        r.style.display = title.includes(term) ? 'flex' : 'none';
-      });
+      if (searchTimer) clearTimeout(searchTimer);
+      searchTimer = window.setTimeout(() => {
+        const rows = document.querySelectorAll('#screenplays-library-list .scriptora-swipe-wrapper');
+        rows.forEach(r => {
+          const title = r.querySelector('.font-semibold')?.textContent.toLowerCase() || '';
+          r.style.display = title.includes(term) ? 'block' : 'none';
+        });
+      }, 120);
     };
   }
 
@@ -376,6 +436,8 @@ export function attachWorkspaceEvents(navigate) {
         const script = await api.createScript({ title, format, genre });
         await store.refreshScripts();
         await store.selectScript(script.id);
+        const submitBtn = formNewScript.querySelector('button[type="submit"]');
+        if (submitBtn) triggerCompletionParticles(submitBtn);
         toggleNewScriptModal(false);
         showToast(`Created "${script.title}"`);
         navigate(`/editor/${script.id}`);
@@ -477,4 +539,15 @@ export function attachWorkspaceEvents(navigate) {
       showToast('Exported library manifest (.json)');
     };
   }
+
+  // Handle post-onboarding first action (?onboard=new | ?onboard=import)
+  try {
+    const hashQuery = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : window.location.search;
+    const onboardAction = new URLSearchParams(hashQuery).get('onboard');
+    if (onboardAction === 'new') {
+      toggleNewScriptModal(true);
+    } else if (onboardAction === 'import') {
+      document.getElementById('btn-import-pdf-card')?.click();
+    }
+  } catch (_) {}
 }

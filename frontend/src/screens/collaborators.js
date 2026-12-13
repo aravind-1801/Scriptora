@@ -108,7 +108,7 @@ export function renderCollaboratorsScreen(fromParam = null, scriptParam = null) 
             </div>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
-            <button id="btn-security-info" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200/70 text-slate-700 text-[11px] font-semibold transition-colors flex items-center gap-1 cursor-pointer">
+            <button type="button" id="btn-security-info" aria-label="View E2EE security details" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200/70 text-slate-700 text-[11px] font-semibold transition-colors flex items-center gap-1 cursor-pointer">
               <span class="material-symbols-outlined text-[14px]">shield</span>
               <span>Details</span>
             </button>
@@ -232,23 +232,19 @@ export function renderCollaboratorsScreen(fromParam = null, scriptParam = null) 
 
           <!-- Tab Content 1: Generate Join Code -->
           <div id="paneGenerateCode" class="bg-white border border-slate-200 rounded-xl p-4 shadow-xs flex flex-col gap-3">
-            <div class="flex items-center justify-between bg-slate-50 border border-slate-200 rounded-xl p-3">
-              <div class="flex flex-col">
-                <div class="flex items-center gap-1.5">
-                  <span class="text-[10px] uppercase font-bold text-slate-400">SCRIPT JOIN CODE</span>
-                  <span id="joinCodeStatusBadge" class="text-[9px] px-1.5 py-0.2 rounded-full font-bold uppercase tracking-wider bg-emerald-100 text-emerald-700">Active</span>
-                </div>
-                <span id="displayJoinCode" class="font-mono font-bold text-base text-blue-600 tracking-widest mt-0.5">${script.joinCode || 'A7K9-XP42'}</span>
+            <div class="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5">
+              <div class="flex flex-col min-w-0">
+                <span class="text-[10px] uppercase font-bold text-slate-400 tracking-wider">SCRIPT JOIN CODE</span>
+                <span id="displayJoinCode" class="font-mono font-bold text-base text-blue-600 tracking-widest mt-0.5 select-all truncate">${script.joinCode || 'A7K9-XP42'}</span>
               </div>
-              <div class="flex items-center gap-1.5">
-                <button id="copyJoinCodeBtn" class="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 active:scale-95 text-xs font-medium flex items-center gap-1 shadow-xs transition-all cursor-pointer">
-                  <span class="material-symbols-outlined text-[15px]">content_copy</span>
-                  <span id="copyJoinCodeLabel">Copy</span>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" id="copyJoinCodeBtn" class="w-8 h-8 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 active:scale-95 flex items-center justify-center shadow-xs transition-all cursor-pointer" aria-label="Copy join code" title="Copy join code">
+                  <span class="material-symbols-outlined text-[16px]" id="copyJoinCodeIcon">content_copy</span>
                 </button>
-                <button id="regenJoinCodeBtn" class="p-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 active:scale-95 text-xs shadow-xs transition-all cursor-pointer" title="Regenerate Code">
+                <button type="button" id="regenJoinCodeBtn" class="w-8 h-8 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 active:scale-95 flex items-center justify-center shadow-xs transition-all cursor-pointer" aria-label="Regenerate join code" title="Regenerate Code">
                   <span class="material-symbols-outlined text-[16px]">refresh</span>
                 </button>
-                <button id="revokeJoinCodeBtn" class="p-1.5 rounded-lg bg-white border border-slate-200 text-rose-600 hover:bg-rose-50 active:scale-95 text-xs shadow-xs transition-all cursor-pointer" title="Revoke Code">
+                <button type="button" id="revokeJoinCodeBtn" class="w-8 h-8 rounded-lg bg-white border border-slate-200 text-rose-600 hover:bg-rose-50 active:scale-95 flex items-center justify-center shadow-xs transition-all cursor-pointer" aria-label="Revoke join code" title="Revoke Code">
                   <span class="material-symbols-outlined text-[16px]">block</span>
                 </button>
               </div>
@@ -322,14 +318,12 @@ export function renderCollaboratorsScreen(fromParam = null, scriptParam = null) 
           </div>
         </div>
 
-        ${isFromEditor ? `
-          <div class="pt-2">
-            <a href="${returnUrl}" id="collab-bottom-return-btn" class="w-full py-2.5 px-4 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold text-xs flex items-center justify-center gap-2 border border-blue-200 shadow-2xs no-underline transition-all active:scale-98">
-              <span class="material-symbols-outlined text-[18px]">edit_note</span>
-              <span>Return to Editor (${script.title || 'Screenplay'})</span>
-            </a>
-          </div>
-        ` : ''}
+        <div class="pt-2">
+          <button type="button" id="collab-bottom-return-btn" data-return-target="${isFromEditor && scriptId ? returnUrl : '/workspace'}" class="w-full py-2.5 px-4 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 font-semibold text-xs flex items-center justify-center gap-2 border border-blue-200 shadow-2xs transition-all active:scale-98 cursor-pointer">
+            <span class="material-symbols-outlined text-[18px]">${isFromEditor ? 'edit_note' : 'arrow_back'}</span>
+            <span>${isFromEditor ? `Return to Editor (${script.title || 'Screenplay'})` : 'Return to Workspace'}</span>
+          </button>
+        </div>
 
       </div>
     </main>
@@ -338,7 +332,7 @@ export function renderCollaboratorsScreen(fromParam = null, scriptParam = null) 
     <div id="roleSelectorPopover" class="hidden fixed z-50 bg-white border border-slate-200 rounded-xl shadow-xl w-60 py-1 overflow-hidden fade-in">
       <div class="px-3 py-1.5 border-b border-slate-100 flex items-center justify-between">
         <span class="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Change Role</span>
-        <button id="closeRolePopoverBtn" class="text-slate-400 hover:text-slate-600 cursor-pointer">
+        <button type="button" id="closeRolePopoverBtn" aria-label="Close role menu" class="text-slate-400 hover:text-slate-600 cursor-pointer">
           <span class="material-symbols-outlined text-[14px]">close</span>
         </button>
       </div>
@@ -483,14 +477,14 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
 
   const bottomReturnBtn = document.getElementById('collab-bottom-return-btn');
   if (bottomReturnBtn) {
-    bottomReturnBtn.onclick = (e) => {
+    bottomReturnBtn.onclick = async (e) => {
       e.preventDefault();
+      const target = bottomReturnBtn.getAttribute('data-return-target') || (isFromEditor && scriptId ? returnUrl : '/workspace');
       if (isFromEditor) sessionStorage.removeItem('scriptora_from_editor');
-      if (window.scriptoraRouter) {
-        window.scriptoraRouter.back(returnUrl);
-      } else {
-        navigate(returnUrl);
+      if (scriptId) {
+        try { await store.selectScript(scriptId); } catch (_) {}
       }
+      navigate(target);
     };
   }
 
@@ -967,15 +961,15 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
     };
   }
 
-  // Copy code
+  // Copy code (icon-only feedback)
   const copyBtn = document.getElementById('copyJoinCodeBtn');
-  const copyLabel = document.getElementById('copyJoinCodeLabel');
+  const copyIcon = document.getElementById('copyJoinCodeIcon');
   if (copyBtn) {
     copyBtn.onclick = () => {
-      const code = document.getElementById('displayJoinCode')?.textContent || activeCode;
+      const code = (document.getElementById('displayJoinCode')?.textContent || activeCode).trim();
       navigator.clipboard?.writeText(code);
-      if (copyLabel) copyLabel.textContent = 'Copied!';
-      setTimeout(() => { if (copyLabel) copyLabel.textContent = 'Copy'; }, 1800);
+      if (copyIcon) copyIcon.textContent = 'check';
+      setTimeout(() => { if (copyIcon) copyIcon.textContent = 'content_copy'; }, 1800);
       showToast(`Copied code: ${code}`);
     };
   }
@@ -1135,17 +1129,17 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
       }
       if (secModalActions) {
         secModalActions.innerHTML = `
-          <div class="flex items-center gap-2">
-            <button id="btn-rotate-e2ee" class="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-semibold cursor-pointer shadow-xs transition-all flex items-center gap-1.5">
+          <div class="flex items-center gap-2 flex-1">
+            <button id="btn-rotate-e2ee" class="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-semibold cursor-pointer shadow-xs transition-all flex items-center gap-1.5">
               <span class="material-symbols-outlined text-[15px]">published_with_changes</span>
               <span>Rotate Master Encryption Key</span>
             </button>
-            <button id="btn-disable-e2ee" class="px-2.5 py-1.5 text-xs text-rose-600 hover:bg-rose-50 rounded-lg font-medium transition-colors cursor-pointer" title="Deactivate E2EE">
+            <button id="btn-disable-e2ee" class="h-9 px-2.5 text-xs text-rose-600 hover:bg-rose-50 rounded-lg font-medium transition-colors cursor-pointer" title="Deactivate E2EE">
               Deactivate
             </button>
           </div>
-          <button id="closeSecModalBtn2" class="px-3.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium cursor-pointer">
-            Close
+          <button type="button" id="closeSecModalBtn2" class="h-9 w-9 shrink-0 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer transition-colors" aria-label="Close modal" title="Close">
+            <span class="material-symbols-outlined text-[18px]">close</span>
           </button>
         `;
         attachActiveE2EEHandlers(e2ee);
@@ -1164,12 +1158,12 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
       }
       if (secModalActions) {
         secModalActions.innerHTML = `
-          <button id="btn-toggle-e2ee-enable" class="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-xs font-semibold cursor-pointer shadow-xs transition-all flex items-center gap-1.5">
+          <button id="btn-toggle-e2ee-enable" class="h-9 flex-1 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-xs font-semibold cursor-pointer shadow-xs transition-all flex items-center justify-center gap-1.5">
             <span class="material-symbols-outlined text-[15px]">lock</span>
             <span id="e2ee-toggle-label">Activate Zero-Knowledge E2EE</span>
           </button>
-          <button id="closeSecModalBtn2" class="px-3.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium cursor-pointer">
-            Close
+          <button type="button" id="closeSecModalBtn2" class="h-9 w-9 shrink-0 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer transition-colors" aria-label="Close modal" title="Close">
+            <span class="material-symbols-outlined text-[18px]">close</span>
           </button>
         `;
         attachInactiveE2EEHandlers();

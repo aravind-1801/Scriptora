@@ -22,6 +22,13 @@ import {
 import { getDataMode, isLocalMode, isCloudMode } from './dataMode.js';
 import { getInstallationIdSync } from './localDatabase.js';
 import {
+  makeOperationId,
+  computeSyncStatus,
+  mergeCloudAndLocalBeats,
+  replayPlanningQueue,
+  resolvePlanningConflictOp
+} from '../utils/planningSync.js';
+import {
   signOutFirebase,
   signInWithGoogleFirebase,
   sendFirebasePhoneOtp,
@@ -33,6 +40,10 @@ import {
   createCorrelationId
 } from './diagnostics.js';
 import * as localRepo from './localRepository.js';
+import { analyzeScreenplayDeterministic, computeScreenplayHashSync } from '../engine/screenplayAnalytics.js';
+import { parseScreenplay, lintScreenplay as lintScreenplayRules, screenplayToFountainText } from '../engine/screenplayParser.js';
+import { extractProductionBreakdownDeterministic } from '../engine/productionExtractor.js';
+import { answerQueryDeterministic, buildDeterministicBrief } from '../engine/screenplayQa.js';
 
 export {
   isCloudConfigured,
@@ -326,7 +337,42 @@ export async function refreshAccessSession() {
   return outcome?.ok ? outcome.user : null;
 }
 
+const inFlightGetRequests = new Map();
+
+async function executeIdempotentGetWithJitter(endpoint, options) {
+  try {
+    return await executeRequest(endpoint, options);
+  } catch (err) {
+    const isTransient = Boolean(err?.isNetworkError || err?.status === 502 || err?.status === 503 || err?.status === 504);
+    if (!isTransient || options.skipRetry || options.signal?.aborted) {
+      throw err;
+    }
+    const jitterMs = 250 + Math.floor(Math.random() * 150);
+    await new Promise(r => setTimeout(r, jitterMs));
+    return executeRequest(endpoint, options);
+  }
+}
+
 async function request(endpoint, options = {}) {
+  const method = (options.method || 'GET').toUpperCase();
+  const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
+  const canDedup = method === 'GET' && !options.signal && !options.skipDedup && !isLocalMode();
+  if (!canDedup) {
+    return executeRequest(endpoint, options);
+  }
+  const token = getAuthToken();
+  const dedupKey = `${token ? token.slice(-12) : 'anon'}:${cleanEndpoint}`;
+  if (inFlightGetRequests.has(dedupKey)) {
+    return inFlightGetRequests.get(dedupKey);
+  }
+  const promise = executeIdempotentGetWithJitter(endpoint, options).finally(() => {
+    inFlightGetRequests.delete(dedupKey);
+  });
+  inFlightGetRequests.set(dedupKey, promise);
+  return promise;
+}
+
+async function executeRequest(endpoint, options = {}) {
   if (isLocalMode()) {
     const localErr = new Error('Cloud backend requests are disabled in Local Workspace mode.');
     localErr.isLocalDisabled = true;
@@ -1623,6 +1669,17 @@ export async function getScreenplay(scriptId) {
     }
   }
 
+  // Check for unsynced offline edits BEFORE letting stale cloud data overwrite local work
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const pendingRaw = localStorage.getItem(getUserStorageKey('pending_sync'));
+      const pendingMap = pendingRaw ? JSON.parse(pendingRaw) : null;
+      if (pendingMap && pendingMap[scriptId]?.screenplay?.scenes) {
+        screenplay = pendingMap[scriptId].screenplay;
+      }
+    } catch (_) {}
+  }
+
   if (!screenplay) {
     try {
       const data = await request(`/screenplay/${scriptId}`);
@@ -1694,7 +1751,7 @@ export async function getScreenplay(scriptId) {
   return emptyTemplate;
 }
 
-export async function saveScreenplay(scriptId, screenplay) {
+export async function saveScreenplay(scriptId, screenplay, options = {}) {
   const resolvedId = (scriptId && scriptId !== 'undefined' && scriptId !== 'null')
     ? scriptId
     : (screenplay?.id && screenplay.id !== 'undefined' && screenplay.id !== 'null' ? screenplay.id : null);
@@ -1739,13 +1796,28 @@ export async function saveScreenplay(scriptId, screenplay) {
   }
 
   try {
+    const payload = { screenplay };
+    if (options.forceOverwrite) {
+      payload.forceOverwrite = true;
+    } else if (options.expectedRevision !== undefined && options.expectedRevision !== null) {
+      payload.expectedRevision = options.expectedRevision;
+    } else if (Number.isInteger(screenplay?.revision) && screenplay.revision > 0) {
+      payload.expectedRevision = screenplay.revision;
+    }
     const res = await request(`/screenplay/${scriptId}`, {
       method: 'PUT',
-      body: JSON.stringify({ screenplay })
+      body: JSON.stringify(payload)
     });
+    if (res?.screenplay?.revision && screenplay) {
+      screenplay.revision = res.screenplay.revision;
+      localStorage.setItem(getUserStorageKey(`screenplay_${scriptId}`), JSON.stringify(screenplay));
+    }
     clearQueuedScreenplaySync(scriptId);
     return res;
   } catch (err) {
+    if (err?.status === 409) {
+      throw err;
+    }
     if (!shouldFallbackToOfflineCache(err)) {
       throw err;
     }
@@ -2592,59 +2664,164 @@ export async function updateIntelligenceContext(scriptId, context) {
   }
 }
 
-export async function getIntelligenceAnalysis(scriptId) {
-  if (isLocalMode()) {
-    const script = await localRepo.getScript(scriptId);
-    const screenplay = await localRepo.getScreenplay(scriptId);
-    return localRepo.computeLocalIntelligenceAnalysis(script, screenplay);
+async function computeClientFallbackAnalysis(scriptId) {
+  let script = null;
+  let screenplay = null;
+  try { script = await getScript(scriptId); } catch (_) {}
+  try {
+    const cachedSp = localStorage.getItem(getUserStorageKey(`screenplay_${scriptId}`));
+    if (cachedSp) screenplay = JSON.parse(cachedSp);
+  } catch (_) {}
+  if (!screenplay) {
+    try { screenplay = await getScreenplay(scriptId); } catch (_) {}
   }
+  const analysis = analyzeScreenplayDeterministic(screenplay, {
+    script,
+    context: script?.context || null
+  });
+  return {
+    ...analysis,
+    cached: false,
+    offlineFallback: true,
+    context: script?.context || null,
+    logline: script?.logline || '',
+    synopsis: script?.synopsis || ''
+  };
+}
+
+export async function getIntelligenceAnalysis(scriptId) {
+  if (!scriptId) return null;
+  if (isLocalMode()) {
+    return await localRepo.getOrComputeLocalAnalysis(scriptId);
+  }
+  // Check content hash cache before making redundant network calls or if offline
+  let cachedSp = null;
+  try {
+    const raw = localStorage.getItem(getUserStorageKey(`screenplay_${scriptId}`));
+    if (raw) cachedSp = JSON.parse(raw);
+  } catch (_) {}
+  const localHash = cachedSp ? computeScreenplayHashSync(cachedSp) : null;
+
   try {
     const data = await request(`/intelligence/${scriptId}/analysis`);
-    return data;
-  } catch {
-    const script = await getScript(scriptId);
-    return {
-      script: {
-        id: script?.id || scriptId,
-        title: script?.title || "Untitled Screenplay",
-        draft: script?.draft || "Draft 1.0",
-        pages: script?.pages || 0
-      },
-      scores: script?.analysisScores || {
-        overall: 0,
-        pacing: 0,
-        dialogue: 0,
-        emotion: 0,
-        characterArc: 0,
-        continuity: 0,
-        storyStructure: 0,
-        theme: 0,
-        cinema: 0,
-        formatting: 0,
-        production: 0
+    if (data && data.analysisVersion) {
+      if (localHash && data.contentSha256 && localHash !== data.contentSha256 && cachedSp) {
+        // Newer local screenplay changes exist on device: compute on local unsynced screenplay rather than returning stale server analysis
+        return await computeClientFallbackAnalysis(scriptId);
       }
+      try {
+        localStorage.setItem(getUserStorageKey(`intel_analysis_${scriptId}`), JSON.stringify(data));
+      } catch (_) {}
+      return data;
+    }
+  } catch (_) {}
+
+  // Offline or transient cloud failure fallback: compute deterministically from locally cached screenplay
+  const fallback = await computeClientFallbackAnalysis(scriptId);
+  try {
+    const cachedIntel = localStorage.getItem(getUserStorageKey(`intel_analysis_${scriptId}`));
+    if (cachedIntel) {
+      const parsed = JSON.parse(cachedIntel);
+      if (parsed && parsed.contentSha256 === fallback.contentSha256) {
+        return { ...parsed, cached: true, offlineFallback: true };
+      }
+    }
+  } catch (_) {}
+  return fallback;
+}
+
+export async function analyzeIntelligence(scriptId, { screenplay = null, force = false } = {}) {
+  if (!scriptId) return null;
+  if (isLocalMode()) {
+    return await localRepo.getOrComputeLocalAnalysis(scriptId, { force });
+  }
+  try {
+    const data = await request(`/intelligence/${scriptId}/analyze`, {
+      method: 'POST',
+      body: JSON.stringify({ screenplay, force })
+    });
+    if (data) {
+      try {
+        localStorage.setItem(getUserStorageKey(`intel_analysis_${scriptId}`), JSON.stringify(data));
+      } catch (_) {}
+      return data;
+    }
+  } catch (_) {}
+  return await computeClientFallbackAnalysis(scriptId);
+}
+
+export async function lintScreenplay(scriptId, { format = 'auto', content = null } = {}) {
+  if (isLocalMode()) {
+    const screenplay = await localRepo.getScreenplay(scriptId);
+    const text = typeof content === 'string' ? content : screenplayToFountainText(screenplay);
+    const fmt = format === 'auto' ? (text.trimStart().startsWith('<') ? 'fdx' : 'fountain') : format;
+    const parseResult = parseScreenplay(text, fmt);
+    const diagnostics = lintScreenplayRules(text, parseResult, fmt);
+    return {
+      scriptId,
+      format: fmt,
+      engineVersion: 'p2-fountain-fdx-js-1.0.0',
+      provenance: 'ds_27_screenplay_format_conventions (CC0-1.0)',
+      parseStatus: parseResult.parse_status,
+      elements: parseResult.elements,
+      elementSequence: parseResult.element_sequence,
+      diagnostics
     };
+  }
+  try {
+    return await request(`/screenplay/${scriptId}/lint`, {
+      method: 'POST',
+      body: JSON.stringify({ format, content })
+    });
+  } catch (_) {
+    const fallback = await computeClientFallbackAnalysis(scriptId);
+    return fallback.formatting;
+  }
+}
+
+export async function generateIntelligenceBrief(scriptId, type = 'logline') {
+  if (!scriptId) {
+    return { source: 'missing_script', aiGenerated: false, text: 'Select a screenplay first.' };
+  }
+  if (isLocalMode()) {
+    return await localRepo.generateLocalBrief(scriptId, type);
+  }
+  try {
+    const data = await request(`/intelligence/${scriptId}/brief`, {
+      method: 'POST',
+      body: JSON.stringify({ type })
+    });
+    if (data && typeof data.text === 'string') return data;
+  } catch (_) {}
+  const analysis = await computeClientFallbackAnalysis(scriptId);
+  let script = null;
+  try { script = await getScript(scriptId); } catch (_) {}
+  return buildDeterministicBrief(type, analysis, script);
+}
+
+export async function autoExtractProductionBreakdown(scriptId, { apply = true, screenplay = null } = {}) {
+  if (!scriptId) return { items: [], addedCount: 0 };
+  if (isLocalMode()) {
+    return await localRepo.autoExtractLocalBreakdown(scriptId, { apply, screenplayOverride: screenplay });
+  }
+  try {
+    const data = await request(`/production/${scriptId}/auto-breakdown`, {
+      method: 'POST',
+      body: JSON.stringify({ apply, screenplay })
+    });
+    if (data?.breakdown) {
+      localStorage.setItem(getUserStorageKey(`prod_breakdown_${scriptId}`), JSON.stringify(data.breakdown));
+    }
+    return data;
+  } catch (err) {
+    throw err;
   }
 }
 
 export async function queryIntelligence(query, scriptId) {
   if (isLocalMode()) {
-    const script = await localRepo.getScript(scriptId);
-    const screenplay = await localRepo.getScreenplay(scriptId);
-    const stats = localRepo.computeLocalIntelligenceAnalysis(script, screenplay);
-    const title = script?.title || 'your current screenplay';
-    const scCount = stats.summary?.scenesCount || 0;
-    const chCount = stats.summary?.charactersCount || 0;
-    const wCount = stats.summary?.wordCount || 0;
-    if (!wCount) {
-      return `"${title}" is currently a blank draft (${scCount} scene, 0 words). Start writing scenes and dialogue in the Editor for deeper local structural analysis.`;
-    }
-    const qLower = String(query || '').toLowerCase();
-    const scenesList = (screenplay?.scenes || []).slice(0, 5).map((s, i) => `Scene ${s.number || i + 1}: ${s.slugline || 'Untitled'}`).join(', ');
-    if (qLower.includes('character') || qLower.includes('cast')) {
-      return `Local Analysis for "${title}": ${chCount} active characters across ${scCount} scenes (${wCount} words). Key scene headings: ${scenesList}.`;
-    }
-    return `Local Analysis for "${title}": ${scCount} scenes, ${chCount} characters, ~${wCount} words (overall score ${stats.scores.overall}/100, pacing ${stats.scores.pacing}/100, dialogue ${stats.scores.dialogue}/100). Computed locally from your IndexedDB workspace.`;
+    const res = await localRepo.queryLocalIntelligence(query, scriptId);
+    return res.answer;
   }
   try {
     const data = await request('/intelligence/query', {
@@ -2653,7 +2830,14 @@ export async function queryIntelligence(query, scriptId) {
     });
     return data.answer;
   } catch {
-    return `Analysis: In this screenplay, scene tempo and dialogue density align with core narrative milestones. Characters express distinct agendas in each beat.`;
+    const analysis = await computeClientFallbackAnalysis(scriptId);
+    let cachedSp = null;
+    try {
+      const raw = localStorage.getItem(getUserStorageKey(`screenplay_${scriptId}`));
+      if (raw) cachedSp = JSON.parse(raw);
+    } catch (_) {}
+    const breakdown = cachedSp ? extractProductionBreakdownDeterministic(cachedSp, scriptId) : null;
+    return answerQueryDeterministic(query, analysis, breakdown);
   }
 }
 
@@ -5578,4 +5762,332 @@ export async function deleteStoryboardScene(scriptId, sceneId) {
     updatedAt: new Date().toISOString()
   }).catch(() => {});
   return res;
+}
+
+
+// =============================================================================
+// BEAT SHEETS & INDEX-CARD PLANNING (Persistent Queue, Tombstones & Conflicts)
+// =============================================================================
+function getPlanningOwnerId() {
+  if (isLocalMode()) {
+    return `local_${localRepo.getInstallationId() || getInstallationIdSync() || 'default'}`;
+  }
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const u = JSON.parse(localStorage.getItem('scriptora_user') || '{}');
+      if (u?.id || u?.uid) return String(u.id || u.uid);
+    } catch (_) {}
+  }
+  return null;
+}
+
+function buildPlanningSyncStorage() {
+  return {
+    getQueue: (ownerId) => localRepo.getPlanningSyncQueue(ownerId),
+    updateOp: (ownerId, opId, updates) => localRepo.updatePlanningSyncOp(ownerId, opId, updates),
+    removeOp: (ownerId, opId) => localRepo.removePlanningSyncOp(ownerId, opId),
+    removeTombstone: (ownerId, scriptId, beatId) => localRepo.removePlanningTombstone(ownerId, scriptId, beatId)
+  };
+}
+
+function buildPlanningSyncTransport() {
+  return {
+    checkReachable: async () => {
+      try {
+        const res = await request('/health', { moduleName: 'health', timeoutMs: 4000 });
+        return Boolean(res);
+      } catch {
+        return false;
+      }
+    },
+    executeOp: async (op) => {
+      const headers = { 'X-Idempotency-Key': op.operationId };
+      if (op.type === 'CREATE') {
+        return await request(`/scripts/${op.scriptId}/planning`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ ...op.payload, id: op.beatId, operationId: op.operationId }),
+          moduleName: 'planning'
+        });
+      }
+      if (op.type === 'UPDATE') {
+        return await request(`/scripts/${op.scriptId}/planning/${op.beatId}`, {
+          method: 'PUT',
+          headers,
+          body: JSON.stringify({ ...op.payload, operationId: op.operationId }),
+          moduleName: 'planning'
+        });
+      }
+      if (op.type === 'DUPLICATE') {
+        return await request(`/scripts/${op.scriptId}/planning/${op.beatId}/duplicate`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ ...op.payload, operationId: op.operationId }),
+          moduleName: 'planning'
+        });
+      }
+      if (op.type === 'REORDER') {
+        return await request(`/scripts/${op.scriptId}/planning/reorder`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ orderedIds: op.payload?.orderedIds || [], operationId: op.operationId }),
+          moduleName: 'planning'
+        });
+      }
+      if (op.type === 'DELETE') {
+        const q = new URLSearchParams({ operationId: op.operationId });
+        if (op.payload?.expectedUpdatedAt) q.set('expectedUpdatedAt', op.payload.expectedUpdatedAt);
+        if (op.payload?.forceDelete) q.set('forceDelete', 'true');
+        return await request(`/scripts/${op.scriptId}/planning/${op.beatId}?${q.toString()}`, {
+          method: 'DELETE',
+          headers,
+          moduleName: 'planning'
+        });
+      }
+      throw new Error(`Unknown planning op type: ${op.type}`);
+    }
+  };
+}
+
+function emitPlanningSyncChanged(scriptId, statusObj) {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('scriptora:planning-sync-changed', { detail: { scriptId, status: statusObj } }));
+  }
+}
+
+export async function getPlanningSyncStatus(scriptId = null) {
+  const ownerId = getPlanningOwnerId();
+  if (!ownerId || isLocalMode()) return { code: 'local', label: 'Saved locally', queue: [] };
+  const all = await localRepo.getPlanningSyncQueue(ownerId);
+  const filtered = scriptId ? all.filter(q => q.scriptId === scriptId) : all;
+  return { ...computeSyncStatus(filtered, false), queue: filtered };
+}
+
+export async function syncPlanningQueueNow(scriptId = null) {
+  const ownerId = getPlanningOwnerId();
+  if (!ownerId || isLocalMode()) return { status: 'local_mode', processed: 0, conflicts: 0, failed: 0 };
+  emitPlanningSyncChanged(scriptId, { code: 'syncing', label: 'Synchronizing...' });
+  const res = await replayPlanningQueue({
+    ownerId,
+    scriptId,
+    storage: buildPlanningSyncStorage(),
+    transport: buildPlanningSyncTransport()
+  });
+  const nextStatus = await getPlanningSyncStatus(scriptId);
+  emitPlanningSyncChanged(scriptId, nextStatus);
+  return res;
+}
+
+export async function resolvePlanningConflict(scriptId, operationId, resolution) {
+  const ownerId = getPlanningOwnerId();
+  if (!ownerId) throw new Error('Authentication required.');
+  const queue = await localRepo.getPlanningSyncQueue(ownerId);
+  const op = queue.find(q => q.operationId === operationId && q.scriptId === scriptId);
+  if (!op) throw new Error('Conflict operation not found.');
+  const res = await resolvePlanningConflictOp({
+    ownerId,
+    op,
+    resolution,
+    storage: buildPlanningSyncStorage(),
+    transport: buildPlanningSyncTransport()
+  });
+  const nextStatus = await getPlanningSyncStatus(scriptId);
+  emitPlanningSyncChanged(scriptId, nextStatus);
+  return res;
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('online', () => {
+    syncPlanningQueueNow().catch(() => {});
+  });
+}
+
+export async function getPlanningBeats(scriptId) {
+  if (isLocalMode()) {
+    return await localRepo.getPlanningBeats(scriptId);
+  }
+  const ownerId = getPlanningOwnerId();
+  const localBeats = await localRepo.getPlanningBeats(scriptId);
+  const queueOps = ownerId ? (await localRepo.getPlanningSyncQueue(ownerId)).filter(q => q.scriptId === scriptId) : [];
+  const tombstones = ownerId ? await localRepo.getPlanningTombstones(ownerId, scriptId) : [];
+
+  try {
+    const res = await request(`/scripts/${scriptId}/planning`, { moduleName: 'planning' });
+    const cloudBeats = Array.isArray(res?.beats) ? res.beats : [];
+    const merged = mergeCloudAndLocalBeats(cloudBeats, localBeats, queueOps, tombstones);
+    return merged;
+  } catch (err) {
+    return mergeCloudAndLocalBeats([], localBeats, queueOps, tombstones);
+  }
+}
+
+export async function createPlanningBeat(scriptId, data = {}) {
+  if (isLocalMode()) {
+    return await localRepo.createPlanningBeat(scriptId, data);
+  }
+  const ownerId = getPlanningOwnerId();
+  const opId = makeOperationId('create');
+  const beatId = data.id || `beat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  try {
+    const res = await request(`/scripts/${scriptId}/planning`, {
+      method: 'POST',
+      headers: { 'X-Idempotency-Key': opId },
+      body: JSON.stringify({ ...data, id: beatId, operationId: opId }),
+      moduleName: 'planning'
+    });
+    const beat = res?.beat;
+    if (beat) await localRepo.createPlanningBeat(scriptId, { ...beat, pending_sync: false });
+    return beat;
+  } catch (err) {
+    const offlineBeat = await localRepo.createPlanningBeat(scriptId, { ...data, id: beatId, pending_sync: true });
+    if (ownerId) {
+      await localRepo.enqueuePlanningSyncOp(ownerId, {
+        operationId: opId,
+        scriptId,
+        type: 'CREATE',
+        beatId: offlineBeat.id,
+        payload: offlineBeat,
+        createdAt: new Date().toISOString()
+      });
+      emitPlanningSyncChanged(scriptId, await getPlanningSyncStatus(scriptId));
+    }
+    return offlineBeat;
+  }
+}
+
+export async function updatePlanningBeat(scriptId, beatId, updates = {}) {
+  if (isLocalMode()) {
+    return await localRepo.updatePlanningBeat(scriptId, beatId, updates);
+  }
+  const ownerId = getPlanningOwnerId();
+  const opId = makeOperationId('update');
+  try {
+    const res = await request(`/scripts/${scriptId}/planning/${beatId}`, {
+      method: 'PUT',
+      headers: { 'X-Idempotency-Key': opId },
+      body: JSON.stringify({ ...updates, operationId: opId }),
+      moduleName: 'planning'
+    });
+    if (res?.beat) await localRepo.updatePlanningBeat(scriptId, beatId, { ...res.beat, pending_sync: false });
+    return res?.beat || null;
+  } catch (err) {
+    const updated = await localRepo.updatePlanningBeat(scriptId, beatId, { ...updates, pending_sync: true });
+    if (ownerId) {
+      await localRepo.enqueuePlanningSyncOp(ownerId, {
+        operationId: opId,
+        scriptId,
+        type: 'UPDATE',
+        beatId,
+        payload: updates,
+        status: err?.status === 409 ? 'conflict' : 'pending',
+        conflictData: err?.status === 409 ? { conflictReason: err.conflictReason, serverBeat: err.serverBeat, localPayload: updates } : null,
+        createdAt: new Date().toISOString()
+      });
+      emitPlanningSyncChanged(scriptId, await getPlanningSyncStatus(scriptId));
+    }
+    return updated;
+  }
+}
+
+export async function duplicatePlanningBeat(scriptId, beatId) {
+  if (isLocalMode()) {
+    return await localRepo.duplicatePlanningBeat(scriptId, beatId);
+  }
+  const ownerId = getPlanningOwnerId();
+  const opId = makeOperationId('dup');
+  const newBeatId = `beat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  try {
+    const res = await request(`/scripts/${scriptId}/planning/${beatId}/duplicate`, {
+      method: 'POST',
+      headers: { 'X-Idempotency-Key': opId },
+      body: JSON.stringify({ operationId: opId, newBeatId }),
+      moduleName: 'planning'
+    });
+    if (res?.beat) await localRepo.createPlanningBeat(scriptId, { ...res.beat, pending_sync: false });
+    return res?.beat || null;
+  } catch (err) {
+    const copy = await localRepo.duplicatePlanningBeat(scriptId, beatId);
+    if (ownerId && copy) {
+      await localRepo.enqueuePlanningSyncOp(ownerId, {
+        operationId: opId,
+        scriptId,
+        type: 'DUPLICATE',
+        beatId,
+        payload: { newBeatId: copy.id },
+        createdAt: new Date().toISOString()
+      });
+      emitPlanningSyncChanged(scriptId, await getPlanningSyncStatus(scriptId));
+    }
+    return copy;
+  }
+}
+
+export async function reorderPlanningBeats(scriptId, orderedIds = []) {
+  if (isLocalMode()) {
+    return await localRepo.reorderPlanningBeats(scriptId, orderedIds);
+  }
+  const ownerId = getPlanningOwnerId();
+  const opId = makeOperationId('reorder');
+  try {
+    const res = await request(`/scripts/${scriptId}/planning/reorder`, {
+      method: 'POST',
+      headers: { 'X-Idempotency-Key': opId },
+      body: JSON.stringify({ orderedIds, operationId: opId }),
+      moduleName: 'planning'
+    });
+    await localRepo.reorderPlanningBeats(scriptId, orderedIds);
+    return Array.isArray(res?.beats) ? res.beats : [];
+  } catch (err) {
+    const localReordered = await localRepo.reorderPlanningBeats(scriptId, orderedIds);
+    if (ownerId) {
+      await localRepo.enqueuePlanningSyncOp(ownerId, {
+        operationId: opId,
+        scriptId,
+        type: 'REORDER',
+        beatId: null,
+        payload: { orderedIds },
+        createdAt: new Date().toISOString()
+      });
+      emitPlanningSyncChanged(scriptId, await getPlanningSyncStatus(scriptId));
+    }
+    return localReordered;
+  }
+}
+
+export async function deletePlanningBeat(scriptId, beatId, expectedUpdatedAt = null) {
+  if (isLocalMode()) {
+    return await localRepo.deletePlanningBeat(scriptId, beatId);
+  }
+  const ownerId = getPlanningOwnerId();
+  const opId = makeOperationId('del');
+  if (ownerId) {
+    await localRepo.addPlanningTombstone(ownerId, scriptId, beatId);
+  }
+  await localRepo.deletePlanningBeat(scriptId, beatId);
+  try {
+    const q = new URLSearchParams({ operationId: opId });
+    if (expectedUpdatedAt) q.set('expectedUpdatedAt', expectedUpdatedAt);
+    const res = await request(`/scripts/${scriptId}/planning/${beatId}?${q.toString()}`, {
+      method: 'DELETE',
+      headers: { 'X-Idempotency-Key': opId },
+      moduleName: 'planning'
+    });
+    if (ownerId) await localRepo.removePlanningTombstone(ownerId, scriptId, beatId);
+    return res;
+  } catch (err) {
+    if (ownerId) {
+      await localRepo.enqueuePlanningSyncOp(ownerId, {
+        operationId: opId,
+        scriptId,
+        type: 'DELETE',
+        beatId,
+        payload: { expectedUpdatedAt },
+        status: err?.status === 409 ? 'conflict' : 'pending',
+        conflictData: err?.status === 409 ? { conflictReason: err.conflictReason, serverBeat: err.serverBeat } : null,
+        createdAt: new Date().toISOString()
+      });
+      emitPlanningSyncChanged(scriptId, await getPlanningSyncStatus(scriptId));
+    }
+    return { deleted: true, beatId, pending_sync: true };
+  }
 }

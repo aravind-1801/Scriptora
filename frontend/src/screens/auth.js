@@ -64,11 +64,13 @@ export function renderAuthScreen() {
 
             <form id="form-signin" class="flex flex-col gap-3">
               <div class="flex flex-col gap-1">
-                <label class="text-[11px] font-semibold text-slate-600">Studio Email</label>
+                <label class="text-[11px] font-semibold text-slate-600" for="signin-email">Studio Email</label>
                 <div class="relative flex items-center">
                   <span class="material-symbols-outlined absolute left-3 text-slate-400 text-[18px]">alternate_email</span>
-                  <input id="signin-email" class="w-full h-10 pl-9 pr-3 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900" placeholder="name@studio.com" value="" required type="email" autocomplete="email">
+                  <input id="signin-email" class="w-full h-10 pl-9 pr-9 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900 transition-colors" placeholder="name@studio.com" value="" required type="email" autocomplete="email">
+                  <span id="signin-email-check" class="material-symbols-outlined absolute right-3 text-[16px] text-emerald-500 opacity-0 scale-75 transition-all duration-150 pointer-events-none">check_circle</span>
                 </div>
+                <div id="signin-email-msg" class="scriptora-validation-slot text-slate-400" aria-live="polite"></div>
               </div>
 
               <div class="flex flex-col gap-1">
@@ -120,28 +122,43 @@ export function renderAuthScreen() {
               <div class="h-px bg-slate-200 flex-1"></div>
             </div>
 
-            <form id="form-register" class="flex flex-col gap-3">
-              <div class="flex flex-col gap-1">
-                <label class="text-[11px] font-semibold text-slate-600">Full Name</label>
-                <div class="relative flex items-center">
-                  <span class="material-symbols-outlined absolute left-3 text-slate-400 text-[18px]">person</span>
-                  <input id="reg-name" class="w-full h-10 pl-9 pr-3 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900" placeholder="Maya Lin" required type="text" autocomplete="name">
-                </div>
+            <form id="form-register" class="flex flex-col gap-2.5">
+              <div class="scriptora-float-field">
+                <input id="reg-name" class="scriptora-float-input" placeholder=" " required type="text" autocomplete="name">
+                <label for="reg-name" class="scriptora-float-label">Full Name</label>
               </div>
 
               <div class="flex flex-col gap-1">
-                <label class="text-[11px] font-semibold text-slate-600">Studio Email</label>
+                <label class="text-[11px] font-semibold text-slate-600" for="reg-email">Studio Email</label>
                 <div class="relative flex items-center">
                   <span class="material-symbols-outlined absolute left-3 text-slate-400 text-[18px]">mail</span>
-                  <input id="reg-email" class="w-full h-10 pl-9 pr-3 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900" placeholder="writer@studio.com" required type="email" autocomplete="email">
+                  <input id="reg-email" class="w-full h-10 pl-9 pr-9 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900 transition-colors" placeholder="writer@studio.com" required type="email" autocomplete="email">
+                  <span id="reg-email-check" class="material-symbols-outlined absolute right-3 text-[16px] text-emerald-500 opacity-0 scale-75 transition-all duration-150 pointer-events-none">check_circle</span>
                 </div>
+                <div id="reg-email-msg" class="scriptora-validation-slot text-slate-400" aria-live="polite"></div>
               </div>
 
               <div class="flex flex-col gap-1">
-                <label class="text-[11px] font-semibold text-slate-600">Create Password</label>
+                <label class="text-[11px] font-semibold text-slate-600" for="reg-password">Create Password</label>
                 <div class="relative flex items-center">
                   <span class="material-symbols-outlined absolute left-3 text-slate-400 text-[18px]">lock</span>
-                  <input id="reg-password" class="w-full h-10 pl-9 pr-3 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900" placeholder="Min. 6 characters" required type="password" autocomplete="new-password">
+                  <input id="reg-password" class="w-full h-10 pl-9 pr-10 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900 transition-colors" placeholder="Min. 6 characters" required type="password" autocomplete="new-password">
+                  <button type="button" id="toggle-pw-register" class="anim-icon-pop absolute right-3 text-slate-400 hover:text-slate-600 cursor-pointer" aria-label="Toggle password visibility">
+                    <span class="material-symbols-outlined text-[18px]">visibility</span>
+                  </button>
+                </div>
+                <div class="h-1 w-full rounded-full bg-slate-200/70 overflow-hidden mt-0.5">
+                  <div id="reg-pw-strength-bar" class="h-full w-0 bg-slate-400 transition-all duration-200 rounded-full"></div>
+                </div>
+                <div id="reg-password-feedback" class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-[11px] text-slate-500 transition-opacity duration-200" aria-live="polite">
+                  <span id="pw-rule-len" class="inline-flex items-center gap-1 transition-colors duration-200">
+                    <span class="material-symbols-outlined text-[13px]">radio_button_unchecked</span>
+                    <span>At least 6 characters</span>
+                  </span>
+                  <span id="pw-rule-mix" class="inline-flex items-center gap-1 transition-colors duration-200 opacity-80">
+                    <span class="material-symbols-outlined text-[13px]">radio_button_unchecked</span>
+                    <span>Letters &amp; numbers (optional)</span>
+                  </span>
                 </div>
               </div>
 
@@ -206,9 +223,14 @@ export function renderAuthScreen() {
                 <button type="button" id="btn-otp-change-number" class="text-[11px] font-semibold text-blue-600 hover:underline shrink-0 cursor-pointer">Change</button>
               </div>
 
-              <div class="flex flex-col gap-1" id="otp-code-container">
-                <label class="text-[11px] font-semibold text-slate-600">6-Digit SMS Code</label>
-                <input id="otp-code" class="w-full h-11 px-3 text-center tracking-[0.35em] font-mono text-base font-bold bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:border-blue-600 text-slate-900" placeholder="••••••" maxlength="6" inputmode="numeric" pattern="[0-9]{6}" required type="text" autocomplete="one-time-code">
+              <div class="flex flex-col gap-1.5" id="otp-code-container">
+                <label class="text-[11px] font-semibold text-slate-600" for="otp-box-0">6-Digit SMS Code</label>
+                <div id="otp-boxes" class="scriptora-otp-grid" role="group" aria-label="6-digit verification code">
+                  ${[0, 1, 2, 3, 4, 5].map(idx => `
+                    <input id="otp-box-${idx}" data-otp-idx="${idx}" class="scriptora-otp-box" type="text" inputmode="numeric" pattern="[0-9]" maxlength="1" autocomplete="${idx === 0 ? 'one-time-code' : 'off'}" aria-label="Digit ${idx + 1}">
+                  `).join('')}
+                </div>
+                <input id="otp-code" class="sr-only" maxlength="6" inputmode="numeric" pattern="[0-9]{6}" required type="text" autocomplete="one-time-code" tabindex="-1">
               </div>
 
               <p id="otp-verify-error" class="hidden text-[11px] text-rose-600 font-medium bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-2"></p>
@@ -393,15 +415,98 @@ export function attachAuthEvents(navigate) {
     };
   }
 
-  // Toggle password visibility
-  const togglePwBtn = document.getElementById('toggle-pw-signin');
-  const signinPwInput = document.getElementById('signin-password');
-  if (togglePwBtn && signinPwInput) {
-    togglePwBtn.onclick = () => {
-      const isPw = signinPwInput.type === 'password';
-      signinPwInput.type = isPw ? 'text' : 'password';
-      togglePwBtn.innerHTML = `<span class="material-symbols-outlined text-[18px]">${isPw ? 'visibility_off' : 'visibility'}</span>`;
+  // Toggle password visibility (Sign In & Create Account)
+  const bindPasswordVisibility = (btnId, inputId) => {
+    const btn = document.getElementById(btnId);
+    const inp = document.getElementById(inputId);
+    if (!btn || !inp) return;
+    btn.onclick = () => {
+      const isPw = inp.type === 'password';
+      inp.type = isPw ? 'text' : 'password';
+      btn.innerHTML = `<span class="material-symbols-outlined text-[18px] anim-icon-pop">${isPw ? 'visibility_off' : 'visibility'}</span>`;
     };
+  };
+  bindPasswordVisibility('toggle-pw-signin', 'signin-password');
+  bindPasswordVisibility('toggle-pw-register', 'reg-password');
+
+  // Inline Email Validation (04 Validation - fixed-height slot, zero layout jump)
+  const bindEmailValidation = (inputId, checkId, msgId) => {
+    const inp = document.getElementById(inputId);
+    const check = document.getElementById(checkId);
+    const msg = document.getElementById(msgId);
+    if (!inp || !check || !msg) return;
+    const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+    const validate = () => {
+      const val = inp.value.trim();
+      if (!val) {
+        check.classList.add('opacity-0', 'scale-75');
+        msg.textContent = '';
+        msg.className = 'scriptora-validation-slot text-slate-400';
+        inp.classList.remove('border-emerald-500', 'border-rose-400');
+        return;
+      }
+      if (emailRe.test(val)) {
+        check.classList.remove('opacity-0', 'scale-75');
+        msg.textContent = 'Looks good';
+        msg.className = 'scriptora-validation-slot text-emerald-600 font-medium';
+        inp.classList.remove('border-rose-400');
+        inp.classList.add('border-emerald-500');
+      } else {
+        check.classList.add('opacity-0', 'scale-75');
+        msg.textContent = 'Enter a valid email address';
+        msg.className = 'scriptora-validation-slot text-rose-600 font-medium';
+        inp.classList.remove('border-emerald-500');
+        inp.classList.add('border-rose-400');
+      }
+    };
+    inp.addEventListener('input', validate);
+    inp.addEventListener('blur', validate);
+  };
+  bindEmailValidation('signin-email', 'signin-email-check', 'signin-email-msg');
+  bindEmailValidation('reg-email', 'reg-email-check', 'reg-email-msg');
+
+  // Segmented 6-Digit OTP Boxes synced to #otp-code (05 Code)
+  const otpBoxes = Array.from(document.querySelectorAll('.scriptora-otp-box'));
+  const otpHiddenInput = document.getElementById('otp-code');
+  if (otpBoxes.length === 6 && otpHiddenInput) {
+    const syncOtpValue = () => {
+      otpHiddenInput.value = otpBoxes.map(b => b.value.replace(/\D/g, '')).join('');
+      otpBoxes.forEach(b => b.classList.toggle('is-filled', Boolean(b.value)));
+    };
+    otpBoxes.forEach((box, idx) => {
+      box.addEventListener('input', (e) => {
+        const clean = String(e.target.value || '').replace(/\D/g, '');
+        if (clean.length > 1) {
+          clean.slice(0, 6).split('').forEach((ch, offset) => {
+            if (otpBoxes[idx + offset]) otpBoxes[idx + offset].value = ch;
+          });
+          syncOtpValue();
+          const nextIdx = Math.min(5, idx + clean.length);
+          otpBoxes[nextIdx]?.focus();
+          return;
+        }
+        box.value = clean;
+        syncOtpValue();
+        if (clean && idx < 5) otpBoxes[idx + 1]?.focus();
+      });
+      box.addEventListener('keydown', (e) => {
+        if (e.key === 'Backspace' && !box.value && idx > 0) {
+          otpBoxes[idx - 1].value = '';
+          syncOtpValue();
+          otpBoxes[idx - 1]?.focus();
+        }
+      });
+      box.addEventListener('paste', (e) => {
+        const pasted = (e.clipboardData?.getData('text') || '').replace(/\D/g, '').slice(0, 6);
+        if (!pasted) return;
+        e.preventDefault();
+        pasted.split('').forEach((ch, i) => {
+          if (otpBoxes[i]) otpBoxes[i].value = ch;
+        });
+        syncOtpValue();
+        otpBoxes[Math.min(5, pasted.length - 1)]?.focus();
+      });
+    });
   }
 
   async function completeAuthenticatedSession(user, message) {
@@ -418,11 +523,14 @@ export function attachAuthEvents(navigate) {
       initialized: false
     });
     await store.init().catch(() => {});
+    const activeUser = store.state.currentUser || user;
     if (message) showToast(message);
     if (isLocalMode()) {
       navigate('/workspace', true);
+    } else if (activeUser && activeUser.onboardingCompleted === false) {
+      navigate('/welcome', true);
     } else {
-      navigate('/welcome');
+      navigate('/workspace', true);
     }
   }
 
@@ -534,7 +642,43 @@ export function attachAuthEvents(navigate) {
     };
   }
 
-  // Register Form
+  // Register Form + Inline Password Feedback
+  const regPasswordInput = document.getElementById('reg-password');
+  const pwRuleLen = document.getElementById('pw-rule-len');
+  const pwRuleMix = document.getElementById('pw-rule-mix');
+  const pwStrengthBar = document.getElementById('reg-pw-strength-bar');
+  if (regPasswordInput && pwRuleLen && pwRuleMix) {
+    const updatePwFeedback = () => {
+      const val = regPasswordInput.value || '';
+      const hasLen = val.length >= 6;
+      const hasMix = /[A-Za-z]/.test(val) && /\d/.test(val);
+      pwRuleLen.className = `inline-flex items-center gap-1 transition-colors duration-200 ${hasLen ? 'text-emerald-600 font-medium' : 'text-slate-500'}`;
+      pwRuleLen.querySelector('.material-symbols-outlined').textContent = hasLen ? 'check_circle' : 'radio_button_unchecked';
+      pwRuleMix.className = `inline-flex items-center gap-1 transition-colors duration-200 ${hasMix ? 'text-blue-600 font-medium' : 'text-slate-500 opacity-80'}`;
+      pwRuleMix.querySelector('.material-symbols-outlined').textContent = hasMix ? 'check_circle' : 'radio_button_unchecked';
+      if (pwStrengthBar) {
+        if (!val) {
+          pwStrengthBar.style.width = '0%';
+          pwStrengthBar.className = 'h-full w-0 bg-slate-400 transition-all duration-200 rounded-full';
+        } else if (!hasLen) {
+          pwStrengthBar.style.width = '30%';
+          pwStrengthBar.className = 'h-full bg-rose-500 transition-all duration-200 rounded-full';
+        } else if (hasMix && val.length >= 10) {
+          pwStrengthBar.style.width = '100%';
+          pwStrengthBar.className = 'h-full bg-emerald-500 transition-all duration-200 rounded-full';
+        } else if (hasMix) {
+          pwStrengthBar.style.width = '72%';
+          pwStrengthBar.className = 'h-full bg-blue-600 transition-all duration-200 rounded-full';
+        } else {
+          pwStrengthBar.style.width = '50%';
+          pwStrengthBar.className = 'h-full bg-amber-500 transition-all duration-200 rounded-full';
+        }
+      }
+    };
+    regPasswordInput.addEventListener('input', updatePwFeedback);
+    updatePwFeedback();
+  }
+
   const formRegister = document.getElementById('form-register');
   if (formRegister) {
     formRegister.onsubmit = async (e) => {
@@ -543,7 +687,10 @@ export function attachAuthEvents(navigate) {
       const name = document.getElementById('reg-name').value;
       const email = document.getElementById('reg-email').value;
       const password = document.getElementById('reg-password').value;
+      const submitBtn = document.getElementById('btn-submit-register');
       authBusy = true;
+      submitBtn?.classList.add('is-loading');
+      if (submitBtn) submitBtn.disabled = true;
       try {
         const user = await api.register({ name, email, password });
         await completeAuthenticatedSession(user, 'Account created successfully');
@@ -551,6 +698,8 @@ export function attachAuthEvents(navigate) {
         showToast(err.message, 'error');
       } finally {
         authBusy = false;
+        submitBtn?.classList.remove('is-loading');
+        if (submitBtn) submitBtn.disabled = false;
       }
     };
   }

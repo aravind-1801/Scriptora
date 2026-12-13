@@ -1,6 +1,8 @@
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'node:zlib';
+import { performance } from 'node:perf_hooks';
 
 // Automatically load environment variables from local .env files
 const envLocations = [
@@ -28,6 +30,9 @@ for (const envFile of envLocations) {
 }
 
 import { handleCors } from './middleware/cors.js';
+import { applySecurityHeaders } from './middleware/securityHeaders.js';
+import { checkRateLimit } from './middleware/rateLimiter.js';
+import { createRequestId, emitStructuredLog } from './utils/logger.js';
 import {
   db,
   ensureDbReady,
@@ -45,25 +50,81 @@ import * as intelligenceService from './services/intelligenceService.js';
 import * as productionService from './services/productionService.js';
 import * as storyboardService from './services/storyboardService.js';
 import * as pdfImportService from './services/pdfImportService.js';
+import * as exportService from './services/exportService.js';
+import * as planningService from './services/planningService.js';
 
 const PORT = process.env.PORT || 8000;
 
 function sendJson(res, statusCode, data) {
   res.statusCode = statusCode;
-  res.setHeader('Content-Type', 'application/json');
-  res.end(JSON.stringify(data));
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  if (typeof res.__reqStartMs === 'number') {
+    const dur = Math.max(0, performance.now() - res.__reqStartMs);
+    res.setHeader('Server-Timing', `app;dur=${dur.toFixed(1)}`);
+  }
+  const raw = JSON.stringify(data);
+  const acceptEnc = String(res.__reqAcceptEncoding || '').toLowerCase();
+  if (raw.length >= 1024 && acceptEnc) {
+    try {
+      if (acceptEnc.includes('br')) {
+        const compressed = zlib.brotliCompressSync(raw, {
+          params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 }
+        });
+        res.setHeader('Content-Encoding', 'br');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.end(compressed);
+        return;
+      }
+      if (acceptEnc.includes('gzip')) {
+        const compressed = zlib.gzipSync(raw, { level: 6 });
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.end(compressed);
+        return;
+      }
+    } catch (_) {}
+  }
+  res.end(raw);
 }
 
-function readBody(req) {
-  return new Promise((resolve) => {
-    let body = '';
-    req.on('data', chunk => { body += chunk; });
-    req.on('end', () => {
-      try {
-        resolve(body ? JSON.parse(body) : {});
-      } catch {
-        resolve({});
+const MAX_JSON_BODY_BYTES = 5 * 1024 * 1024;
+
+function readBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    let aborted = false;
+    req.on('data', chunk => {
+      if (aborted) return;
+      total += chunk.length;
+      if (total > maxBytes) {
+        aborted = true;
+        const err = new Error(`JSON request body exceeds ${Math.round(maxBytes / (1024 * 1024))} MB limit.`);
+        err.status = 413;
+        err.code = 'PAYLOAD_TOO_LARGE';
+        reject(err);
+        return;
       }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (aborted) return;
+      const bodyStr = Buffer.concat(chunks).toString('utf8').trim();
+      if (!bodyStr) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(bodyStr));
+      } catch {
+        const err = new Error('Malformed JSON request body');
+        err.status = 400;
+        err.code = 'INVALID_JSON';
+        reject(err);
+      }
+    });
+    req.on('error', (err) => {
+      if (!aborted) reject(err);
     });
   });
 }
@@ -116,12 +177,36 @@ function sendError(res, err, fallbackStatus = 400) {
 }
 
 export const server = http.createServer(async (req, res) => {
+  const requestId = createRequestId(req);
+  res.__reqStartMs = performance.now();
+  res.__reqAcceptEncoding = req.headers['accept-encoding'] || '';
+  res.setHeader('X-Request-Id', requestId);
+
   // 1. CORS
   if (handleCors(req, res)) return;
 
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const pathname = url.pathname.replace(/^\/api/, '');
   const method = req.method;
+
+  applySecurityHeaders(req, res, pathname);
+
+  // 1b. Route-specific Rate Limiting
+  const rl = checkRateLimit(req, pathname);
+  if (rl && rl.limit !== undefined) {
+    res.setHeader('X-RateLimit-Limit', String(rl.limit));
+    res.setHeader('X-RateLimit-Remaining', String(rl.remaining));
+    res.setHeader('X-RateLimit-Reset', String(rl.resetAtEpochSec));
+    if (!rl.allowed) {
+      res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+      emitStructuredLog('warn', 'rate_limit_exceeded', { requestId, method, pathname, policy: rl.policy });
+      return sendJson(res, 429, {
+        error: 'Too many requests. Please wait before retrying.',
+        code: 'RATE_LIMIT_EXCEEDED',
+        retryAfterSeconds: rl.retryAfterSeconds
+      });
+    }
+  }
 
   try {
     // Health Check
@@ -130,7 +215,12 @@ export const server = http.createServer(async (req, res) => {
         status: "ok",
         service: "SCRIPTORA Narrative Engine API",
         version: "1.0.4",
-        uptime: process.uptime()
+        uptime: process.uptime(),
+        capabilities: {
+          tier1Deterministic: true,
+          tier2Ml: false,
+          tier3Llm: false
+        }
       });
     }
 
@@ -588,9 +678,44 @@ export const server = http.createServer(async (req, res) => {
           return sendJson(res, access.status, { error: access.error });
         }
         const body = await readBody(req);
-        const updated = screenplayService.saveScreenplay(id, body);
-        return sendJson(res, 200, { success: true, screenplay: updated });
+        try {
+          const updated = screenplayService.saveScreenplay(id, body);
+          return sendJson(res, 200, { success: true, screenplay: updated });
+        } catch (err) {
+          if (err?.status === 409) {
+            return sendJson(res, 409, {
+              error: err.message,
+              conflictReason: err.conflictReason || 'STALE_REVISION',
+              serverRevision: err.serverRevision,
+              serverUpdatedAt: err.serverUpdatedAt,
+              serverScreenplay: err.serverScreenplay
+            });
+          }
+          throw err;
+        }
       }
+    }
+
+    const screenplayLintMatch = pathname.match(/^\/screenplay\/([a-zA-Z0-9_-]+)\/lint$/);
+    if (screenplayLintMatch && method === 'POST') {
+      const id = screenplayLintMatch[1];
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, id, 'Viewer');
+      if (!access.allowed) {
+        return sendJson(res, access.status, { error: access.error });
+      }
+      const body = await readBody(req);
+      if (body.content !== undefined && typeof body.content !== 'string') {
+        return sendJson(res, 400, { error: 'content must be a string when provided.' });
+      }
+      if (typeof body.content === 'string' && body.content.length > 2 * 1024 * 1024) {
+        return sendJson(res, 413, { error: 'Screenplay payload exceeds 2 MB deterministic lint limit.' });
+      }
+      const lintReport = intelligenceService.lintScreenplayById(id, {
+        format: body.format || 'auto',
+        content: body.content !== undefined ? body.content : null
+      });
+      return sendJson(res, 200, lintReport);
     }
 
     // 4. VERSIONS
@@ -1079,12 +1204,39 @@ export const server = http.createServer(async (req, res) => {
     }
 
     // 9. INTELLIGENCE
-    const intelMatch = pathname.match(/^\/intelligence\/([a-zA-Z0-9_-]+)$/);
+    const intelMatch = pathname.match(/^\/intelligence\/([a-zA-Z0-9_-]+)(?:\/analysis)?$/);
     if (intelMatch && method === 'GET') {
       const user = await getAuthUser(req, true);
       const access = authService.checkScriptAccess(user, intelMatch[1], 'Viewer');
       if (!access.allowed) return sendJson(res, access.status, { error: access.error });
       return sendJson(res, 200, intelligenceService.getIntelligence(intelMatch[1]));
+    }
+
+    const intelAnalyzeMatch = pathname.match(/^\/intelligence\/([a-zA-Z0-9_-]+)\/analyze$/);
+    if (intelAnalyzeMatch && method === 'POST') {
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, intelAnalyzeMatch[1], 'Viewer');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const body = await readBody(req);
+      if (body.screenplay !== undefined && (!body.screenplay || !Array.isArray(body.screenplay.scenes))) {
+        return sendJson(res, 400, { error: 'Invalid screenplay payload: scenes array is required when screenplay override is supplied.' });
+      }
+      const result = intelligenceService.analyzeIntelligence(intelAnalyzeMatch[1], {
+        screenplayOverride: body.screenplay || null,
+        force: Boolean(body.force)
+      });
+      if (!result) return sendJson(res, 404, { error: 'Screenplay not found' });
+      return sendJson(res, 200, result);
+    }
+
+    const intelBriefMatch = pathname.match(/^\/intelligence\/([a-zA-Z0-9_-]+)\/brief$/);
+    if (intelBriefMatch && method === 'POST') {
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, intelBriefMatch[1], 'Viewer');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const body = await readBody(req);
+      const type = body.type === 'synopsis' ? 'synopsis' : 'logline';
+      return sendJson(res, 200, intelligenceService.generateDeterministicBrief(intelBriefMatch[1], type));
     }
 
     const intelContextMatch = pathname.match(/^\/intelligence\/([a-zA-Z0-9_-]+)\/context$/);
@@ -1101,12 +1253,15 @@ export const server = http.createServer(async (req, res) => {
       const user = await getAuthUser(req, true);
       if (!user) return sendJson(res, 401, { error: 'Authentication required' });
       const body = await readBody(req);
+      if (typeof body.query !== 'string' || body.query.trim() === '') {
+        return sendJson(res, 400, { error: 'Non-empty query string is required.' });
+      }
       if (body.scriptId) {
         const access = authService.checkScriptAccess(user, body.scriptId, 'Viewer');
         if (!access.allowed) return sendJson(res, access.status, { error: access.error });
       }
-      const answer = intelligenceService.queryIntelligence(body.query, body.scriptId);
-      return sendJson(res, 200, { answer });
+      const detailed = intelligenceService.queryIntelligenceDetailed(body.query, body.scriptId);
+      return sendJson(res, 200, detailed);
     }
 
     // 10. PRE-PRODUCTION (Unified Script Authorization Guard)
@@ -1386,6 +1541,144 @@ export const server = http.createServer(async (req, res) => {
       }
     }
 
+    // 12b. PRODUCTION EXPORT CENTER (Authorized PDF & UTF-8 CSV)
+    const prodExportMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/export$/);
+    if (prodExportMatch && method === 'GET') {
+      const scriptId = prodExportMatch[1];
+      const user = await authService.verifyAuthToken(req.headers['authorization'], false);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+      if (!access.allowed) {
+        return sendJson(res, access.status, { error: access.error });
+      }
+      const exportFormat = (url.searchParams.get('format') || 'pdf').toLowerCase();
+      const exportType = (url.searchParams.get('type') || 'complete_breakdown').toLowerCase();
+      try {
+        const data = exportService.buildExportDataset(scriptId);
+        if (exportFormat === 'csv') {
+          const { filename, content } = exportService.buildCsvExport(data, exportType);
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+          res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+          return res.end(content);
+        }
+        if (exportFormat === 'pdf') {
+          const { filename, bytes } = await exportService.buildPdfExportBytes(data, exportType);
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/pdf');
+          res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+          return res.end(bytes);
+        }
+        return sendJson(res, 400, { error: 'Unsupported export format (use pdf or csv).' });
+      } catch (expErr) {
+        return sendJson(res, 400, { error: expErr.message });
+      }
+    }
+
+    // 12c. BEAT SHEETS & INDEX-CARD PLANNING (User-Authored, Owner-Isolated)
+    const planningBaseMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/planning$/);
+    if (planningBaseMatch) {
+      const scriptId = planningBaseMatch[1];
+      const user = await authService.verifyAuthToken(req.headers['authorization'], false);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const reqRole = method === 'GET' ? 'Viewer' : 'Editor';
+      const access = authService.checkScriptAccess(user, scriptId, reqRole);
+      if (!access.allowed) {
+        return sendJson(res, access.status, { error: access.error });
+      }
+      if (method === 'GET') {
+        return sendJson(res, 200, {
+          beats: planningService.getPlanningBeats(scriptId),
+          tombstones: planningService.getPlanningTombstones(scriptId)
+        });
+      }
+      if (method === 'POST') {
+        const body = await readBody(req);
+        const opId = req.headers['x-idempotency-key'] || body.operationId;
+        const beat = planningService.createPlanningBeat(scriptId, user.uid, { ...body, operationId: opId });
+        return sendJson(res, beat.idempotentReplay ? 200 : 201, { beat });
+      }
+    }
+
+    const planningReorderMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/planning\/reorder$/);
+    if (planningReorderMatch && method === 'POST') {
+      const scriptId = planningReorderMatch[1];
+      const user = await authService.verifyAuthToken(req.headers['authorization'], false);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const access = authService.checkScriptAccess(user, scriptId, 'Editor');
+      if (!access.allowed) {
+        return sendJson(res, access.status, { error: access.error });
+      }
+      const body = await readBody(req);
+      const opId = req.headers['x-idempotency-key'] || body.operationId;
+      const beats = planningService.reorderPlanningBeats(scriptId, Array.isArray(body.orderedIds) ? body.orderedIds : [], { operationId: opId });
+      return sendJson(res, 200, { beats });
+    }
+
+    const planningDupMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/planning\/([a-zA-Z0-9_-]+)\/duplicate$/);
+    if (planningDupMatch && method === 'POST') {
+      const scriptId = planningDupMatch[1];
+      const beatId = planningDupMatch[2];
+      const user = await authService.verifyAuthToken(req.headers['authorization'], false);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const access = authService.checkScriptAccess(user, scriptId, 'Editor');
+      if (!access.allowed) {
+        return sendJson(res, access.status, { error: access.error });
+      }
+      const body = await readBody(req).catch(() => ({}));
+      const opId = req.headers['x-idempotency-key'] || body?.operationId;
+      const beat = planningService.duplicatePlanningBeat(scriptId, user.uid, beatId, { operationId: opId, newBeatId: body?.newBeatId });
+      return sendJson(res, beat.idempotentReplay ? 200 : 201, { beat });
+    }
+
+    const planningItemMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/planning\/([a-zA-Z0-9_-]+)$/);
+    if (planningItemMatch) {
+      const scriptId = planningItemMatch[1];
+      const beatId = planningItemMatch[2];
+      const user = await authService.verifyAuthToken(req.headers['authorization'], false);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const access = authService.checkScriptAccess(user, scriptId, 'Editor');
+      if (!access.allowed) {
+        return sendJson(res, access.status, { error: access.error });
+      }
+      if (method === 'PUT') {
+        const body = await readBody(req);
+        const opId = req.headers['x-idempotency-key'] || body.operationId;
+        try {
+          const beat = planningService.updatePlanningBeat(scriptId, beatId, { ...body, ownerId: user.uid, operationId: opId });
+          return sendJson(res, 200, { beat });
+        } catch (err) {
+          if (err.status === 409) {
+            return sendJson(res, 409, {
+              error: err.message,
+              conflictReason: err.conflictReason || 'CONCURRENT_EDIT',
+              serverBeat: err.serverBeat || null,
+              tombstone: err.tombstone || null
+            });
+          }
+          throw err;
+        }
+      }
+      if (method === 'DELETE') {
+        const opId = req.headers['x-idempotency-key'] || url.searchParams.get('operationId');
+        const expectedUpdatedAt = url.searchParams.get('expectedUpdatedAt') || undefined;
+        const forceDelete = url.searchParams.get('forceDelete') === 'true';
+        try {
+          const result = planningService.deletePlanningBeat(scriptId, beatId, { operationId: opId, expectedUpdatedAt, forceDelete });
+          return sendJson(res, 200, result);
+        } catch (err) {
+          if (err.status === 409) {
+            return sendJson(res, 409, {
+              error: err.message,
+              conflictReason: err.conflictReason || 'REMOTE_UPDATED_BEFORE_LOCAL_DELETE',
+              serverBeat: err.serverBeat || null
+            });
+          }
+          throw err;
+        }
+      }
+    }
+
     // 12. SCRIPT BREAKDOWN
     const prodBreakdownMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/breakdown$/);
     if (prodBreakdownMatch) {
@@ -1401,6 +1694,17 @@ export const server = http.createServer(async (req, res) => {
         const item = productionService.createBreakdownItem(scriptId, body);
         return sendJson(res, 201, { item });
       }
+    }
+
+    const prodAutoBreakdownMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/auto-breakdown$/);
+    if (prodAutoBreakdownMatch && method === 'POST') {
+      const scriptId = prodAutoBreakdownMatch[1];
+      const body = await readBody(req);
+      const result = productionService.autoExtractProductionBreakdown(scriptId, {
+        apply: body.apply !== false,
+        screenplayOverride: body.screenplay || null
+      });
+      return sendJson(res, 200, result);
     }
 
     const prodBreakdownItemMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/breakdown\/([a-zA-Z0-9_-]+)$/);
@@ -1838,6 +2142,7 @@ export const server = http.createServer(async (req, res) => {
     if (prodSbSignedUrlMatch && method === 'POST') {
       const scriptId = prodSbSignedUrlMatch[1];
       const user = await authService.verifyAuthToken(req.headers['authorization'], false);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
       const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
       if (!access.allowed) {
         return sendJson(res, access.status, { error: access.error });
@@ -1870,6 +2175,7 @@ export const server = http.createServer(async (req, res) => {
     if (prodSbDownloadMatch && method === 'GET') {
       const scriptId = prodSbDownloadMatch[1];
       const user = await authService.verifyAuthToken(req.headers['authorization'], false);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
       const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
       if (!access.allowed) {
         return sendJson(res, access.status, { error: access.error });
@@ -1952,6 +2258,7 @@ export const server = http.createServer(async (req, res) => {
     if (prodSbGenShotMatch && method === 'POST') {
       const scriptId = prodSbGenShotMatch[1];
       const user = await authService.verifyAuthToken(req.headers['authorization'], false);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
       const access = authService.checkScriptAccess(user, scriptId, 'Editor');
       if (!access.allowed) {
         return sendJson(res, access.status, { error: access.error });
@@ -1969,6 +2276,7 @@ export const server = http.createServer(async (req, res) => {
     if (prodSbGenSeqMatch && method === 'POST') {
       const scriptId = prodSbGenSeqMatch[1];
       const user = await authService.verifyAuthToken(req.headers['authorization'], false);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
       const access = authService.checkScriptAccess(user, scriptId, 'Editor');
       if (!access.allowed) {
         return sendJson(res, access.status, { error: access.error });
@@ -1987,6 +2295,7 @@ export const server = http.createServer(async (req, res) => {
     if (prodSbUploadMatch && method === 'POST') {
       const scriptId = prodSbUploadMatch[1];
       const user = await authService.verifyAuthToken(req.headers['authorization'], false);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
       const access = authService.checkScriptAccess(user, scriptId, 'Editor');
       if (!access.allowed) {
         return sendJson(res, access.status, { error: access.error });
@@ -2093,10 +2402,18 @@ export const server = http.createServer(async (req, res) => {
     return sendJson(res, 404, { error: `Endpoint not found: ${method} ${pathname}` });
   } catch (err) {
     if (err?.status && err.status >= 400 && err.status < 500) {
+      if (err.status === 401 || err.status === 403) {
+        emitStructuredLog('warn', 'auth_or_access_denied', { requestId, method, pathname, status: err.status });
+      }
       return sendError(res, err, err.status);
     }
-    console.error("Backend error:", err);
-    return sendJson(res, 500, { error: "Internal Server Error" });
+    emitStructuredLog('error', 'unhandled_route_error', {
+      requestId,
+      method,
+      pathname,
+      error: err?.message || 'Internal Server Error'
+    });
+    return sendJson(res, 500, { error: "Internal Server Error", requestId });
   }
 });
 
@@ -2110,15 +2427,27 @@ server.on('error', (err) => {
 
 export function startServer(port = PORT, host = '0.0.0.0') {
   if (process.env.NODE_ENV === 'production') {
+    if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 16) {
+      emitStructuredLog('error', 'startup_config_invalid', { reason: 'JWT_SECRET missing or < 16 chars in production' });
+      process.exit(1);
+    }
     ensureDbReady().catch((err) => {
-      console.error('[SCRIPTORA Backend] FATAL: Production durable cloud persistence check failed:', err.message);
+      emitStructuredLog('error', 'startup_db_check_failed', { error: err?.message });
       process.exit(1);
     });
   }
   return server.listen(port, host, () => {
-    console.log(`[SCRIPTORA Backend] Production server active at http://${host}:${port} (Node ${process.version}, PID ${process.pid})`);
+    emitStructuredLog('info', 'server_started', { host, port, node: process.version, pid: process.pid });
   });
 }
+
+process.on('unhandledRejection', (reason) => {
+  emitStructuredLog('error', 'unhandled_rejection', { error: reason?.message || String(reason) });
+});
+
+process.on('uncaughtException', (err) => {
+  emitStructuredLog('error', 'uncaught_exception', { error: err?.message || String(err) });
+});
 
 // Graceful termination handling for container platforms like Render
 process.on('SIGTERM', () => {

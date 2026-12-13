@@ -23,6 +23,9 @@ import {
   notifyWorkspaceUpdated
 } from './localDatabase.js';
 import { migrateLegacyLocalStorageIfNeeded, dataUrlToBlob } from './localMigration.js';
+import { analyzeScreenplayDeterministic, computeScreenplayHashSync } from '../engine/screenplayAnalytics.js';
+import { extractProductionBreakdownDeterministic } from '../engine/productionExtractor.js';
+import { answerQueryDeterministic, buildDeterministicBrief } from '../engine/screenplayQa.js';
 
 // In-memory hydrated mirror populated strictly from IndexedDB transactions.
 // Never acts as a silent fallback if IndexedDB itself fails.
@@ -1888,88 +1891,122 @@ export async function saveIntelligenceContext(scriptId, context) {
 }
 
 export function computeLocalIntelligenceAnalysis(script, screenplay) {
-  const scenes = screenplay?.scenes || [];
-  let totalBlocks = 0;
-  let dialogueBlocks = 0;
-  let actionBlocks = 0;
-  let wordCount = 0;
-  const cast = new Set();
-
-  scenes.forEach((sc) => {
-    (sc.blocks || []).forEach((b) => {
-      totalBlocks++;
-      if (b.type === 'dialogue' || b.type === 'dual') dialogueBlocks++;
-      if (b.type === 'action') actionBlocks++;
-      if (b.type === 'character' && b.content) {
-        const c = b.content.replace(/\(.*?\)/g, '').trim().toUpperCase();
-        if (c) cast.add(c);
-      }
-      if (b.content) wordCount += b.content.trim().split(/\s+/).length;
-    });
+  const analysis = analyzeScreenplayDeterministic(screenplay, {
+    script,
+    context: script?.context || null
   });
+  return {
+    ...analysis,
+    context: script?.context || null,
+    logline: script?.logline || '',
+    synopsis: script?.synopsis || ''
+  };
+}
 
-  if (wordCount === 0) {
+export async function getOrComputeLocalAnalysis(scriptId, { force = false } = {}) {
+  await initLocalRepository();
+  const script = getCachedScript(scriptId) || (await getScript(scriptId));
+  const screenplay = getCachedScreenplay(scriptId) || (await getScreenplay(scriptId));
+  const currentHash = computeScreenplayHashSync(screenplay);
+  const rec = await getIntelligenceRecord(scriptId);
+
+  if (!force && rec?.analysis && rec.analysis.contentSha256 === currentHash && rec.analysis.analysisVersion === 'phase5.2-deterministic-1.0.0') {
     return {
-      script: {
-        id: script?.id,
-        title: script?.title || 'Untitled Screenplay',
-        draft: script?.draft || 'Draft 1.0',
-        pages: script?.pages || 1
-      },
-      scores: {
-        overall: 0,
-        pacing: 0,
-        dialogue: 0,
-        emotion: 0,
-        characterArc: 0,
-        continuity: 0,
-        storyStructure: 0,
-        theme: 0,
-        cinema: 0,
-        formatting: 0,
-        production: 0
-      },
-      summary: {
-        scenesCount: scenes.length,
-        charactersCount: cast.size,
-        wordCount: 0
-      }
+      ...rec.analysis,
+      cached: true,
+      context: rec.context || script?.context || null,
+      logline: script?.logline || '',
+      synopsis: script?.synopsis || ''
     };
   }
 
-  const dialogueRatio = totalBlocks ? dialogueBlocks / totalBlocks : 0;
-  const actionRatio = totalBlocks ? actionBlocks / totalBlocks : 0;
-  const pacing = Math.min(96, Math.round(62 + Math.min(25, scenes.length * 4) + (actionRatio * 15)));
-  const dialogue = Math.min(95, Math.round(65 + Math.min(25, dialogueRatio * 45)));
-  const formatting = Math.min(98, totalBlocks > 3 ? 88 : 74);
-  const characterArc = Math.min(94, Math.round(60 + Math.min(30, cast.size * 7)));
-  const overall = Math.round((pacing + dialogue + formatting + characterArc) / 4);
+  const computed = analyzeScreenplayDeterministic(screenplay, {
+    script,
+    context: rec?.context || script?.context || null
+  });
+  rec.analysis = computed;
+  rec.updatedAt = new Date().toISOString();
+  await putRecord(STORES.INTELLIGENCE, rec);
+  cache.intelligence.set(scriptId, rec);
 
   return {
-    script: {
-      id: script?.id,
-      title: script?.title || 'Untitled Screenplay',
-      draft: script?.draft || 'Draft 1.0',
-      pages: Math.max(1, Math.ceil(wordCount / 220))
-    },
-    scores: {
-      overall,
-      pacing,
-      dialogue,
-      emotion: Math.min(94, Math.round((dialogue + characterArc) / 2)),
-      characterArc,
-      continuity: Math.min(94, 72 + Math.min(20, scenes.length * 3)),
-      storyStructure: Math.min(95, 70 + Math.min(22, scenes.length * 4)),
-      theme: Math.min(92, 68 + Math.min(20, Math.round(wordCount / 120))),
-      cinema: Math.min(95, Math.round(70 + actionRatio * 30)),
-      formatting,
-      production: Math.min(96, 74 + Math.min(20, scenes.length * 2))
-    },
-    summary: {
-      scenesCount: scenes.length,
-      charactersCount: cast.size,
-      wordCount
+    ...computed,
+    cached: false,
+    context: rec.context || script?.context || null,
+    logline: script?.logline || '',
+    synopsis: script?.synopsis || ''
+  };
+}
+
+export async function queryLocalIntelligence(query, scriptId) {
+  await initLocalRepository();
+  const analysis = await getOrComputeLocalAnalysis(scriptId);
+  const screenplay = getCachedScreenplay(scriptId) || (await getScreenplay(scriptId));
+  const breakdown = extractProductionBreakdownDeterministic(screenplay, scriptId);
+  return {
+    answer: answerQueryDeterministic(query, analysis, breakdown),
+    evidenceModel: analysis.evidenceModel,
+    contentSha256: analysis.contentSha256,
+    summary: analysis.summary
+  };
+}
+
+export async function generateLocalBrief(scriptId, type = 'logline') {
+  await initLocalRepository();
+  const script = getCachedScript(scriptId) || (await getScript(scriptId));
+  const analysis = await getOrComputeLocalAnalysis(scriptId);
+  return buildDeterministicBrief(type, analysis, script);
+}
+
+export async function autoExtractLocalBreakdown(scriptId, { apply = false, screenplayOverride = null } = {}) {
+  await initLocalRepository();
+  const screenplay = screenplayOverride || getCachedScreenplay(scriptId) || (await getScreenplay(scriptId));
+  const extracted = extractProductionBreakdownDeterministic(screenplay, scriptId);
+  if (!apply) {
+    return { ...extracted, applied: false, addedCount: 0 };
+  }
+
+  const existing = await getProductionSection(scriptId, 'breakdown', []);
+  const protectedKeys = new Set();
+  let preservedConfirmedCount = 0;
+
+  for (const item of existing) {
+    const k = `${item.sceneNumber}:${String(item.category || '').toLowerCase()}:${String(item.name || '').trim().toUpperCase()}`;
+    if (item.isHumanConfirmed || item.userCorrection || item.provenance !== 'deterministic_rule') {
+      protectedKeys.add(k);
+      preservedConfirmedCount++;
     }
+  }
+
+  let addedCount = 0;
+  let updatedCount = 0;
+  const merged = [...existing];
+
+  for (const cand of extracted.items) {
+    const k = `${cand.sceneNumber}:${String(cand.category || '').toLowerCase()}:${String(cand.name || '').trim().toUpperCase()}`;
+    if (protectedKeys.has(k)) continue;
+    const idx = merged.findIndex(
+      b => b.id === cand.id || `${b.sceneNumber}:${String(b.category || '').toLowerCase()}:${String(b.name || '').trim().toUpperCase()}` === k
+    );
+    if (idx !== -1) {
+      if (!merged[idx].isHumanConfirmed && !merged[idx].userCorrection) {
+        merged[idx] = { ...merged[idx], sourceSnippet: cand.sourceSnippet, extractionRule: cand.extractionRule, confidence: cand.confidence, uncertain: cand.uncertain };
+        updatedCount++;
+      }
+    } else {
+      merged.push(cand);
+      addedCount++;
+    }
+  }
+
+  await saveProductionSection(scriptId, 'breakdown', merged);
+  return {
+    ...extracted,
+    applied: true,
+    addedCount,
+    updatedCount,
+    preservedConfirmedCount,
+    breakdown: merged
   };
 }
 
@@ -2003,4 +2040,178 @@ export async function resetLocalWorkspace() {
   notifyWorkspaceUpdated('reset');
   emitWorkspaceChange('reset', {});
   return { success: true, installationId: meta.installationId };
+}
+
+
+export async function getPlanningBeats(scriptId) {
+  await initLocalRepository();
+  const rec = await getRecord(STORES.PRODUCTION, `planning_${scriptId}`);
+  const beats = Array.isArray(rec?.beats) ? rec.beats : [];
+  return [...beats].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+}
+
+async function savePlanningBeatsList(scriptId, beats) {
+  await initLocalRepository();
+  await putRecord(STORES.PRODUCTION, {
+    id: `planning_${scriptId}`,
+    scriptId,
+    beats,
+    updatedAt: new Date().toISOString()
+  });
+  return beats;
+}
+
+export async function createPlanningBeat(scriptId, data = {}) {
+  const list = await getPlanningBeats(scriptId);
+  const now = new Date().toISOString();
+  const beat = {
+    id: data.id || `beat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    scriptId,
+    title: String(data.title || '').trim().slice(0, 160),
+    description: String(data.description || '').slice(0, 4000),
+    act: data.act ? String(data.act).slice(0, 80) : '',
+    sceneId: data.sceneId || null,
+    sceneNumber: data.sceneNumber != null ? Number(data.sceneNumber) : null,
+    order: Number.isFinite(Number(data.order)) ? Number(data.order) : list.length,
+    color: data.color ? String(data.color).slice(0, 32) : 'blue',
+    tags: Array.isArray(data.tags) ? data.tags.map(t => String(t).trim()).filter(Boolean).slice(0, 12) : [],
+    pending_sync: Boolean(data.pending_sync),
+    createdAt: now,
+    updatedAt: now
+  };
+  list.push(beat);
+  await savePlanningBeatsList(scriptId, list);
+  return beat;
+}
+
+export async function updatePlanningBeat(scriptId, beatId, updates = {}) {
+  const list = await getPlanningBeats(scriptId);
+  const idx = list.findIndex(b => b.id === beatId);
+  if (idx === -1) return null;
+  list[idx] = {
+    ...list[idx],
+    ...updates,
+    updatedAt: new Date().toISOString()
+  };
+  await savePlanningBeatsList(scriptId, list);
+  return list[idx];
+}
+
+export async function duplicatePlanningBeat(scriptId, beatId) {
+  const list = await getPlanningBeats(scriptId);
+  const orig = list.find(b => b.id === beatId);
+  if (!orig) return null;
+  const now = new Date().toISOString();
+  const copy = {
+    ...orig,
+    id: `beat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    title: `${orig.title} (Copy)`.slice(0, 160),
+    order: (orig.order ?? 0) + 0.5,
+    createdAt: now,
+    updatedAt: now
+  };
+  list.push(copy);
+  list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).forEach((b, i) => { b.order = i; });
+  await savePlanningBeatsList(scriptId, list);
+  return copy;
+}
+
+export async function reorderPlanningBeats(scriptId, orderedIds = []) {
+  const list = await getPlanningBeats(scriptId);
+  const byId = new Map(list.map(b => [b.id, b]));
+  const next = [];
+  for (const id of orderedIds) {
+    if (byId.has(id)) {
+      next.push(byId.get(id));
+      byId.delete(id);
+    }
+  }
+  for (const rem of byId.values()) next.push(rem);
+  next.forEach((b, i) => { b.order = i; });
+  await savePlanningBeatsList(scriptId, next);
+  return next;
+}
+
+export async function deletePlanningBeat(scriptId, beatId) {
+  const list = await getPlanningBeats(scriptId);
+  const filtered = list.filter(b => b.id !== beatId);
+  filtered.forEach((b, i) => { b.order = i; });
+  await savePlanningBeatsList(scriptId, filtered);
+  return { deleted: true, beatId };
+}
+
+
+// Persistent Offline Planning Sync Queue & Tombstones (Strictly Owner-Scoped)
+export async function getPlanningSyncQueue(ownerId = 'local_offline_user') {
+  await initLocalRepository();
+  const rec = await getRecord(STORES.KV, `planning_sync_queue:${ownerId}`);
+  return Array.isArray(rec?.ops) ? rec.ops : [];
+}
+
+export async function enqueuePlanningSyncOp(ownerId = 'local_offline_user', op) {
+  const queue = await getPlanningSyncQueue(ownerId);
+  // Coalesce duplicate CREATE+UPDATE on same beatId if still pending, otherwise append
+  if (op.type === 'UPDATE') {
+    const pendingCreateIdx = queue.findIndex(q => q.status === 'pending' && q.type === 'CREATE' && q.beatId === op.beatId && q.scriptId === op.scriptId);
+    if (pendingCreateIdx !== -1) {
+      queue[pendingCreateIdx] = {
+        ...queue[pendingCreateIdx],
+        payload: { ...queue[pendingCreateIdx].payload, ...op.payload },
+        updatedAt: new Date().toISOString()
+      };
+      await setKv(`planning_sync_queue:${ownerId}`, { ops: queue });
+      return queue[pendingCreateIdx];
+    }
+    const pendingUpdIdx = queue.findIndex(q => q.status === 'pending' && q.type === 'UPDATE' && q.beatId === op.beatId && q.scriptId === op.scriptId);
+    if (pendingUpdIdx !== -1) {
+      queue[pendingUpdIdx] = {
+        ...queue[pendingUpdIdx],
+        payload: { ...queue[pendingUpdIdx].payload, ...op.payload },
+        updatedAt: new Date().toISOString()
+      };
+      await setKv(`planning_sync_queue:${ownerId}`, { ops: queue });
+      return queue[pendingUpdIdx];
+    }
+  }
+  queue.push({ ...op, ownerId, status: op.status || 'pending', attempts: op.attempts || 0 });
+  await setKv(`planning_sync_queue:${ownerId}`, { ops: queue });
+  return op;
+}
+
+export async function updatePlanningSyncOp(ownerId = 'local_offline_user', operationId, updates = {}) {
+  const queue = await getPlanningSyncQueue(ownerId);
+  const idx = queue.findIndex(q => q.operationId === operationId);
+  if (idx === -1) return null;
+  queue[idx] = { ...queue[idx], ...updates };
+  await setKv(`planning_sync_queue:${ownerId}`, { ops: queue });
+  return queue[idx];
+}
+
+export async function removePlanningSyncOp(ownerId = 'local_offline_user', operationId) {
+  const queue = await getPlanningSyncQueue(ownerId);
+  const next = queue.filter(q => q.operationId !== operationId);
+  await setKv(`planning_sync_queue:${ownerId}`, { ops: next });
+  return true;
+}
+
+export async function getPlanningTombstones(ownerId = 'local_offline_user', scriptId) {
+  await initLocalRepository();
+  const rec = await getRecord(STORES.KV, `planning_tombstones:${ownerId}:${scriptId}`);
+  return Array.isArray(rec?.tombstones) ? rec.tombstones : [];
+}
+
+export async function addPlanningTombstone(ownerId = 'local_offline_user', scriptId, beatId) {
+  const tombs = await getPlanningTombstones(ownerId, scriptId);
+  if (!tombs.some(t => t.beatId === beatId)) {
+    tombs.push({ beatId, deletedAt: new Date().toISOString() });
+    await setKv(`planning_tombstones:${ownerId}:${scriptId}`, { tombstones: tombs });
+  }
+  return tombs;
+}
+
+export async function removePlanningTombstone(ownerId = 'local_offline_user', scriptId, beatId) {
+  const tombs = await getPlanningTombstones(ownerId, scriptId);
+  const next = tombs.filter(t => t.beatId !== beatId);
+  await setKv(`planning_tombstones:${ownerId}:${scriptId}`, { tombstones: next });
+  return true;
 }

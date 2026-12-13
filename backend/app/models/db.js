@@ -90,7 +90,8 @@ function buildEmptyDbState() {
     productionReadiness: [],
     productionRecycleBin: [],
     storyboards: [],
-    storyboardRecycleBin: []
+    storyboardRecycleBin: [],
+    planningBeats: {}
   };
 }
 
@@ -212,6 +213,7 @@ export function persistScriptState(scriptId) {
     invitations: db.invitations[scriptId] || [],
     securityActivity: db.securityActivity[scriptId] || [],
     e2ee: db.e2ee[scriptId] || null,
+    planningBeats: db.planningBeats[scriptId] || [],
     production: {
       workspace: db.productionWorkspaces.find(w => w.scriptId === scriptId) || null,
       resources: db.productionResources.filter(r => r.scriptId === scriptId),
@@ -313,6 +315,7 @@ export function hydrateScriptPayload(payload) {
   if (Array.isArray(payload.invitations)) db.invitations[scriptId] = payload.invitations;
   if (Array.isArray(payload.securityActivity)) db.securityActivity[scriptId] = payload.securityActivity;
   if (payload.e2ee) db.e2ee[scriptId] = payload.e2ee;
+  if (Array.isArray(payload.planningBeats)) db.planningBeats[scriptId] = payload.planningBeats;
 
   const prod = payload.production;
   if (!prod) return;

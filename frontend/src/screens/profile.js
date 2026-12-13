@@ -7,6 +7,7 @@ import * as localRepo from '../services/localRepository.js';
 import { exportWorkspaceBackupPayload, validateWorkspaceBackup, restoreWorkspaceBackupPayload } from '../services/localBackup.js';
 import { showToast } from '../components/toast.js';
 import { openModal, closeModal } from '../utils/popupPosition.js';
+import { applyTheme, normalizeAppearance } from '../services/theme.js';
 import {
   signInWithGoogleFirebase,
   sendFirebasePhoneOtp,
@@ -248,6 +249,15 @@ export function renderProfileScreen(fromParam = null, scriptParam = null) {
               </div>
               <span class="material-symbols-outlined text-slate-300 group-hover:text-slate-600 text-[20px] shrink-0">chevron_right</span>
             </button>
+
+            <!-- 7b. Legal & Policies -->
+            <div class="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-slate-200/80 bg-slate-50/70 text-xs">
+              <span class="font-medium text-slate-600">Legal &amp; Policies (Drafts)</span>
+              <div class="flex items-center gap-3">
+                <a href="/privacy" class="text-blue-600 hover:text-blue-700 font-semibold no-underline">Privacy Policy</a>
+                <a href="/terms" class="text-blue-600 hover:text-blue-700 font-semibold no-underline">Terms of Service</a>
+              </div>
+            </div>
           </div>
 
           <div id="no-settings-match" class="hidden text-center py-6 text-xs text-slate-400">
@@ -1150,10 +1160,10 @@ export function attachProfileEvents(navigate, fromParam = null, scriptParam = nu
   }
 
   // 3. Save Appearance Settings
-  let selectedTheme = store.state.settings?.appearance || 'Light';
+  let selectedTheme = normalizeAppearance(store.state.settings?.appearance || 'Light');
   document.querySelectorAll('.btn-theme-choice').forEach(btn => {
     btn.onclick = () => {
-      selectedTheme = btn.getAttribute('data-theme');
+      selectedTheme = normalizeAppearance(btn.getAttribute('data-theme'));
       document.querySelectorAll('.btn-theme-choice').forEach(b => {
         b.className = 'btn-theme-choice p-2.5 rounded-xl border flex flex-col items-center gap-1 text-xs font-semibold transition-all border-slate-200 bg-white text-slate-700 hover:bg-slate-50';
       });
@@ -1163,30 +1173,31 @@ export function attachProfileEvents(navigate, fromParam = null, scriptParam = nu
 
   const saveAppearanceBtn = document.getElementById('btn-save-cfg-appearance');
   if (saveAppearanceBtn) {
-    saveAppearanceBtn.onclick = () => {
+    saveAppearanceBtn.onclick = (e) => {
       const fontScale = document.getElementById('cfg-app-scale')?.value || 'Normal';
+      const rect = saveAppearanceBtn.getBoundingClientRect();
+      const { effectiveTheme } = applyTheme(selectedTheme, {
+        animate: true,
+        origin: {
+          x: e?.clientX || rect.left + rect.width / 2,
+          y: e?.clientY || rect.top + rect.height / 2
+        }
+      });
+
       persistSettings(prev => ({
         ...prev,
         appearance: selectedTheme,
+        theme: effectiveTheme,
         fontScale
       }));
 
-      // Apply theme preference to document element
-      if (selectedTheme === 'Dark') {
-        document.documentElement.classList.add('dark');
-        if (isLocalMode()) {
-          localRepo.setThemePreference('dark').catch(() => {});
-        } else {
-          localStorage.setItem('scriptora_theme', 'dark');
-        }
-      } else {
-        document.documentElement.classList.remove('dark');
-        if (isLocalMode()) {
-          localRepo.setThemePreference('light').catch(() => {});
-        } else {
-          localStorage.setItem('scriptora_theme', 'light');
-        }
+      if (isLocalMode()) {
+        localRepo.setThemePreference(effectiveTheme).catch(() => {});
       }
+
+      window.dispatchEvent(new CustomEvent('scriptora-theme-changed', {
+        detail: { appearance: selectedTheme, effectiveTheme }
+      }));
 
       const descEl = document.getElementById('desc-sheet-appearance');
       if (descEl) descEl.textContent = `${selectedTheme} · Scale: ${fontScale}`;

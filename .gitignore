@@ -1,33 +1,57 @@
-# Dependencies
+# ============================================================================
+# 1. Environment Variables & Secrets
+# ============================================================================
+.env
+.env.local
+.env.*.local
+.env.*
+!.env.example
+!backend/.env.example
+!frontend/.env.example
+.env.production
+client_secret*.json
+*.pem
+*.key
+
+# ============================================================================
+# 2. Dependencies & Package-Manager Caches
+# ============================================================================
 node_modules/
 .pnp
 .pnp.js
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
-# Production builds
+# ============================================================================
+# 3. Build Output & Deployment Artefacts
+# ============================================================================
 dist/
 dist-ssr/
-*.local
+frontend/dist/
 .vite/
 frontend/.vite/
+*.local
 
-# Environment files
-.env
-.env*.local
-.env.*
-!.env.example
-.env.production
-client_secret*.json
-scratch/
-
-# Logs
+# ============================================================================
+# 4. Logs, Temporary Files & OS Metadata
+# ============================================================================
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
-
-# Editor & OS files
+*.log
 .DS_Store
 Thumbs.db
+scratch/
+
+# ============================================================================
+# 5. IDE & Editor-Local Files
+# ============================================================================
 .vscode/*
 !.vscode/settings.json
 .idea/
@@ -39,27 +63,67 @@ Thumbs.db
 .agents/
 skills-lock.json
 
-# Storyboard persistent storage & generated runtime cache
+# ============================================================================
+# 6. Browser, Test & Automation Output
+# ============================================================================
+playwright-report/
+test-results/
+tests/output/*.log
+
+# ============================================================================
+# 7. Local Databases & Runtime Storage
+# ============================================================================
 backend/data/*.json
+backend/data/backups/
+*.sqlite
+*.sqlite3
+*.db
+
+# ============================================================================
+# 8. Generated & Temporary Application Data
+# ============================================================================
 backend/data/storage/storyboard/*
 !backend/data/storage/storyboard/.gitkeep
 assets/storyboard/generated/*
 !assets/storyboard/generated/.gitkeep
 frontend/public/assets/storyboard/generated/*
 !frontend/public/assets/storyboard/generated/.gitkeep
-*.traineddata
 scriptora-pdf-imports/
 
-# Local machine-learning datasets
-/scriptora_dataset/
+# ============================================================================
+# 9. Local Machine-Specific Configuration
+# ============================================================================
+*.local.json
 
-# Python virtual environments
-.venv/
-venv/
+# ============================================================================
+# 10. Restricted Datasets, Model Weights & Research Artefacts
+#     Fail-closed: exclude raw/restricted datasets & weights; allow phase reports.
+# ============================================================================
+*.traineddata
+*.joblib
+*.pkl
+*.onnx
+*.safetensors
+*.pt
+*.pth
 
-# Python generated files
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
+/scriptora_dataset/*
+!/scriptora_dataset/readme.md
+!/scriptora_dataset/phase_4.1/
+!/scriptora_dataset/phase_4.2/
+!/scriptora_dataset/phase_4.3/
+/scriptora_dataset/phase_4.3/models/
+/scriptora_dataset/phase_4.3/remediation/
+!/scriptora_dataset/phase_4.4/
+!/scriptora_dataset/phase_4.5/
+/scriptora_dataset/phase_4.5/experimental_models/
+!/scriptora_dataset/phase_5.1/
+!/scriptora_dataset/phase_5.2/
+!/scriptora_dataset/phase_5.3/
+!/scriptora_dataset/phase_5.6/
+!/scriptora_dataset/phase_5.7/
+!/scriptora_dataset/phase_5.8/
+!/scriptora_dataset/phase_6.1/
+!/scriptora_dataset/phase_6.2/
+!/scriptora_dataset/phase_6.3/
+!/scriptora_dataset/phase_6.4/

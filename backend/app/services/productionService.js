@@ -1,4 +1,5 @@
 import { db, persistScriptState } from '../models/db.js';
+import { extractProductionBreakdownDeterministic } from './deterministic/productionExtractor.js';
 
 // Pre-Production Service: Foundational Data Architecture & Operations
 // Supports standalone screenplay production workspaces as well as multi-screenplay projects.
@@ -1012,5 +1013,94 @@ export function emptyProductionRecycleBin(scriptId, moduleType, { user = null, c
   }
   return { success: true, moduleType, removedCount };
 }
+
+// 8. DETERMINISTIC RULE-ASSISTED BREAKDOWN PRE-FILL
+export function autoExtractProductionBreakdown(scriptId, { apply = false, screenplayOverride = null } = {}) {
+  const screenplay = screenplayOverride && Array.isArray(screenplayOverride.scenes)
+    ? screenplayOverride
+    : db.screenplays?.[scriptId];
+
+  if (!screenplay) {
+    return {
+      provenance: 'deterministic_rule_extraction',
+      totalExtracted: 0,
+      addedCount: 0,
+      preservedConfirmedCount: 0,
+      items: [],
+      sceneSummaries: [],
+      productionNotes: []
+    };
+  }
+
+  const extracted = extractProductionBreakdownDeterministic(screenplay, scriptId);
+  if (!apply) {
+    return {
+      ...extracted,
+      applied: false,
+      addedCount: 0,
+      preservedConfirmedCount: db.productionBreakdown.filter(b => b.scriptId === scriptId && (b.isHumanConfirmed || b.userCorrection)).length
+    };
+  }
+
+  const existingForScript = db.productionBreakdown.filter(b => b.scriptId === scriptId);
+  const protectedKeys = new Set();
+  const existingKeys = new Set();
+  let preservedConfirmedCount = 0;
+
+  for (const item of existingForScript) {
+    const k = `${item.sceneNumber}:${String(item.category || '').toLowerCase()}:${String(item.name || '').trim().toUpperCase()}`;
+    existingKeys.add(k);
+    if (item.isHumanConfirmed || item.userCorrection || item.provenance !== 'deterministic_rule') {
+      protectedKeys.add(k);
+      preservedConfirmedCount++;
+    }
+  }
+
+  // Also ensure any soft-deleted manual/confirmed item is respected (don't aggressively re-add same session id match)
+  let addedCount = 0;
+  let updatedCount = 0;
+
+  for (const cand of extracted.items) {
+    const k = `${cand.sceneNumber}:${String(cand.category || '').toLowerCase()}:${String(cand.name || '').trim().toUpperCase()}`;
+    if (protectedKeys.has(k)) {
+      continue;
+    }
+    const existingIdx = db.productionBreakdown.findIndex(
+      b => b.scriptId === scriptId &&
+        (b.id === cand.id || `${b.sceneNumber}:${String(b.category || '').toLowerCase()}:${String(b.name || '').trim().toUpperCase()}` === k)
+    );
+    if (existingIdx !== -1) {
+      // Refresh non-confirmed deterministic metadata cleanly without touching user fields
+      const cur = db.productionBreakdown[existingIdx];
+      if (!cur.isHumanConfirmed && !cur.userCorrection) {
+        cur.sourceSnippet = cand.sourceSnippet;
+        cur.extractionRule = cand.extractionRule;
+        cur.confidence = cand.confidence;
+        cur.uncertain = cand.uncertain;
+        updatedCount++;
+      }
+    } else {
+      db.productionBreakdown.push(cand);
+      addedCount++;
+    }
+  }
+
+  logProductionAudit(scriptId, {
+    action: 'AUTO_EXTRACT_PRODUCTION_BREAKDOWN',
+    category: 'BREAKDOWN',
+    details: `Deterministic pre-fill extracted ${extracted.totalExtracted} candidate element(s) (${addedCount} added as Needs Review, ${preservedConfirmedCount} manual/confirmed preserved).`,
+    sourceVersion: db.scripts.find(s => s.id === scriptId)?.draft || 'Draft 1.0'
+  });
+
+  return {
+    ...extracted,
+    applied: true,
+    addedCount,
+    updatedCount,
+    preservedConfirmedCount,
+    breakdown: getProductionBreakdown(scriptId)
+  };
+}
+
 
 

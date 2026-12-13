@@ -1,0 +1,71 @@
+/**
+ * Shared client helper for resolving the active script's screenplay data and
+ * computing synchronous deterministic analysis (or reading/updating cache).
+ */
+import { store } from '../state/store.js';
+import * as api from '../services/api.js';
+import { isLocalMode } from '../services/dataMode.js';
+import * as localRepo from '../services/localRepository.js';
+import { analyzeScreenplayDeterministic, computeScreenplayHashSync } from '../engine/screenplayAnalytics.js';
+import { extractProductionBreakdownDeterministic } from '../engine/productionExtractor.js';
+
+export function resolveScreenplaySync(scriptId) {
+  if (!scriptId) return null;
+  if (store.state.screenplay && store.state.screenplay.id === scriptId && Array.isArray(store.state.screenplay.scenes)) {
+    return store.state.screenplay;
+  }
+  if (isLocalMode()) {
+    const localSp = localRepo.getCachedScreenplay(scriptId);
+    if (localSp && Array.isArray(localSp.scenes)) return localSp;
+  } else if (typeof localStorage !== 'undefined') {
+    try {
+      const saved = localStorage.getItem(api.getUserStorageKey(`screenplay_${scriptId}`));
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed && Array.isArray(parsed.scenes)) return parsed;
+      }
+    } catch (_) {}
+  }
+  return null;
+}
+
+export function resolveAnalysisSync(script, screenplay = null) {
+  if (!script && !screenplay) return null;
+  const scriptId = script?.id || screenplay?.id || null;
+  const sp = screenplay || resolveScreenplaySync(scriptId);
+
+  if (sp && Array.isArray(sp.scenes)) {
+    return analyzeScreenplayDeterministic(sp, {
+      script,
+      context: script?.context || null
+    });
+  }
+
+  // If screenplay hasn't loaded synchronously yet, check user-scoped analysis cache
+  if (!isLocalMode() && scriptId && typeof localStorage !== 'undefined') {
+    try {
+      const cachedRaw = localStorage.getItem(api.getUserStorageKey(`intel_analysis_${scriptId}`));
+      if (cachedRaw) {
+        const cached = JSON.parse(cachedRaw);
+        if (cached && cached.analysisVersion) return cached;
+      }
+    } catch (_) {}
+  }
+
+  return analyzeScreenplayDeterministic(null, {
+    script,
+    context: script?.context || null
+  });
+}
+
+export function resolveProductionExtractionSync(screenplay, scriptId) {
+  if (!screenplay || !Array.isArray(screenplay.scenes)) {
+    return extractProductionBreakdownDeterministic(null, scriptId);
+  }
+  return extractProductionBreakdownDeterministic(screenplay, scriptId);
+}
+
+export function isAnalysisCacheFresh(analysis, screenplay) {
+  if (!analysis || !screenplay) return false;
+  return analysis.contentSha256 === computeScreenplayHashSync(screenplay);
+}

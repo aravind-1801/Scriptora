@@ -1,0 +1,131 @@
+{
+  "phase": "5.3",
+  "title": "SCRIPTORA Integration, Security & Real-World Validation",
+  "acceptance_status": "PASS",
+  "ml_training_executed": false,
+  "research_only_assets_used": false,
+  "git_commit_or_deploy_executed": false,
+  "generated_at_utc": "2026-12-08T05:55:43.743908+00:00",
+  "deliverables": [
+    {
+      "file": "phase5_3_validation_report.md",
+      "bytes": 4102,
+      "sha256": "292d4174512fb065bfbc1483b6e6219eea2b6082bc4c29d2ca782e9db4a72cd3"
+    },
+    {
+      "file": "source_architecture_audit.md",
+      "bytes": 4154,
+      "sha256": "8f66fff6c7ccbc5ce7df8e0c14447b217f634f2793399ecbb95cd1abd4999aa7"
+    },
+    {
+      "file": "browser_e2e_test_report.md",
+      "bytes": 2703,
+      "sha256": "e6bb3e57668e608beb52747421ff710a9e18da039b55a434bad44a0827ed3aed"
+    },
+    {
+      "file": "security_audit_report.md",
+      "bytes": 2798,
+      "sha256": "e7a243868f4767da2d9001f89988f03add9d5232b89d57ab7f152aa645f931f2"
+    },
+    {
+      "file": "offline_cloud_consistency_report.md",
+      "bytes": 1995,
+      "sha256": "d0d552b1183c8bcc3766746b915e44e192daec497af186e14318f4811f173335"
+    },
+    {
+      "file": "parser_robustness_report.md",
+      "bytes": 2696,
+      "sha256": "34a105dd32c521d7fedaafbcc20d365e9b3e572de7481dec742b5031b5041a14"
+    },
+    {
+      "file": "production_extraction_quality_report.md",
+      "bytes": 2364,
+      "sha256": "99c8f9ca32a7ad0fc362f7aff832b71ab18eed2a00a1f0dd148f390a5b44d7e1"
+    },
+    {
+      "file": "performance_benchmark_report.md",
+      "bytes": 2186,
+      "sha256": "0a419a70c2e1bdd1e6ff8c5007a8ea0f07aa173fa633e56f4e10e871ef6f2f61"
+    },
+    {
+      "file": "regression_test_report.md",
+      "bytes": 2246,
+      "sha256": "d631f7ce1106af0d0a8927c1d4ae4c7dbd794e46530d9b6b745d2c6cc9982598"
+    }
+  ],
+  "screenshots": [
+    {
+      "file": "screenshots/breakdown_1366.png",
+      "bytes": 56107,
+      "sha256": "eaca7469499ad338b493dcd9ba39d884f99a7bcb7ce56305f729e845ca580564"
+    },
+    {
+      "file": "screenshots/dashboard_1366.png",
+      "bytes": 45677,
+      "sha256": "b8d29f8c40f834a465516f794f0553498c7a12acf0b08b7bcf2aec23221131c2"
+    },
+    {
+      "file": "screenshots/dashboard_mobile_360.png",
+      "bytes": 68225,
+      "sha256": "b253d581af94c4103df8ab0624f6d07118917f8238348e4bf1cf80b193a04edf"
+    }
+  ],
+  "phase5_3_files_modified": [
+    "backend/app/services/deterministic/screenplayParser.js",
+    "frontend/src/engine/screenplayParser.js",
+    "backend/app/server.js",
+    "frontend/src/services/api.js"
+  ],
+  "phase5_3_files_added": [
+    "backend/tests/test-phase5-3-security-xml-input.mjs",
+    "backend/tests/test-phase5-3-parser-extraction.mjs",
+    "backend/tests/test-phase5-3-performance.mjs",
+    "tests/test-phase5-3-browser-e2e.mjs"
+  ],
+  "test_totals": {
+    "backend_test_js": "37/37 PASS",
+    "two_account_isolation": "25/25 PASS",
+    "clean_slate_fresh_user": "24/24 PASS",
+    "p2_js_parity": "88/88 PASS (81/81 element-labelled, 7/7 raw-line)",
+    "phase5_2_deterministic": "52/52 PASS",
+    "phase5_3_security_xml_input": "23/23 PASS",
+    "phase5_3_parser_extraction": "19/19 PASS (Precision=0.9545, Recall=0.9545, F1=0.9545)",
+    "phase5_3_performance_benchmark": "PASS (10-500 scenes median 1.97-45.92ms, Peak RSS 98.55MB, 10x concurrent 66.64ms)",
+    "phase5_3_browser_e2e": "23/23 PASS (0 runtime errors, 4 viewports)",
+    "pdf_import_engine": "5/5 PASS",
+    "preproduction_recycle_bins": "6/6 PASS",
+    "workspace_recycle_bin": "6/6 PASS",
+    "editor_features": "5/5 PASS",
+    "frontend_vite_build": "PASS (79 modules, 6.56s)",
+    "total_failures": 0
+  },
+  "outstanding_issues": [
+    "Unsupported ML capabilities (Emotion, Theme, Cinema, psychological arc, plot turning points) remain intentionally N/A until Phase 5.4+ clean commercial ML.",
+    "Production extraction uses conservative rule gazetteers grounded on synthetic tests and flags uncertain elements Needs Review."
+  ],
+  "git_status_short": [
+    "M backend/app/server.js",
+    " M backend/app/services/intelligenceService.js",
+    " M backend/app/services/productionService.js",
+    " M backend/app/services/screenplayService.js",
+    " M backend/package.json",
+    " M frontend/src/screens/editor.js",
+    " M frontend/src/screens/individualAnalysis.js",
+    " M frontend/src/screens/individualAnalysisSelector.js",
+    " M frontend/src/screens/intelligenceDashboard.js",
+    " M frontend/src/screens/intelligenceSelector.js",
+    " M frontend/src/screens/production/breakdown.js",
+    " M frontend/src/services/api.js",
+    " M frontend/src/services/localRepository.js",
+    "?? backend/app/services/deterministic/",
+    "?? backend/app/services/mlInferenceAdapter.js",
+    "?? backend/tests/test-p2-parity.mjs",
+    "?? backend/tests/test-phase5-2-deterministic-intelligence.mjs",
+    "?? backend/tests/test-phase5-3-parser-extraction.mjs",
+    "?? backend/tests/test-phase5-3-performance.mjs",
+    "?? backend/tests/test-phase5-3-security-xml-input.mjs",
+    "?? frontend/src/engine/",
+    "?? frontend/src/utils/intelligenceClient.js",
+    "?? tests/test-phase5-3-browser-e2e.mjs"
+  ]
+}

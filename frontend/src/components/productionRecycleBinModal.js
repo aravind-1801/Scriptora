@@ -8,6 +8,7 @@ import {
   isParentInRecycleBinError,
   confirmRestoreWithParent
 } from '../utils/recycleBinInteractions.js';
+import { attachHoldToConfirm } from '../utils/microinteractions.js';
 
 function esc(val) {
   return String(val ?? '')
@@ -288,23 +289,26 @@ export function mountProductionRecycleBin({
       });
 
       listEl.querySelectorAll('.prod-rb-perm').forEach(btn => {
-        btn.onclick = async () => {
-          const itemSid = btn.getAttribute('data-script-id') || scriptId;
-          const binId = btn.getAttribute('data-bin-id');
-          if (!confirm('Permanently delete this item from the Recycle Bin? This cannot be undone.')) {
-            return;
+        attachHoldToConfirm(btn, {
+          durationMs: 1200,
+          onConfirm: async () => {
+            const itemSid = btn.getAttribute('data-script-id') || scriptId;
+            const binId = btn.getAttribute('data-bin-id');
+            if (!confirm('Permanently delete this item from the Recycle Bin? This cannot be undone.')) {
+              return;
+            }
+            btn.disabled = true;
+            try {
+              await api.permanentlyDeleteProductionRecycleBinItem(itemSid, binId);
+              selectedKeys.delete(`${itemSid}::${binId}`);
+              showToast('Item permanently deleted');
+              await loadAndRender();
+            } catch (err) {
+              showToast(err?.message || 'Unable to delete item permanently', 'error');
+              btn.disabled = false;
+            }
           }
-          btn.disabled = true;
-          try {
-            await api.permanentlyDeleteProductionRecycleBinItem(itemSid, binId);
-            selectedKeys.delete(`${itemSid}::${binId}`);
-            showToast('Item permanently deleted');
-            await loadAndRender();
-          } catch (err) {
-            showToast(err?.message || 'Unable to delete item permanently', 'error');
-            btn.disabled = false;
-          }
-        };
+        });
       });
 
       syncSelectionUI();
@@ -413,21 +417,25 @@ export function mountProductionRecycleBin({
     if (e.target === modalEl) closeModal(modalEl);
   };
   if (emptyBtn) {
-    emptyBtn.onclick = async () => {
-      if (!confirm(`Empty this Recycle Bin? All ${currentItems.length} item(s) inside it will be permanently deleted. Your parent screenplay(s) will not be deleted.`)) {
-        return;
+    emptyBtn.title = 'Hold for 1.2s to permanently empty Recycle Bin';
+    attachHoldToConfirm(emptyBtn, {
+      durationMs: 1200,
+      onConfirm: async () => {
+        if (!confirm(`Empty this Recycle Bin? All ${currentItems.length} item(s) inside it will be permanently deleted. Your parent screenplay(s) will not be deleted.`)) {
+          return;
+        }
+        emptyBtn.disabled = true;
+        try {
+          await api.emptyProductionRecycleBin(null, moduleType, { scope: 'user' });
+          selectedKeys.clear();
+          forceSelectionMode = false;
+          showToast('Recycle Bin emptied');
+          await loadAndRender();
+        } catch (err) {
+          showToast(err?.message || 'Failed to empty recycle bin', 'error');
+        }
       }
-      emptyBtn.disabled = true;
-      try {
-        await api.emptyProductionRecycleBin(null, moduleType, { scope: 'user' });
-        selectedKeys.clear();
-        forceSelectionMode = false;
-        showToast('Recycle Bin emptied');
-        await loadAndRender();
-      } catch (err) {
-        showToast(err?.message || 'Failed to empty recycle bin', 'error');
-      }
-    };
+    });
   }
 
   refreshBadge();

@@ -44,8 +44,48 @@ export function portalModal(overlayEl) {
  * backdrop dimming, and reverse navigation.
  */
 export const activeModalStack = [];
+const modalTriggerMap = new WeakMap();
 const BASE_MODAL_Z_INDEX = 10000;
 const Z_INDEX_STEP = 50;
+
+const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+let modalKeyListenerBound = false;
+function ensureModalKeyHandler() {
+  if (modalKeyListenerBound || typeof document === 'undefined') return;
+  modalKeyListenerBound = true;
+  document.addEventListener('keydown', (e) => {
+    pruneDetachedModals();
+    if (activeModalStack.length === 0) return;
+    const topModal = activeModalStack[activeModalStack.length - 1];
+    if (!topModal || topModal.classList.contains('hidden')) return;
+
+    if (e.key === 'Escape') {
+      const closeBtn = topModal.querySelector('[aria-label="Close"], .btn-close, [id*="close"], [id*="cancel"]');
+      if (closeBtn) {
+        e.preventDefault();
+        closeBtn.click();
+      } else {
+        closeModal(topModal);
+      }
+      return;
+    }
+
+    if (e.key === 'Tab') {
+      const focusables = [...topModal.querySelectorAll(FOCUSABLE_SELECTOR)].filter(el => el.offsetParent !== null);
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  });
+}
 
 export function getActiveModalStack() {
   return [...activeModalStack];
@@ -99,6 +139,12 @@ export function unlockBodyScroll() {
  */
 export function openModal(overlayEl) {
   if (!overlayEl) return;
+  ensureModalKeyHandler();
+  if (document.activeElement && !overlayEl.contains(document.activeElement)) {
+    modalTriggerMap.set(overlayEl, document.activeElement);
+  }
+  overlayEl.setAttribute('role', 'dialog');
+  overlayEl.setAttribute('aria-modal', 'true');
   portalModal(overlayEl);
 
   // Manage active modal stack
@@ -164,6 +210,11 @@ export function closeModal(overlayEl) {
         }
       }
     });
+  } else {
+    const triggerEl = modalTriggerMap.get(overlayEl);
+    if (triggerEl && triggerEl.isConnected && typeof triggerEl.focus === 'function') {
+      requestAnimationFrame(() => triggerEl.focus({ preventScroll: true }));
+    }
   }
 
   updateBodyScrollLock();

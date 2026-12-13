@@ -3,6 +3,7 @@ import { store } from '../state/store.js';
 import { showToast } from './toast.js';
 import { openModal, closeModal } from '../utils/popupPosition.js';
 import { bindRecycleBinSelection, renderRecycleBinIcon } from '../utils/recycleBinInteractions.js';
+import { attachHoldToConfirm } from '../utils/microinteractions.js';
 
 function esc(val) {
   return String(val ?? '')
@@ -267,27 +268,30 @@ export function attachWorkspaceRecycleBinEvents(navigate) {
       });
 
       listEl.querySelectorAll('.ws-rb-perm').forEach(btn => {
-        btn.onclick = async () => {
-          if (isActionBusy) return;
-          const id = btn.getAttribute('data-id');
-          if (!confirm('Permanently delete this screenplay, its scenes, storyboards, and exclusively owned pre-production data? This cannot be undone.')) {
-            return;
+        attachHoldToConfirm(btn, {
+          durationMs: 1200,
+          onConfirm: async () => {
+            if (isActionBusy) return;
+            const id = btn.getAttribute('data-id');
+            if (!confirm('Permanently delete this screenplay, its scenes, storyboards, and exclusively owned pre-production data? This cannot be undone.')) {
+              return;
+            }
+            isActionBusy = true;
+            btn.disabled = true;
+            try {
+              await api.permanentlyDeleteWorkspaceScript(id);
+              selectedIds.delete(id);
+              showToast('Screenplay permanently deleted');
+              isActionBusy = false;
+              await loadAndRenderBin();
+            } catch (err) {
+              showToast(err?.message || 'Unable to permanently delete script', 'error');
+              btn.disabled = false;
+            } finally {
+              isActionBusy = false;
+            }
           }
-          isActionBusy = true;
-          btn.disabled = true;
-          try {
-            await api.permanentlyDeleteWorkspaceScript(id);
-            selectedIds.delete(id);
-            showToast('Screenplay permanently deleted');
-            isActionBusy = false;
-            await loadAndRenderBin();
-          } catch (err) {
-            showToast(err?.message || 'Unable to permanently delete script', 'error');
-            btn.disabled = false;
-          } finally {
-            isActionBusy = false;
-          }
-        };
+        });
       });
 
       syncSelectionUI();
@@ -456,27 +460,31 @@ export function attachWorkspaceRecycleBinEvents(navigate) {
   }
 
   if (emptyBtn) {
-    emptyBtn.onclick = async () => {
-      if (isActionBusy || currentItems.length === 0) return;
-      if (!confirm(`Empty the Recycle Bin? All ${currentItems.length} deleted screenplay(s) and their exclusively owned storyboards, schedules, breakdowns, and documents will be permanently destroyed.`)) {
-        return;
+    emptyBtn.title = 'Hold for 1.2s to permanently empty Recycle Bin';
+    attachHoldToConfirm(emptyBtn, {
+      durationMs: 1200,
+      onConfirm: async () => {
+        if (isActionBusy || currentItems.length === 0) return;
+        if (!confirm(`Empty the Recycle Bin? All ${currentItems.length} deleted screenplay(s) and their exclusively owned storyboards, schedules, breakdowns, and documents will be permanently destroyed.`)) {
+          return;
+        }
+        isActionBusy = true;
+        emptyBtn.disabled = true;
+        if (restoreAllBtn) restoreAllBtn.disabled = true;
+        try {
+          await api.emptyWorkspaceRecycleBin();
+          selectedIds.clear();
+          showToast('Recycle Bin emptied');
+          isActionBusy = false;
+          await loadAndRenderBin();
+        } catch (err) {
+          showToast(err?.message || 'Failed emptying recycle bin', 'error');
+          isActionBusy = false;
+          emptyBtn.disabled = currentItems.length === 0;
+          if (restoreAllBtn) restoreAllBtn.disabled = currentItems.length === 0;
+        }
       }
-      isActionBusy = true;
-      emptyBtn.disabled = true;
-      if (restoreAllBtn) restoreAllBtn.disabled = true;
-      try {
-        await api.emptyWorkspaceRecycleBin();
-        selectedIds.clear();
-        showToast('Recycle Bin emptied');
-        isActionBusy = false;
-        await loadAndRenderBin();
-      } catch (err) {
-        showToast(err?.message || 'Failed emptying recycle bin', 'error');
-        isActionBusy = false;
-        emptyBtn.disabled = currentItems.length === 0;
-        if (restoreAllBtn) restoreAllBtn.disabled = currentItems.length === 0;
-      }
-    };
+    });
   }
 
   refreshBadge();

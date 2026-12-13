@@ -378,6 +378,9 @@ async function createCanonicalAccountWithIdentity({
     settings: createDefaultSettings(),
     stats: { drafts: 0, coAuthors: 0, healthIndex: '100%' },
     accountStatus: 'active',
+    onboardingCompleted: false,
+    onboardingStep: 'profile',
+    onboardingFlow: provider === 'email' ? 'register' : (provider === 'phone' ? 'otp' : 'google'),
     createdAt: nowIso,
     updatedAt: nowIso
   };
@@ -523,6 +526,12 @@ export async function updateProfile(updates = {}, currentUser = null) {
     if (updates[key] !== undefined && typeof updates[key] === 'string') {
       user[key] = updates[key];
     }
+  }
+  if (typeof updates.onboardingCompleted === 'boolean') {
+    user.onboardingCompleted = updates.onboardingCompleted;
+  }
+  if (typeof updates.onboardingStep === 'string' && ['profile', 'action', 'done'].includes(updates.onboardingStep)) {
+    user.onboardingStep = updates.onboardingStep;
   }
   if (updates.displayName && !updates.name) user.name = updates.displayName;
   if (updates.name && !updates.displayName) user.displayName = updates.name;

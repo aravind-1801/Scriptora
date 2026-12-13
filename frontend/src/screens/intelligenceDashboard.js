@@ -4,6 +4,17 @@ import { store } from '../state/store.js';
 import * as api from '../services/api.js';
 import { showToast } from '../components/toast.js';
 import { openModal, closeModal } from '../utils/popupPosition.js';
+import { resolveScreenplaySync, resolveAnalysisSync } from '../utils/intelligenceClient.js';
+
+function formatVectorBadge(statusObj) {
+  if (!statusObj || statusObj.supported === false) {
+    return '<span class="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200">Not Supported</span>';
+  }
+  if (statusObj.supported === 'partial') {
+    return '<span class="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">Partial</span>';
+  }
+  return '<span class="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">Deterministic</span>';
+}
 
 export function renderIntelligenceDashboardScreen() {
   const scripts = store.state.scripts || [];
@@ -19,7 +30,7 @@ export function renderIntelligenceDashboardScreen() {
             <span class="material-symbols-outlined text-3xl">insights</span>
           </div>
           <h2 class="text-xl font-bold text-slate-900 mb-1">No Screenplays Yet</h2>
-          <p class="text-xs text-slate-500 mb-6">Create or import a screenplay in your workspace to view health index and analysis.</p>
+          <p class="text-xs text-slate-500 mb-6">Create or import a screenplay in your workspace to compute live deterministic screenplay telemetry.</p>
           <a href="/workspace" class="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition-all no-underline">
             <span class="material-symbols-outlined text-[18px]">add</span>
             Go to Workspace
@@ -30,26 +41,37 @@ export function renderIntelligenceDashboardScreen() {
     `;
   }
 
-  const scores = script.analysisScores || {
-    overall: 0,
-    pacing: 0,
-    dialogue: 0,
-    emotion: 0,
-    characterArc: 0,
-    continuity: 0,
-    storyStructure: 0,
-    theme: 0,
-    cinema: 0,
-    formatting: 0,
-    production: 0
-  };
+  const screenplay = resolveScreenplaySync(scriptId);
+  const analysis = resolveAnalysisSync(script, screenplay);
+  const scores = analysis?.scores || { overall: 0 };
+  const summary = analysis?.summary || {};
+  const metrics = analysis?.metrics || {};
+  const telemetry = analysis?.telemetry || {};
+  const vStatus = analysis?.vectorStatus || {};
+  const ie = metrics.interiorExteriorDistribution || {};
+  const dn = metrics.dayNightDistribution || {};
+  const hasContent = (summary.wordCount || 0) > 0;
+  const overallDisplay = hasContent ? (scores.overall ?? 0) : 0;
+
+  const categories = [
+    { name: 'Pacing', key: 'pacing', score: hasContent ? scores.pacing : 0, status: vStatus.pacing, icon: 'speed' },
+    { name: 'Dialogue', key: 'dialogue', score: hasContent ? scores.dialogue : 0, status: vStatus.dialogue, icon: 'chat' },
+    { name: 'Formatting', key: 'formatting', score: hasContent ? scores.formatting : 0, status: vStatus.formatting, icon: 'rule' },
+    { name: 'Continuity', key: 'continuity', score: hasContent ? scores.continuity : 0, status: vStatus.continuity, icon: 'linear_scale' },
+    { name: 'Production', key: 'production', score: hasContent ? scores.production : 0, status: vStatus.production, icon: 'movie_creation' },
+    { name: 'Character Presence', key: 'character-arc', score: hasContent ? scores.characterArc : 0, status: vStatus.characterArc, icon: 'alt_route' },
+    { name: 'Segment Balance', key: 'story-structure', score: hasContent ? scores.storyStructure : 0, status: vStatus.storyStructure, icon: 'account_tree' },
+    { name: 'Emotion', key: 'emotion', score: null, status: vStatus.emotion, icon: 'favorite' },
+    { name: 'Theme', key: 'theme', score: null, status: vStatus.theme, icon: 'lightbulb' },
+    { name: 'Cinema', key: 'cinema', score: null, status: vStatus.cinema, icon: 'videocam' }
+  ];
 
   return `
     ${renderHeader('Intelligence', 'Script Analysis')}
 
     <main class="flex-1 flex flex-col relative w-full pt-16 pb-24 bg-surface">
       <div class="flex flex-col w-full max-w-2xl mx-auto px-4 pt-2.5 pb-8 space-y-4 fade-in">
-        
+
         <!-- Section Title & Telemetry Header -->
         <div class="flex items-center justify-between gap-3">
           <div class="flex items-center gap-2.5 min-w-0">
@@ -58,12 +80,12 @@ export function renderIntelligenceDashboardScreen() {
             </button>
             <div class="flex flex-col min-w-0">
               <h1 class="page-heading font-heading font-bold text-2xl sm:text-3xl text-slate-900 tracking-tight truncate">Intelligence</h1>
-              <p class="text-xs text-slate-500 mt-0.5 truncate">Understand your screenplay.</p>
+              <p class="text-xs text-slate-500 mt-0.5 truncate">Deterministic screenplay telemetry &amp; P2 rule diagnostics.</p>
             </div>
           </div>
-          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-100/80 shrink-0">
-            <span class="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse"></span>
-            <span>Live Telemetry</span>
+          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0" title="Computed directly from your screenplay text with zero fabricated AI claims">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+            <span>Deterministic Facts</span>
           </span>
         </div>
 
@@ -79,40 +101,58 @@ export function renderIntelligenceDashboardScreen() {
           </div>
           <div class="mt-2">
             <h2 class="text-lg font-bold text-slate-900 font-heading">${script.title}</h2>
-            <p class="text-xs text-slate-500 mt-0.5">${script.draft || 'Draft 1.0'} · ${script.format || 'Feature'} · ${script.pages || 0} pages</p>
+            <p class="text-xs text-slate-500 mt-0.5" id="dash-script-meta">${script.draft || 'Draft 1.0'} · ${script.format || 'Feature'} · ${analysis?.script?.pages || script.pages || 1} pages · ${summary.scenesCount || 0} scenes · ${summary.wordCount || 0} words</p>
+          </div>
+
+          <!-- Measured Screenplay Facts Strip -->
+          <div class="grid grid-cols-4 gap-2 mt-3 pt-3 border-t border-slate-200/70 text-center" id="dash-measured-facts">
+            <div class="bg-white rounded-xl p-2 border border-slate-200/60">
+              <span class="block text-[10px] font-semibold uppercase text-slate-400">Scenes</span>
+              <span class="font-mono font-bold text-sm text-slate-900">${metrics.totalScenes || 0}</span>
+            </div>
+            <div class="bg-white rounded-xl p-2 border border-slate-200/60">
+              <span class="block text-[10px] font-semibold uppercase text-slate-400">Characters</span>
+              <span class="font-mono font-bold text-sm text-slate-900">${metrics.uniqueCharacters || 0}</span>
+            </div>
+            <div class="bg-white rounded-xl p-2 border border-slate-200/60">
+              <span class="block text-[10px] font-semibold uppercase text-slate-400">D:A Ratio</span>
+              <span class="font-mono font-bold text-sm text-slate-900">${hasContent ? (telemetry.dialogueToActionRatio ?? 0) : '0'}</span>
+            </div>
+            <div class="bg-white rounded-xl p-2 border border-slate-200/60">
+              <span class="block text-[10px] font-semibold uppercase text-slate-400">INT / EXT</span>
+              <span class="font-mono font-bold text-sm text-slate-900">${ie.INT || 0} / ${ie.EXT || 0}</span>
+            </div>
           </div>
         </div>
 
-        <!-- 2. AI Query Box & Generator Buttons -->
+        <!-- 2. Deterministic Query Box & Brief Generators -->
         <div class="flex flex-col gap-2.5">
-          <!-- AI Query Box -->
           <div class="relative flex items-center bg-white border border-slate-200 rounded-xl px-3 py-2 shadow-xs focus-within:border-blue-600 transition-colors">
-            <span class="material-symbols-outlined text-[19px] text-blue-600 shrink-0 mr-2">auto_awesome</span>
-            <input class="flex-1 bg-transparent text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none min-w-0" id="ai-query-input" placeholder="Ask anything about your screenplay..." type="text">
+            <span class="material-symbols-outlined text-[19px] text-blue-600 shrink-0 mr-2">query_stats</span>
+            <input class="flex-1 bg-transparent text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none min-w-0" id="ai-query-input" placeholder="Query measured stats, pacing, dialogue, formatting, or Scene N..." type="text">
             <button aria-label="Send" class="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0 hover:bg-blue-700 active:scale-95 transition-all ml-1.5" id="ai-query-submit" type="button">
               <span class="material-symbols-outlined text-[16px]">arrow_forward</span>
             </button>
           </div>
 
-          <!-- Logline / Synopsis Action Buttons -->
           <div class="flex items-center gap-2">
             <button class="flex-1 py-1.5 px-3 bg-white hover:bg-slate-50 border border-slate-200 active:scale-[0.99] rounded-full text-xs font-medium text-slate-700 flex items-center justify-center gap-1.5 transition-colors shadow-xs" id="btn-gen-logline" type="button">
-              <span class="material-symbols-outlined text-[15px] text-blue-600">auto_awesome</span>
-              <span>Generate Logline</span>
+              <span class="material-symbols-outlined text-[15px] text-blue-600">description</span>
+              <span>Factual Logline Brief</span>
             </button>
             <button class="flex-1 py-1.5 px-3 bg-white hover:bg-slate-50 border border-slate-200 active:scale-[0.99] rounded-full text-xs font-medium text-slate-700 flex items-center justify-center gap-1.5 transition-colors shadow-xs" id="btn-gen-synopsis" type="button">
-              <span class="material-symbols-outlined text-[15px] text-blue-600">auto_awesome</span>
-              <span>Generate Synopsis</span>
+              <span class="material-symbols-outlined text-[15px] text-blue-600">summarize</span>
+              <span>Scene Sequence Summary</span>
             </button>
           </div>
 
-          <!-- Generated Content Container -->
+          <!-- Query / Brief Output Container -->
           <div class="hidden bg-white border border-blue-100 rounded-xl p-3.5 shadow-xs transition-all flex flex-col gap-2" id="ai-generated-container">
             <div class="flex items-center justify-between pb-1.5 border-b border-slate-100">
               <div class="flex items-center gap-2 min-w-0">
-                <span class="material-symbols-outlined text-[17px] text-blue-600 shrink-0">auto_awesome</span>
-                <span class="text-xs font-bold uppercase tracking-wider text-slate-700 font-heading truncate" id="ai-generated-title">Generated Logline</span>
-                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-100 shrink-0">${script.title} · ${script.draft || 'Draft 1.0'}</span>
+                <span class="material-symbols-outlined text-[17px] text-blue-600 shrink-0">analytics</span>
+                <span class="text-xs font-bold uppercase tracking-wider text-slate-700 font-heading truncate" id="ai-generated-title">Deterministic Output</span>
+                <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-100 shrink-0" id="ai-generated-badge">Measured</span>
               </div>
               <div class="flex items-center gap-2 shrink-0">
                 <button class="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-700 py-0.5 px-2 rounded-lg bg-blue-50 border border-blue-100" id="ai-copy-btn" type="button">
@@ -124,74 +164,66 @@ export function renderIntelligenceDashboardScreen() {
                 </button>
               </div>
             </div>
-            <p class="text-xs text-slate-600 leading-relaxed" id="ai-generated-body"></p>
+            <p class="text-xs text-slate-600 leading-relaxed whitespace-pre-wrap" id="ai-generated-body"></p>
           </div>
         </div>
 
-        <!-- 3. Overall Score Card -->
+        <!-- 3. Deterministic Telemetry Index Card -->
         <div class="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs flex flex-col gap-4">
           <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
-            <span class="text-xs font-bold uppercase tracking-wider text-slate-500 font-heading">SCRIPT ANALYSIS</span>
-            <span class="text-xs font-medium text-slate-400">10 Metrics Evaluated</span>
+            <span class="text-xs font-bold uppercase tracking-wider text-slate-500 font-heading">TELEMETRY &amp; RULE DIAGNOSTICS</span>
+            <span class="text-xs font-medium text-slate-400">7 Active · 3 ML Pending</span>
           </div>
 
           <div class="flex items-center gap-4 p-4 rounded-xl bg-slate-50 border border-slate-100">
-            <!-- Circular Gauge -->
             <div class="relative w-20 h-20 shrink-0 flex items-center justify-center">
               <svg class="w-full h-full -rotate-90" viewBox="0 0 72 72">
                 <circle class="text-slate-200" cx="36" cy="36" fill="none" r="30" stroke="currentColor" stroke-width="6"></circle>
-                <circle class="text-blue-600" cx="36" cy="36" fill="none" r="30" stroke="currentColor" stroke-dasharray="188.5" stroke-dashoffset="${(188.5 - (188.5 * Math.min(100, Math.max(0, Number(scores.overall) || 0))) / 100).toFixed(1)}" stroke-linecap="round" stroke-width="6"></circle>
+                <circle id="dash-overall-ring" class="text-blue-600" cx="36" cy="36" fill="none" r="30" stroke="currentColor" stroke-dasharray="188.5" stroke-dashoffset="${(188.5 - (188.5 * Math.min(100, Math.max(0, Number(overallDisplay) || 0))) / 100).toFixed(1)}" stroke-linecap="round" stroke-width="6"></circle>
               </svg>
               <div class="absolute flex flex-col items-center justify-center">
-                <span class="text-2xl font-bold text-slate-900 leading-none tracking-tight font-heading">${scores.overall}</span>
+                <span id="dash-overall-value" class="text-2xl font-bold text-slate-900 leading-none tracking-tight font-heading">${overallDisplay}</span>
                 <span class="text-[10px] uppercase font-semibold text-slate-400 leading-none mt-1">/100</span>
               </div>
             </div>
             <div class="flex flex-col min-w-0 flex-1">
               <div class="flex items-center gap-1.5">
-                <span class="text-base font-bold text-slate-900 font-heading">Overall Score</span>
-                <span class="material-symbols-outlined text-blue-600 text-[17px]">workspace_premium</span>
+                <span class="text-base font-bold text-slate-900 font-heading">Structural Coverage</span>
+                <span class="material-symbols-outlined text-emerald-600 text-[17px]">verified</span>
               </div>
-              <p class="text-xs text-slate-500 mt-1 leading-relaxed">
-                ${scores.overall > 0
-                  ? (script.intelligenceSummary || 'Narrative strength and pacing telemetry calculated from active screenplay.')
-                  : 'Author or expand screenplay scenes in the Editor to compute narrative intelligence telemetry.'}
+              <p id="dash-overall-summary" class="text-xs text-slate-500 mt-1 leading-relaxed">
+                ${hasContent
+                  ? `Deterministic Structural Coverage Index: Scene depth (${summary.totalScenes || 0}/12), Word depth (${summary.totalWords || 0}/1500), P2 Formatting (${scores.formatting ?? 0}%), Continuity (${scores.continuity ?? 0}%). ${dn.DAY || 0} Day · ${dn.NIGHT || 0} Night scenes.`
+                  : 'Author or expand screenplay scenes in the Editor to compute real screenplay telemetry (no fabricated baseline scores).'}
               </p>
             </div>
           </div>
 
-          <!-- 10 Metric Category Scores -->
-          <div class="flex flex-col divide-y divide-slate-100">
-            ${[
-              { name: 'Pacing', key: 'pacing', score: scores.pacing, icon: 'speed' },
-              { name: 'Dialogue', key: 'dialogue', score: scores.dialogue, icon: 'chat' },
-              { name: 'Emotion', key: 'emotion', score: scores.emotion, icon: 'favorite' },
-              { name: 'Character Arc', key: 'character-arc', score: scores.characterArc, icon: 'alt_route' },
-              { name: 'Continuity', key: 'continuity', score: scores.continuity, icon: 'linear_scale' },
-              { name: 'Story Structure', key: 'story-structure', score: scores.storyStructure, icon: 'account_tree' },
-              { name: 'Theme', key: 'theme', score: scores.theme, icon: 'lightbulb' },
-              { name: 'Cinema', key: 'cinema', score: scores.cinema, icon: 'videocam' },
-              { name: 'Formatting', key: 'formatting', score: scores.formatting, icon: 'rule' },
-              { name: 'Production', key: 'production', score: scores.production, icon: 'movie_creation' }
-            ].map(m => `
-              <a href="/intelligence/analysis/${m.key}?from=/intelligence/dashboard" class="py-2.5 px-2 -mx-2 rounded-xl flex items-center justify-between gap-3 hover:bg-slate-50 transition-colors no-underline group cursor-pointer">
-                <div class="flex items-center gap-2 w-36 shrink-0">
-                  <span class="material-symbols-outlined text-[17px] text-slate-400 group-hover:text-blue-600 transition-colors">${m.icon}</span>
-                  <span class="text-xs sm:text-sm font-medium text-slate-700 group-hover:text-slate-900 transition-colors truncate">${m.name}</span>
-                </div>
-                <div class="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
-                  <div class="h-full bg-blue-600 rounded-full" style="width: ${m.score}%;"></div>
-                </div>
-                <span class="text-xs sm:text-sm font-bold text-slate-900 w-8 text-right font-mono">${m.score}</span>
-              </a>
-            `).join('')}
+          <!-- Transparent Category Indicators -->
+          <div class="flex flex-col divide-y divide-slate-100" id="dash-category-list">
+            ${categories.map(m => {
+              const isUnsupported = m.score === null;
+              const widthPct = isUnsupported ? 0 : Math.min(100, Math.max(0, Number(m.score) || 0));
+              return `
+                <a href="/intelligence/analysis/${m.key}?from=/intelligence/dashboard" class="py-2.5 px-2 -mx-2 rounded-xl flex items-center justify-between gap-2.5 hover:bg-slate-50 transition-colors no-underline group cursor-pointer">
+                  <div class="flex items-center gap-2 w-40 shrink-0">
+                    <span class="material-symbols-outlined text-[17px] text-slate-400 group-hover:text-blue-600 transition-colors">${m.icon}</span>
+                    <span class="text-xs sm:text-sm font-medium text-slate-700 group-hover:text-slate-900 transition-colors truncate">${m.name}</span>
+                  </div>
+                  <div class="hidden sm:flex shrink-0">${formatVectorBadge(m.status)}</div>
+                  <div class="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
+                    <div class="h-full ${isUnsupported ? 'bg-slate-200' : 'bg-blue-600'} rounded-full" style="width: ${widthPct}%;"></div>
+                  </div>
+                  <span class="text-xs sm:text-sm font-bold ${isUnsupported ? 'text-slate-400' : 'text-slate-900'} w-10 text-right font-mono">${isUnsupported ? 'N/A' : m.score}</span>
+                </a>
+              `;
+            }).join('')}
           </div>
 
-          <!-- Needs Attention Micro-Indicator -->
           <a href="/intelligence/analysis" class="pt-2 pb-1 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600 hover:text-slate-900 transition-colors no-underline">
             <div class="flex items-center gap-1.5">
-              <span class="material-symbols-outlined text-[16px] text-amber-500">info</span>
-              <span class="font-medium">${scores.overall > 0 ? 'Inspect individual vectors for detailed findings' : 'Evaluate individual narrative vectors'}</span>
+              <span class="material-symbols-outlined text-[16px] text-blue-600">insights</span>
+              <span class="font-medium">${hasContent ? `Inspect all ${summary.lintFindingsCount || 0} lint &amp; telemetry breakdowns` : 'Inspect individual telemetry views'}</span>
             </div>
             <span class="material-symbols-outlined text-[16px] text-slate-400">chevron_right</span>
           </a>
@@ -201,13 +233,12 @@ export function renderIntelligenceDashboardScreen() {
         <div class="flex flex-col gap-2 pt-1 pb-4">
           <a href="/intelligence/analysis" class="w-full py-3 bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-medium rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-xs transition-all no-underline" id="btn-analyse-individual">
             <span class="material-symbols-outlined text-[19px]">insights</span>
-            <span>Analyse Individually</span>
+            <span>Explore Individual Vectors</span>
           </a>
           <a href="/editor/${script.id}" class="w-full py-2.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-medium rounded-xl text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors no-underline">
             <span class="material-symbols-outlined text-[16px] text-slate-500">edit_document</span>
             <span>Back to Editor</span>
           </a>
-          <p class="text-[11px] text-slate-400 text-center">Evaluate individual scenes, dialogue cadence, and beat breakdowns.</p>
         </div>
 
       </div>
@@ -226,7 +257,7 @@ export function renderIntelligenceDashboardScreen() {
               <div class="script-switch-opt p-3 rounded-xl ${s.id === script.id ? 'bg-blue-50 border border-blue-200' : 'bg-white border border-slate-200 hover:bg-slate-50'} flex items-center justify-between cursor-pointer" data-id="${s.id}">
                 <div class="flex flex-col">
                   <span class="text-xs font-bold text-slate-900 uppercase font-heading">${s.title}</span>
-                  <span class="text-[11px] text-slate-500 mt-0.5">${s.format || 'Feature'} · ${s.pages} pages · ${s.draft || 'Draft 1.0'}</span>
+                  <span class="text-[11px] text-slate-500 mt-0.5">${s.format || 'Feature'} · ${s.pages || 1} pages · ${s.draft || 'Draft 1.0'}</span>
                 </div>
                 ${s.id === script.id ? `<span class="material-symbols-outlined text-blue-600 text-[18px]">check_circle</span>` : ''}
               </div>
@@ -244,12 +275,12 @@ export function renderIntelligenceDashboardScreen() {
 export function attachIntelligenceDashboardEvents(navigate) {
   const scripts = store.state.scripts || [];
   const scriptId = store.state.selectedScriptId || scripts[0]?.id || null;
-  const script = scripts.find(s => s.id === scriptId) || scripts[0] || null;
 
   const loglineBtn = document.getElementById('btn-gen-logline');
   const synopsisBtn = document.getElementById('btn-gen-synopsis');
   const aiContainer = document.getElementById('ai-generated-container');
   const aiTitle = document.getElementById('ai-generated-title');
+  const aiBadge = document.getElementById('ai-generated-badge');
   const aiBody = document.getElementById('ai-generated-body');
   const aiClose = document.getElementById('ai-close-btn');
   const aiCopy = document.getElementById('ai-copy-btn');
@@ -257,21 +288,39 @@ export function attachIntelligenceDashboardEvents(navigate) {
   const queryInput = document.getElementById('ai-query-input');
   const querySubmit = document.getElementById('ai-query-submit');
 
-  function renderGen(type) {
-    if (!aiContainer) return;
-    aiContainer.classList.remove('hidden');
-    aiTitle.textContent = type === 'logline' ? 'Generated Logline' : 'Generated Synopsis';
-    aiBody.innerHTML = '<span class="text-slate-400 italic flex items-center gap-1.5 py-1"><span class="material-symbols-outlined text-[15px] animate-spin text-blue-600">progress_activity</span>Generating with narrative telemetry...</span>';
-    
-    setTimeout(() => {
-      aiBody.textContent = type === 'logline'
-        ? (script?.logline || "No logline generated yet. Add your screenplay scenes or use the generator to draft an AI summary.")
-        : (script?.synopsis || "No synopsis available yet. Enter a premise or draft scenes in the Editor to generate comprehensive narrative telemetry.");
-    }, 400);
+  // Hydrate server screenplay if not yet cached in memory/localStorage
+  if (scriptId && !resolveScreenplaySync(scriptId)) {
+    api.getScreenplay(scriptId).then(sp => {
+      if (sp && Array.isArray(sp.scenes)) {
+        store.setState({ screenplay: sp });
+        // Refresh dashboard smoothly if user is still on dashboard
+        const ring = document.getElementById('dash-overall-value');
+        if (ring && window.scriptoraRouter?.normalizePath(window.location.hash.slice(1) || window.location.pathname) === '/intelligence/dashboard') {
+          navigate('/intelligence/dashboard', true);
+        }
+      }
+    }).catch(() => {});
+  } else if (scriptId) {
+    // Sync server/local analysis cache cleanly in background
+    api.getIntelligenceAnalysis(scriptId).catch(() => {});
   }
 
-  if (loglineBtn) loglineBtn.onclick = () => renderGen('logline');
-  if (synopsisBtn) synopsisBtn.onclick = () => renderGen('synopsis');
+  async function renderBrief(type) {
+    if (!aiContainer || !scriptId) return;
+    aiContainer.classList.remove('hidden');
+    aiTitle.textContent = type === 'logline' ? 'Deterministic Logline Brief' : 'Deterministic Scene Sequence Summary';
+    if (aiBadge) aiBadge.textContent = 'Computing...';
+    aiBody.textContent = 'Computing directly from screenplay structure...';
+
+    const brief = await api.generateIntelligenceBrief(scriptId, type);
+    aiBody.textContent = brief.text;
+    if (aiBadge) {
+      aiBadge.textContent = brief.source?.includes('user_saved') ? 'Saved + Telemetry' : 'Deterministic Brief';
+    }
+  }
+
+  if (loglineBtn) loglineBtn.onclick = () => renderBrief('logline');
+  if (synopsisBtn) synopsisBtn.onclick = () => renderBrief('synopsis');
   if (aiClose) aiClose.onclick = () => aiContainer.classList.add('hidden');
   if (aiCopy) {
     aiCopy.onclick = () => {
@@ -287,9 +336,10 @@ export function attachIntelligenceDashboardEvents(navigate) {
       const q = queryInput.value.trim();
       if (!q) return;
       aiContainer.classList.remove('hidden');
-      aiTitle.textContent = 'Intelligence AI Answer';
-      aiBody.innerHTML = '<span class="text-slate-400 italic flex items-center gap-1.5 py-1"><span class="material-symbols-outlined text-[15px] animate-spin text-blue-600">progress_activity</span>Analyzing draft semantics...</span>';
-      
+      aiTitle.textContent = 'Deterministic Telemetry Answer';
+      if (aiBadge) aiBadge.textContent = 'Measured';
+      aiBody.textContent = 'Inspecting screenplay blocks...';
+
       const answer = await api.queryIntelligence(q, scriptId);
       aiBody.textContent = answer;
       queryInput.value = '';
@@ -301,23 +351,15 @@ export function attachIntelligenceDashboardEvents(navigate) {
     };
   }
 
-  // Script Switcher Modal
   const modal = document.getElementById('script-switcher-modal');
   const trigger = document.getElementById('script-selector-trigger');
   const closeBtn = document.getElementById('close-script-switcher-modal');
 
-  const openSwitcherModal = () => {
-    openModal(modal);
-  };
-  const closeSwitcherModal = () => {
-    closeModal(modal);
-  };
-
-  if (trigger) trigger.onclick = openSwitcherModal;
-  if (closeBtn) closeBtn.onclick = closeSwitcherModal;
+  if (trigger) trigger.onclick = () => openModal(modal);
+  if (closeBtn) closeBtn.onclick = () => closeModal(modal);
   if (modal) {
     modal.onclick = (e) => {
-      if (e.target === modal) closeSwitcherModal();
+      if (e.target === modal) closeModal(modal);
     };
   }
 
@@ -325,8 +367,8 @@ export function attachIntelligenceDashboardEvents(navigate) {
     opt.onclick = () => {
       const id = opt.getAttribute('data-id');
       store.selectScript(id);
-      closeSwitcherModal();
-      navigate('/intelligence');
+      closeModal(modal);
+      navigate('/intelligence/dashboard');
     };
   });
 }

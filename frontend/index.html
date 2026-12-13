@@ -5,6 +5,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="description" content="Scriptora - Screenplay Studio & Narrative Intelligence Engine">
   <meta name="theme-color" content="#f9f9f8">
+  <script>
+    (function () {
+      try {
+        var appearance = (localStorage.getItem('scriptora_appearance') || localStorage.getItem('scriptora_theme') || 'light').toLowerCase();
+        var isDark = appearance === 'dark' || (appearance === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.classList.toggle('dark', isDark);
+        document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+        document.documentElement.setAttribute('data-appearance', appearance === 'dark' ? 'Dark' : (appearance === 'system' ? 'System' : 'Light'));
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) meta.setAttribute('content', isDark ? '#121417' : '#f9f9f8');
+      } catch (e) {}
+    })();
+  </script>
   <title>Scriptora — Screenplay Studio & Intelligence Engine</title>
   <link rel="icon" type="image/png" sizes="64x64" href="%BASE_URL%favicon.png">
   <link rel="apple-touch-icon" sizes="180x180" href="%BASE_URL%apple-touch-icon.png">

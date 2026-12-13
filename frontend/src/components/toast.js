@@ -10,6 +10,9 @@ export function showToast(message, type = 'success') {
   }
 
   label.textContent = message;
+  toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
+  toast.setAttribute('aria-live', type === 'error' ? 'assertive' : 'polite');
+  toast.setAttribute('aria-atomic', 'true');
 
   if (icon) {
     if (type === 'error') {

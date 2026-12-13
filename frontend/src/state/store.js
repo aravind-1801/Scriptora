@@ -2,6 +2,7 @@
 import * as api from '../services/api.js';
 import { isLocalMode, getDataMode } from '../services/dataMode.js';
 import * as localRepo from '../services/localRepository.js';
+import { applyTheme, initSystemThemeListener, getStoredAppearance } from '../services/theme.js';
 
 export function isSessionUsableStatus(status) {
   return status === 'authenticated' || status === 'refreshing' || status === 'temporarily_offline';
@@ -199,6 +200,9 @@ class Store {
       const scripts = scriptsRes.status === 'fulfilled' ? (scriptsRes.value || []) : (this.state.scripts || []);
       const unreadCount = unreadRes.status === 'fulfilled' ? unreadRes.value : (this.state.unreadNotifications || 0);
       const settings = settingsRes.status === 'fulfilled' ? settingsRes.value : this.state.settings;
+      const resolvedAppearance = settings?.appearance || getStoredAppearance();
+      applyTheme(resolvedAppearance, { animate: false });
+      initSystemThemeListener(() => this.state.settings?.appearance || getStoredAppearance());
 
       let selectedId = localStorage.getItem(api.getUserStorageKey('selected_script'));
       const currentDraft = (scripts && scripts.length > 0) ? scripts.find(s => s.isCurrentDraft) : null;
@@ -295,6 +299,9 @@ class Store {
       unreadNotifications: unreadCount || 0,
       settings
     };
+    const resolvedAppearance = settings?.appearance || getStoredAppearance();
+    applyTheme(resolvedAppearance, { animate: false });
+    initSystemThemeListener(() => this.state.settings?.appearance || getStoredAppearance());
     this.notify();
   }
 

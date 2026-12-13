@@ -178,6 +178,21 @@ export function renderProductionScreen(fromParam = null, scriptParam = null) {
               </div>
             </div>
 
+            <!-- Tool 6: Beat Sheets & Index Cards -->
+            <div class="tool-card bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-xs hover:border-slate-300 hover:shadow-sm transition-all flex flex-col justify-between cursor-pointer group" data-tool="beat-planning" tabindex="0" role="button">
+              <div>
+                <div class="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition-colors mb-2.5">
+                  <span class="material-symbols-outlined text-[18px]">view_kanban</span>
+                </div>
+                <h3 class="font-heading font-semibold text-sm text-slate-900 group-hover:text-blue-600 transition-colors">Beat Sheets &amp; Index Cards</h3>
+                <p class="text-xs text-slate-500 mt-1 leading-relaxed">User-authored beat cards linked to screenplay scenes.</p>
+              </div>
+              <div class="pt-2.5 mt-3 border-t border-slate-100 flex items-center justify-between text-[11px] font-semibold text-blue-600">
+                <span>Beat Planning</span>
+                <span class="material-symbols-outlined text-[15px] group-hover:translate-x-0.5 transition-transform">arrow_forward</span>
+              </div>
+            </div>
+
           </div>
         </section>
 
@@ -288,7 +303,8 @@ export async function attachProductionEvents(navigate, fromParam = null, scriptP
     'shooting-schedule': `/production/schedule?${queryPrefix}from=${encodeURIComponent(prodStudioOrigin)}`,
     'call-sheets': `/production/call-sheets?${queryPrefix}from=${encodeURIComponent(prodStudioOrigin)}`,
     'dialogue-sheets': `/production/dialogue-sides?${queryPrefix}from=${encodeURIComponent(prodStudioOrigin)}`,
-    'storyboard-studio': `/production/storyboard?${queryPrefix}from=${encodeURIComponent(prodStudioOrigin)}`
+    'storyboard-studio': `/production/storyboard?${queryPrefix}from=${encodeURIComponent(prodStudioOrigin)}`,
+    'beat-planning': `/production/planning?${queryPrefix}from=${encodeURIComponent(prodStudioOrigin)}`
   };
   const toolLabels = {
     'script-breakdown': 'Script Breakdown',

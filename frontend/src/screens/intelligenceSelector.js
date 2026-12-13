@@ -3,64 +3,13 @@ import { renderBottomNav } from '../components/bottomNav.js';
 import { store } from '../state/store.js';
 import * as api from '../services/api.js';
 import { showToast } from '../components/toast.js';
+import { parsedToScriptoraScreenplay } from '../engine/screenplayParser.js';
 
-function parseImportedScreenplayText(rawText, fallbackTitle = 'Imported Screenplay') {
-  const cleanText = String(rawText || '').replace(/\r\n/g, '\n');
-  const lines = cleanText.split('\n');
-  const scenes = [];
-  let currentScene = null;
-  let blockCounter = 1;
-
-  const ensureScene = (slug = 'INT. IMPORTED SCENE - DAY') => {
-    const num = scenes.length + 1;
-    currentScene = {
-      id: `scene-${num}`,
-      number: num,
-      slugline: slug,
-      blocks: [{ id: `b-${Date.now()}-${blockCounter++}`, type: 'scene', content: slug }]
-    };
-    scenes.push(currentScene);
-  };
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (/^(INT\.|EXT\.|INT\.\/EXT\.|INT\/EXT\.|I\/E\.)/i.test(line)) {
-      ensureScene(line.toUpperCase());
-      continue;
-    }
-    if (!currentScene) ensureScene();
-    const isParenthetical = line.startsWith('(') && line.endsWith(')');
-    const isTransition = /(?:TO:|FADE OUT\.|CUT TO:)$/i.test(line) && line === line.toUpperCase();
-    const isCharacter = !isTransition && line.length <= 36 && line === line.toUpperCase() && /[A-Z]/.test(line);
-    const prevBlock = currentScene.blocks[currentScene.blocks.length - 1];
-    const type = isTransition
-      ? 'transition'
-      : isParenthetical
-        ? 'parenthetical'
-        : isCharacter
-          ? 'character'
-          : (prevBlock && (prevBlock.type === 'character' || prevBlock.type === 'parenthetical') ? 'dialogue' : 'action');
-
-    currentScene.blocks.push({
-      id: `b-${Date.now()}-${blockCounter++}`,
-      type,
-      content: line
-    });
-  }
-
-  if (scenes.length === 0) {
-    ensureScene('INT. IMPORTED SCENE - DAY');
-  }
-
-  const wordCount = cleanText.trim() ? cleanText.trim().split(/\s+/).length : 0;
-  return {
-    title: fallbackTitle,
-    draft: 'Imported 1.0',
-    pageCount: Math.max(1, Math.ceil(lines.length / 45)),
-    wordCount,
-    scenes
-  };
+function parseImportedScreenplayText(rawText, fallbackTitle = 'Imported Screenplay', fileName = '') {
+  const ext = String(fileName || '').split('.').pop().toLowerCase();
+  const format = ext === 'fdx' ? 'fdx' : 'auto';
+  const { screenplay } = parsedToScriptoraScreenplay(rawText, { fallbackTitle, format });
+  return screenplay;
 }
 export function renderIntelligenceSelectorScreen() {
   const scripts = store.state.scripts || [];
@@ -233,7 +182,7 @@ export function attachIntelligenceSelectorEvents(navigate) {
       try {
         const text = await file.text();
         const title = file.name.replace(/\.[^.]+$/, '') || 'Imported Screenplay';
-        const parsed = parseImportedScreenplayText(text, title);
+        const parsed = parseImportedScreenplayText(text, title, file.name);
         const created = await api.createScript({
           title,
           format: 'Feature Film',

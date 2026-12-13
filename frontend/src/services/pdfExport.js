@@ -176,11 +176,27 @@ export function compilePdfDocument(pages, options = {}) {
   const encoder = new TextEncoder();
 
   for (let i = 0; i < totalPages; i++) {
-    allObjects[pageObjectIds[i]] = `<< /Type /Page /Parent ${pagesRootId} 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Contents ${contentStreamIds[i]} 0 R /Resources << /Font ${fontResourceDict} >> >>`;
-
     // Construct stream for this page
     const pageData = pages[i] || {};
     let stream = '';
+    const xObjectRefs = [];
+
+    if (pageData.images && pageData.images.length) {
+      pageData.images.forEach((img, idx) => {
+        if (!img?.jpegBytes || !img.imgW || !img.imgH) return;
+        const imgObjId = nextId();
+        const resName = `Im${i}_${idx}`;
+        xObjectRefs.push(`/${resName} ${imgObjId} 0 R`);
+        allObjects[imgObjId] = {
+          dict: `<< /Type /XObject /Subtype /Image /Width ${img.imgW} /Height ${img.imgH} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${img.jpegBytes.length} >>`,
+          binary: img.jpegBytes
+        };
+        stream += `q\n${img.w.toFixed(2)} 0 0 ${img.h.toFixed(2)} ${img.x.toFixed(2)} ${img.y.toFixed(2)} cm\n/${resName} Do\nQ\n`;
+      });
+    }
+
+    const xObjDict = xObjectRefs.length > 0 ? ` /XObject << ${xObjectRefs.join(' ')} >>` : '';
+    allObjects[pageObjectIds[i]] = `<< /Type /Page /Parent ${pagesRootId} 0 R /MediaBox [0 0 ${pageWidth} ${pageHeight}] /Contents ${contentStreamIds[i]} 0 R /Resources << /Font ${fontResourceDict}${xObjDict} >> >>`;
 
     // Draw lines, rects, and text
     // 1. Vector Rectangles & Lines
@@ -237,10 +253,18 @@ export function compilePdfDocument(pages, options = {}) {
 
   for (let i = 1; i <= currentId; i++) {
     offsets[i] = totalBytes;
-    const objStr = `${i} 0 obj\n${allObjects[i]}\nendobj\n`;
-    const objBytes = encoder.encode(objStr);
-    objectBuffers.push(objBytes);
-    totalBytes += objBytes.length;
+    const item = allObjects[i];
+    if (item && typeof item === 'object' && item.binary) {
+      const pre = encoder.encode(`${i} 0 obj\n${item.dict}\nstream\n`);
+      const post = encoder.encode(`\nendstream\nendobj\n`);
+      objectBuffers.push(pre, item.binary, post);
+      totalBytes += pre.length + item.binary.length + post.length;
+    } else {
+      const objStr = `${i} 0 obj\n${item}\nendobj\n`;
+      const objBytes = encoder.encode(objStr);
+      objectBuffers.push(objBytes);
+      totalBytes += objBytes.length;
+    }
   }
 
   const xrefOffset = totalBytes;

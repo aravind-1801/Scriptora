@@ -3,1080 +3,830 @@ import { renderBottomNav } from '../components/bottomNav.js';
 import { store } from '../state/store.js';
 import * as api from '../services/api.js';
 import { isLocalMode } from '../services/dataMode.js';
-import * as localRepo from '../services/localRepository.js';
 import { showToast } from '../components/toast.js';
 import { sanitizeCharacterList, cleanCharacterName } from '../utils/characters.js';
+import {
+  resolveScreenplaySync,
+  resolveAnalysisSync,
+  resolveProductionExtractionSync
+} from '../utils/intelligenceClient.js';
 
 export const vectorDetails = {
   pacing: {
-    title: 'Pacing Analysis',
-    score: 0,
+    title: 'Pacing Telemetry',
+    score: null,
     icon: 'speed',
-    desc: 'Scene duration variance, narrative tempo and page-turn velocity.',
-    questions: ['Where does the pace drag in Act II?', 'Find scenes over 4 pages', 'Show action-to-dialogue ratios'],
+    badge: 'Deterministic Telemetry',
+    desc: 'Measured scene word progression, length variance, and transition frequency.',
+    questions: ['Show scene length distribution and runs', 'Show dialogue-to-action ratios', 'Which scenes are longest?'],
     findings: []
   },
   dialogue: {
-    title: 'Dialogue Analysis',
-    score: 0,
+    title: 'Dialogue Metrics',
+    score: null,
     icon: 'chat',
-    desc: 'Cadence, subtext density, distinctive character voice profiles.',
-    questions: ['Are character voices distinctive?', 'Find on-the-nose exposition lines', 'Analyze dialogue subtext in a key scene'],
+    badge: 'Deterministic Telemetry',
+    desc: 'Dialogue word volume, speaking density, block length averages, and speaker distribution.',
+    questions: ['Show top speaking characters', 'What is the average dialogue length?', 'Compare dialogue vs action share'],
     findings: []
   },
   emotion: {
     title: 'Emotion Analysis',
-    score: 0,
+    score: null,
     icon: 'favorite',
-    desc: 'Catharsis trajectory, emotional resonance curves, character empathy indices.',
-    questions: ['Where does emotional vulnerability peak?', 'Track empathy trajectory for protagonist', 'Catharsis resolution in Act III'],
+    badge: 'Not Supported Yet',
+    desc: 'Emotional trajectory & sentiment classification require licensed screenplay training data and human gold labels (not yet available).',
+    questions: ['Show measured dialogue density instead', 'Check Scene 1 telemetry'],
     findings: []
   },
   'character-arc': {
-    title: 'Character Arc Analysis',
-    score: 0,
+    title: 'Character Distribution',
+    score: null,
     icon: 'alt_route',
-    desc: 'Want vs. Need conflict, psychological transformation, fatal flaw resolution.',
-    questions: ['Does the protagonist overcome their passivity?', 'Key character transformation', 'Antagonist motivation clarity'],
+    badge: 'Partial Deterministic',
+    desc: 'Measured character appearances across scenes & quartiles (Psychological arc ML pending).',
+    questions: ['Show character appearances by scene', 'Compare dialogue share across cast'],
     findings: []
   },
   continuity: {
-    title: 'Continuity Analysis',
-    score: 0,
+    title: 'Continuity Checks',
+    score: null,
     icon: 'linear_scale',
-    desc: 'Prop tracking, character spatial locations, timeline consistency checks.',
-    questions: ['Check prop handover consistency', 'Is time of day consistent across Act II?', 'Track key props and wardrobe'],
+    badge: 'Deterministic Heuristic',
+    desc: 'Heading INT/EXT consistency, time-of-day jumps, and character cue spelling similarity.',
+    questions: ['Check time-of-day consistency', 'Show INT/EXT location split', 'Check character cue spelling'],
     findings: []
   },
   'story-structure': {
-    title: 'Story Structure Analysis',
-    score: 0,
+    title: 'Segment Balance',
+    score: null,
     icon: 'account_tree',
-    desc: 'Inciting incident, plot points, midpoint shift, climax architecture.',
-    questions: ['Is midpoint clearly defined?', 'Evaluate climax timing', 'Are 3-act beats aligned?'],
+    badge: 'Partial Deterministic',
+    desc: 'Positional quartile word distribution & scene length breakdown (Plot beat ML pending).',
+    questions: ['Show positional quartile breakdown', 'Show consecutive long or short scene runs'],
     findings: []
   },
   theme: {
     title: 'Theme Analysis',
-    score: 0,
+    score: null,
     icon: 'lightbulb',
-    desc: 'Primary narrative spine and moral accountability.',
-    questions: ['What is the central theme?', 'Where is loyalty tested?', 'Show recurring thematic motifs'],
+    badge: 'Not Supported Yet',
+    desc: 'Thematic motifs & moral thesis inference require licensed screenplay training data and human gold labels (not yet available).',
+    questions: ['Show top locations and cast facts'],
     findings: []
   },
   cinema: {
-    title: 'Cinema & Visual Storytelling',
-    score: 0,
+    title: 'Cinema & Visuals',
+    score: null,
     icon: 'videocam',
-    desc: 'Visual set-piece density, image systems, lighting and camera intentionality.',
-    questions: ['Check visual contrast between acts', 'Highlight cinematic set-pieces', 'Analyze color palette cues in action lines'],
+    badge: 'Not Supported Yet',
+    desc: 'Subjective visual style scoring requires licensed screenplay training data and human gold labels (not yet available).',
+    questions: ['Show action word density by scene'],
     findings: []
   },
   scene: {
-    title: 'Scene Analysis',
-    score: 0,
+    title: 'Scene Breakdown Telemetry',
+    score: null,
     icon: 'movie',
-    desc: 'Micro-structure of scene: Objective, obstacle, polarity change.',
-    questions: ['What is the scene objective?', 'Where does tension peak?', 'How does polarity shift?'],
+    badge: 'Measured Facts',
+    desc: 'Per-scene measured word count, dialogue ratio, cast, and setting facts.',
+    questions: ['Show Scene 1 measured telemetry', 'Show longest scene stats'],
     findings: []
   },
   formatting: {
-    title: 'Formatting & Guild Compliance',
-    score: 0,
+    title: 'Formatting & P2 Linter',
+    score: null,
     icon: 'rule',
-    desc: 'Industry standard margin measurements, capitalization, slugline syntax.',
-    questions: ['Check standard industry margins', 'Find non-standard scene sluglines', 'Verify dialogue capitalization rules'],
+    badge: 'P2 Rules (ds_27 CC0-1.0)',
+    desc: 'Fountain 1.1 & FDX structural validation, slugline prefix checks, and cue extensions.',
+    questions: ['Show formatting diagnostics', 'List lint warnings'],
     findings: []
   },
   production: {
-    title: 'Production Breakdown',
-    score: 0,
+    title: 'Production Extraction',
+    score: null,
     icon: 'movie_creation',
-    desc: 'Locations, shooting days, practical elements, cast size breakdown.',
-    questions: ['How many practical locations?', 'Show scenes with special props', 'List one-off speaking roles'],
+    badge: 'Deterministic Pre-Fill',
+    desc: 'Rule-based extraction of Cast, Locations, Props, Vehicles, Costumes, FX & Animals.',
+    questions: ['Show extracted production elements', 'Show INT/EXT and DAY/NIGHT counts'],
     findings: []
   }
 };
 
-/**
- * Helpers to extract scenes and characters from screenplay model
- */
-export function getScreenplayData(scriptId) {
-  if (store.state.screenplay && store.state.screenplay.id === scriptId) {
-    return store.state.screenplay;
-  }
-  const localSp = isLocalMode() ? localRepo.getCachedScreenplay(scriptId) : null;
-  if (localSp && localSp.scenes) {
-    return localSp;
-  }
-  const saved = !isLocalMode() ? localStorage.getItem(api.getUserStorageKey(`screenplay_${scriptId}`)) : null;
-  if (saved) {
-    try {
-      const sp = JSON.parse(saved);
-      if (sp && sp.scenes && sp.scenes.length > 0) return sp;
-    } catch (e) {}
-  }
-  return null;
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
 }
 
-export function getAvailableScenes(screenplay, scriptId) {
+export function getScreenplayData(scriptId) {
+  return resolveScreenplaySync(scriptId);
+}
+
+export function getAvailableScenes(screenplay) {
   const scenes = [];
   if (screenplay && Array.isArray(screenplay.scenes) && screenplay.scenes.length > 0) {
     screenplay.scenes.forEach((sc, idx) => {
-      const num = sc.number || (idx + 1);
+      const num = sc.number || idx + 1;
       const slug = (sc.slugline && sc.slugline.trim()) ||
-                   sc.blocks?.find(b => b.type === 'scene')?.content?.trim() ||
-                   `SCENE ${num}`;
+        sc.blocks?.find(b => b.type === 'scene')?.content?.trim() ||
+        `SCENE ${num}`;
+      const blocks = Array.isArray(sc.blocks) ? sc.blocks : [];
+      const hasContent = Boolean(sc.slugline?.trim()) || blocks.some(b => String(b?.content || '').trim());
+      if (!hasContent && screenplay.scenes.length === 1) return;
       scenes.push({
         id: sc.id || `scene-${num}`,
         number: num,
         slugline: slug,
-        act: sc.actId === 'act-3' ? 'Act III' : sc.actId === 'act-2' ? 'Act II' : (num > 24 ? 'Act III' : num > 11 ? 'Act II' : 'Act I')
+        blocks
       });
     });
   }
   return scenes;
 }
 
-export function getAvailableCharacters(screenplay) {
-  const candidates = [];
+export function getAvailableCharacters(screenplay, analysis = null) {
+  if (analysis?.metrics?.characterDialogueDistribution?.length > 0) {
+    return analysis.metrics.characterDialogueDistribution.map(c => ({
+      name: c.name,
+      dialogueWords: c.dialogueWords,
+      sceneCount: c.sceneCount,
+      role: c.dialogueBlocks > 0 ? 'Speaking Role' : 'Listed Character'
+    }));
+  }
 
+  const candidates = [];
   if (screenplay) {
     (screenplay.characters || []).forEach(c => {
       const name = typeof c === 'string' ? c : (c.name || '');
       if (name) candidates.push(name);
     });
-
     (screenplay.scenes || []).forEach(sc => {
       (sc.blocks || []).forEach(b => {
-        if (b.type === 'character' && b.content) {
-          candidates.push(b.content);
-        }
+        if (b.type === 'character' && b.content) candidates.push(b.content);
       });
     });
   }
-
-  let cleanedNames = sanitizeCharacterList(candidates);
-
-  if (screenplay) {
-    screenplay.characters = cleanedNames;
-    if (screenplay.id && !isLocalMode()) {
-      try {
-        localStorage.setItem(api.getUserStorageKey(`screenplay_${screenplay.id}`), JSON.stringify(screenplay));
-      } catch (_) {}
-    }
-  }
-
-  return cleanedNames.map(name => ({
-    name,
-    role: 'Character'
-  }));
+  return sanitizeCharacterList(candidates).map(name => ({ name, role: 'Character' }));
 }
 
-export function getSceneDetails(sceneNum, availableScenes = []) {
-  const sc = availableScenes.find(s => Number(s.number) === Number(sceneNum)) || {
-    number: sceneNum,
-    slugline: `SCENE ${sceneNum}`,
-    act: sceneNum > 24 ? 'Act III' : sceneNum > 11 ? 'Act II' : 'Act I'
-  };
+export function getSceneDetails(sceneNum, availableScenes = [], analysis = null) {
+  const scMetric = analysis?.metrics?.sceneWordCounts?.find(s => Number(s.sceneNumber) === Number(sceneNum));
+  const rawSc = availableScenes.find(s => Number(s.number) === Number(sceneNum));
 
-  const cleanSlug = sc.slugline.replace(/^SCENE\s*\d+\s*·\s*/i, '').trim();
-  const act = sc.act || (sceneNum > 24 ? 'Act III' : sceneNum > 11 ? 'Act II' : 'Act I');
-  const page = Math.max(1, (sc.number - 1) * 3 + 1);
-  const estMin = Math.min(4.5, Math.max(1.5, ((sc.number * 7) % 3) + 2.0)).toFixed(1);
+  if (!scMetric && !rawSc) {
+    return {
+      number: sceneNum,
+      heading: `SCENE ${String(sceneNum).padStart(2, '0')} · No authored content`,
+      meta: 'Empty Draft',
+      settingFact: 'No authored scene heading found.',
+      compositionFact: '0 words · 0 dialogue blocks · 0 action lines.',
+      castFact: 'No speaking character cues found.',
+      snippetFact: 'Open Editor to write screenplay content in this scene.',
+      findings: []
+    };
+  }
+
+  const words = scMetric?.words ?? 0;
+  const dWords = scMetric?.dialogueWords ?? 0;
+  const aWords = scMetric?.actionWords ?? 0;
+  const estPages = scMetric?.estPages ?? Math.max(0.125, Number((words / 180).toFixed(2)));
+  const slug = scMetric?.slugline || rawSc?.slugline || `SCENE ${sceneNum}`;
+  const chars = scMetric?.charactersPresent || [];
+  const sampleBlock = (rawSc?.blocks || []).find(b => b.type !== 'scene' && String(b.content || '').trim());
 
   return {
     number: sceneNum,
-    heading: `SCENE ${String(sceneNum).padStart(2, '0')} · ${cleanSlug || `INT. LOCATION ${sceneNum} - DAY`}`,
-    act,
-    page,
-    estMin,
-    meta: `${act} · Pg ${page} · ~${estMin} min est.`,
-    purpose: `Execute narrative beat for ${cleanSlug || `Scene ${sceneNum}`} and advance sequence trajectory.`,
-    conflict: `Characters encounter rising resistance while navigating immediate beat obstacles.`,
-    whatChanges: `Beats shift character leverage, altering interpersonal dynamic and scene outcome.`,
-    synthesis: `Polarity turns across the beat, transitioning the dramatic tension into the next sequence.`,
+    heading: `SCENE ${String(sceneNum).padStart(2, '0')} · ${slug}`,
+    meta: `${scMetric?.intExt || 'OTHER'} · ${scMetric?.timeOfDay || 'UNSPECIFIED'} · ~${estPages} pg (${words}w)`,
+    settingFact: `Location: ${scMetric?.location || 'UNSPECIFIED'} · Prefix: ${scMetric?.intExt || 'OTHER'} · Time: ${scMetric?.timeOfDay || 'UNSPECIFIED'}.`,
+    compositionFact: `${words} total words (${dWords} dialogue words across ${scMetric?.dialogueBlocks || 0} block(s), ${aWords} action words, D:A ratio ${scMetric?.dialogueToActionRatio ?? 'N/A'}).`,
+    castFact: chars.length > 0 ? `${chars.length} speaking character(s): ${chars.join(', ')}.` : '0 speaking character cues in this scene.',
+    snippetFact: sampleBlock ? `"${String(sampleBlock.content).trim().slice(0, 140)}" (${sampleBlock.type})` : 'No dialogue or action blocks yet.',
     findings: [
       {
-        scene: `SCENE ${String(sceneNum).padStart(2, '0')} · Pg ${page}`,
-        act,
-        title: `Scene ${sceneNum} Beat Dynamics`,
-        desc: `Dramatic polarity progression in ${cleanSlug || `Scene ${sceneNum}`} sustains narrative tempo.`,
+        scene: `SCENE ${String(sceneNum).padStart(2, '0')} · ~${estPages} pg`,
+        tag: 'Measured Fact',
+        title: `${slug} (${words} words)`,
+        desc: `${dWords} dialogue words · ${aWords} action words · Cast: ${chars.join(', ') || 'None'}.`,
         targetScene: sceneNum
       }
     ]
   };
 }
 
-export function getCharacterDetails(charName, screenplay) {
-  const norm = cleanCharacterName(charName || 'Protagonist');
+export function getCharacterDetails(charName, screenplay, analysis = null) {
+  const norm = cleanCharacterName(charName || '');
   const key = norm.toUpperCase();
+  const entry = analysis?.metrics?.characterDialogueDistribution?.find(c => c.name === key) || null;
+  const prog = analysis?.telemetry?.characterPresenceProgression?.find(c => c.name === key) || null;
 
-  let dynamicCount = 0;
-  if (screenplay && Array.isArray(screenplay.scenes)) {
-    screenplay.scenes.forEach(sc => {
-      if (sc.blocks && sc.blocks.some(b => b.type === 'character' && cleanCharacterName(b.content) === key)) {
-        dynamicCount++;
-      }
-    });
+  if (!key || (!entry && (!screenplay?.scenes || screenplay.scenes.length === 0))) {
+    return {
+      name: norm || 'None',
+      role: 'No Characters',
+      scenesCount: '0 scenes tracked',
+      qSummary: 'No character dialogue blocks detected in active screenplay.',
+      shareText: '0% of dialogue',
+      spanText: 'N/A',
+      avgWordsPerBlock: '0',
+      quartileBars: [0, 0, 0, 0],
+      synthesis: 'Add character cues and dialogue in the Editor to track deterministic speaker distribution.',
+      findings: []
+    };
   }
 
-  const role = 'Character';
-  const scenesCountStr = dynamicCount > 0 ? `${dynamicCount} scenes tracked` : 'Screenplay Character';
+  const scenesPresent = entry?.scenesPresent || [];
+  const avgPerBlock = entry?.dialogueBlocks > 0 ? (entry.dialogueWords / entry.dialogueBlocks).toFixed(1) : '0.0';
+  const qBars = prog?.quartileScenes || [0, 0, 0, 0];
 
   return {
-    name: norm,
-    role,
-    scenesCount: scenesCountStr,
-    step1Title: `Initial Presence & Motive Baseline`,
-    step1Tag: 'Introduction',
-    step1Range: 'Beginning Beats',
-    step1Desc: `${norm} is introduced navigating personal priorities and reacting to the changing environment.`,
-    step2Title: `Escalating Involvement in Narrative Stakes`,
-    step2Tag: 'Midpoint Pressure',
-    step2Range: 'Middle Beats',
-    step2Desc: `${norm} faces direct conflict or shifting loyalties as pressure mounts across the sequence.`,
-    step3Title: `Climactic Position & Resolution`,
-    step3Tag: 'Resolution',
-    step3Range: 'Ending Beats',
-    step3Desc: `${norm} resolves their dramatic throughline, solidifying their standing in the story outcome.`,
-    synthesis: `${norm} contributes essential narrative pressure and perspective across their screenplay appearances.`,
-    findings: [
-      { scene: 'SCENE 01 · Screenplay Beat · Pg 01', act: 'Act I', title: `${norm} Character Introduction`, desc: `Dialogue and action beats introduce ${norm}'s voice and perspective.`, targetScene: 1 }
-    ]
+    name: key,
+    role: entry?.dialogueBlocks > 0 ? 'Speaking Role' : 'Character',
+    scenesCount: `${entry?.sceneCount || 0} scene${entry?.sceneCount === 1 ? '' : 's'} tracked`,
+    qSummary: `Quartile Scene Appearances: Q1=${qBars[0]}, Q2=${qBars[1]}, Q3=${qBars[2]}, Q4=${qBars[3]}`,
+    shareText: `${entry?.sharePct ?? 0}% dialogue share (${entry?.dialogueWords ?? 0} words across ${entry?.dialogueBlocks ?? 0} block(s))`,
+    spanText: entry?.firstScene && entry?.lastScene ? `Scenes ${entry.firstScene} to ${entry.lastScene}` : 'N/A',
+    avgWordsPerBlock: avgPerBlock,
+    quartileBars: qBars,
+    synthesis: `Measured presence only: ${key} speaks ${entry?.dialogueWords ?? 0} words (${entry?.sharePct ?? 0}% of script dialogue) across ${entry?.sceneCount ?? 0} scene(s). Deep psychological arc scoring requires licensed screenplay training data and human gold labels (not yet available).`,
+    findings: scenesPresent.slice(0, 6).map(scNum => ({
+      scene: `SCENE ${String(scNum).padStart(2, '0')}`,
+      tag: 'Speaker Presence',
+      title: `${key} appears in Scene ${scNum}`,
+      desc: `Tracked deterministically from character cue in Scene ${scNum}.`,
+      targetScene: scNum
+    }))
   };
 }
 
-/**
- * Generates the dedicated MAIN ANALYSIS VISUAL / CONTENT for each vector
- */
-function renderMainVisualContent(type, script, screenplayContext = {}) {
-  const pageCount = script?.pages || 1;
+function buildVectorFindings(type, analysis, extraction, currentSceneData, currentCharData) {
+  const m = analysis?.metrics || {};
+  const t = analysis?.telemetry || {};
+  const fmt = analysis?.formatting || {};
+  const cont = analysis?.continuity || {};
+
+  if (type === 'formatting') {
+    return (fmt.findings || []).slice(0, 12).map(f => ({
+      scene: `Line ${f.line_number ?? '?'}`,
+      tag: `${f.severity} · ${f.rule_id}`,
+      title: f.message,
+      desc: f.suggestion || 'Verify formatting rule in Editor.',
+      targetScene: 1
+    }));
+  }
+
+  if (type === 'continuity') {
+    return (cont.issues || []).slice(0, 12).map(i => ({
+      scene: `SCENE ${String(i.sceneNumber).padStart(2, '0')}`,
+      tag: `${i.severity} · ${i.code}`,
+      title: i.message,
+      desc: 'Detected deterministically from scene headings and character roster.',
+      targetScene: i.sceneNumber || 1
+    }));
+  }
+
+  if (type === 'pacing') {
+    const items = [];
+    (t.consecutiveLongSceneDetection || []).forEach(r => {
+      items.push({
+        scene: `Scenes ${r.startScene}–${r.endScene}`,
+        tag: 'Long-Scene Run',
+        title: `${r.length} consecutive long scenes (${r.totalWords} words total)`,
+        desc: `Measured run exceeding long-scene word threshold (${m.sceneLengthDistribution?.longSceneWordThreshold}w).`,
+        targetScene: r.startScene
+      });
+    });
+    (t.consecutiveShortSceneDetection || []).forEach(r => {
+      items.push({
+        scene: `Scenes ${r.startScene}–${r.endScene}`,
+        tag: 'Short-Scene Run',
+        title: `${r.length} consecutive short scenes (${r.totalWords} words total)`,
+        desc: `Rapid multi-scene beat sequence below short-scene threshold (${m.sceneLengthDistribution?.shortSceneWordThreshold}w).`,
+        targetScene: r.startScene
+      });
+    });
+    const longest = [...(m.sceneWordCounts || [])].sort((a, b) => b.words - a.words).slice(0, 3);
+    longest.forEach(sc => {
+      items.push({
+        scene: `SCENE ${String(sc.sceneNumber).padStart(2, '0')}`,
+        tag: 'Measured Peak Length',
+        title: `${sc.slugline} (${sc.words} words)`,
+        desc: `${sc.dialogueWords} dialogue words · ${sc.actionWords} action words · D:A ${sc.dialogueToActionRatio ?? 'N/A'}.`,
+        targetScene: sc.sceneNumber
+      });
+    });
+    return items;
+  }
+
+  if (type === 'dialogue') {
+    return (m.characterDialogueDistribution || []).slice(0, 6).map(ch => ({
+      scene: ch.firstScene ? `SCENE ${String(ch.firstScene).padStart(2, '0')}` : 'Cast Roster',
+      tag: `${ch.sharePct}% Dialogue Share`,
+      title: `${ch.name} — ${ch.dialogueWords} words`,
+      desc: `${ch.dialogueBlocks} dialogue block(s) across ${ch.sceneCount} scene(s).`,
+      targetScene: ch.firstScene || 1
+    }));
+  }
+
+  if (type === 'production') {
+    return (extraction?.items || []).slice(0, 12).map(it => ({
+      scene: `SCENE ${String(it.sceneNumber).padStart(2, '0')}`,
+      tag: `${it.category} · ${it.uncertain ? 'Needs Review' : 'Rule Match'}`,
+      title: it.name,
+      desc: `Source snippet: "${it.sourceSnippet || ''}" (${it.extractionRule}).`,
+      targetScene: it.sceneNumber || 1
+    }));
+  }
+
+  if (type === 'scene') return currentSceneData.findings || [];
+  if (type === 'character-arc') return currentCharData.findings || [];
+
+  return [];
+}
+
+function renderRealPacingChart(progression = [], medianWords = 0) {
+  if (!progression || progression.length === 0) {
+    return '<div class="p-6 text-center text-xs text-slate-400">No authored scenes to plot yet. Write or import a screenplay to visualize scene word progression.</div>';
+  }
+  const maxW = Math.max(10, ...progression.map(s => s.words));
+  const width = 340;
+  const height = 135;
+  const padX = 14;
+  const padTop = 18;
+  const padBot = 20;
+  const usableW = width - padX * 2;
+  const usableH = height - padTop - padBot;
+
+  const coords = progression.map((sc, idx) => {
+    const x = progression.length === 1
+      ? width / 2
+      : padX + (idx / (progression.length - 1)) * usableW;
+    const y = padTop + usableH - (sc.words / maxW) * usableH;
+    return { ...sc, x: Number(x.toFixed(1)), y: Number(y.toFixed(1)) };
+  });
+
+  const linePoints = coords.map(c => `${c.x},${c.y}`).join(' ');
+  const areaPath = coords.length > 1
+    ? `M ${coords[0].x} ${height - padBot} L ${coords.map(c => `${c.x} ${c.y}`).join(' L ')} L ${coords[coords.length - 1].x} ${height - padBot} Z`
+    : '';
+  const medianY = Number((padTop + usableH - (medianWords / maxW) * usableH).toFixed(1));
+
+  return `
+    <svg class="w-full h-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 ${width} ${height}">
+      <defs>
+        <linearGradient id="realPacingGrad" x1="0%" x2="0%" y1="0%" y2="100%">
+          <stop offset="0%" stop-color="#2563eb" stop-opacity="0.24"></stop>
+          <stop offset="100%" stop-color="#2563eb" stop-opacity="0.0"></stop>
+        </linearGradient>
+      </defs>
+      <line stroke="#cbd5e1" stroke-dasharray="3 4" stroke-width="1" x1="${padX}" x2="${width - padX}" y1="${medianY}" y2="${medianY}"></line>
+      <text x="${padX + 2}" y="${Math.max(10, medianY - 4)}" fill="#64748b" font-size="8" font-family="Inter" font-weight="600">Median ${medianWords}w</text>
+      ${areaPath ? `<path d="${areaPath}" fill="url(#realPacingGrad)"></path>` : ''}
+      ${coords.length > 1 ? `<polyline fill="none" stroke="#2563eb" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" points="${linePoints}"></polyline>` : ''}
+      ${coords.map(c => `
+        <g class="cursor-pointer group" data-jump-scene="${c.sceneNumber}">
+          <title>Scene ${c.sceneNumber}: ${escapeHtml(c.slugline)} (${c.words} words)</title>
+          <circle cx="${c.x}" cy="${c.y}" fill="${c.lengthBucket === 'long' ? '#1d4ed8' : '#ffffff'}" r="4" stroke="#2563eb" stroke-width="2"></circle>
+          ${progression.length <= 16 || c.lengthBucket === 'long' || c.sceneNumber === 1 || c.sceneNumber === progression[progression.length - 1].sceneNumber
+            ? `<text fill="#475569" font-family="Inter" font-size="7.5" font-weight="600" text-anchor="middle" x="${c.x}" y="${Math.max(9, c.y - 7)}">Sc.${c.sceneNumber} (${c.words}w)</text>`
+            : ''}
+        </g>
+      `).join('')}
+    </svg>
+  `;
+}
+
+function renderUnsupportedPanel(title, reason) {
+  return `
+    <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-3">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <span class="material-symbols-outlined text-slate-400 text-[20px]">science</span>
+          <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">${escapeHtml(title)}</h2>
+        </div>
+        <span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold">Not Yet Supported</span>
+      </div>
+      <div class="p-4 rounded-xl bg-slate-50 border border-slate-200/70 text-xs text-slate-600 leading-relaxed space-y-2">
+        <p><strong class="text-slate-800">Honest Capability Boundary:</strong> ${escapeHtml(reason)}</p>
+        <p class="text-[11px] text-slate-500">SCRIPTORA displays only verifiable deterministic measurements and formatting rules. No placeholder graphs or fabricated scores are generated for this vector.</p>
+      </div>
+    </section>
+  `;
+}
+
+function renderMainVisualContent(type, analysis, extraction, screenplayContext = {}) {
+  const m = analysis?.metrics || {};
+  const t = analysis?.telemetry || {};
+  const fmt = analysis?.formatting || {};
+  const cont = analysis?.continuity || {};
+  const adv = analysis?.advanced || {};
+  const activeScriptId = analysis?.script?.id || '';
   const { availableScenes = [], currentSceneData = {}, availableChars = [], currentCharData = {} } = screenplayContext;
 
   switch (type) {
-    case 'pacing':
+    case 'pacing': {
+      const dist = m.sceneLengthDistribution || {};
+      const progression = t.sceneWordCountProgression || [];
       return `
-        <!-- 1. PACING: Main Pacing Curve Graph -->
         <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-3">
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-2">
               <span class="material-symbols-outlined text-blue-600 text-[20px]">show_chart</span>
-              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Timeline Pace</h2>
+              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Scene Word-Count Progression</h2>
             </div>
-            <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold">
-              <span class="w-1.5 h-1.5 rounded-full bg-blue-600"></span>
-              <span>${pageCount} Pages Analyzed</span>
-            </div>
+            <span class="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold">${m.totalScenes || 0} Scenes · ${m.totalWords || 0} Words</span>
           </div>
-
-          <!-- SVG Curve Container -->
           <div class="relative w-full h-44 my-1 select-none bg-slate-50/60 rounded-xl p-2 border border-slate-100 overflow-hidden">
-            <svg class="w-full h-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 340 140">
-              <defs>
-                <linearGradient id="pacingGradient" x1="0%" x2="0%" y1="0%" y2="100%">
-                  <stop offset="0%" stop-color="#2563eb" stop-opacity="0.25"></stop>
-                  <stop offset="65%" stop-color="#2563eb" stop-opacity="0.05"></stop>
-                  <stop offset="100%" stop-color="#2563eb" stop-opacity="0.0"></stop>
-                </linearGradient>
-              </defs>
-              <!-- Average Tempo Guideline -->
-              <line stroke="#cbd5e1" stroke-dasharray="3 4" stroke-width="1" x1="10" x2="330" y1="75" y2="75"></line>
-              <text x="14" y="71" fill="#94a3b8" font-size="8" font-family="Inter" font-weight="600">Avg Tempo</text>
-
-              <!-- Area Fill -->
-              <path d="M 12 76 C 40 70, 60 45, 95 38 C 130 32, 160 115, 195 110 C 230 105, 260 25, 290 28 C 310 30, 325 55, 332 60 L 332 135 L 12 135 Z" fill="url(#pacingGradient)"></path>
-
-              <!-- Smooth Curve -->
-              <path d="M 12 76 C 40 70, 60 45, 95 38 C 130 32, 160 115, 195 110 C 230 105, 260 25, 290 28 C 310 30, 325 55, 332 60" fill="none" stroke="#2563eb" stroke-linecap="round" stroke-width="2.5"></path>
-
-              <!-- Scene 04 Dot -->
-              <g class="cursor-pointer group" data-jump-scene="4">
-                <circle cx="58" cy="56" fill="#ffffff" r="4.5" stroke="#2563eb" stroke-width="2"></circle>
-                <text fill="#64748b" font-family="Inter" font-size="8.5" font-weight="600" text-anchor="middle" x="58" y="45">Sc. 04</text>
-              </g>
-
-              <!-- Scene 18 Dot (Highlighted Peak) -->
-              <g class="cursor-pointer group" data-jump-scene="18">
-                <circle class="animate-ping" cx="106" cy="38" fill="#2563eb" fill-opacity="0.2" r="7"></circle>
-                <circle cx="106" cy="38" fill="#2563eb" r="5" stroke="#ffffff" stroke-width="2"></circle>
-                <text fill="#1d4ed8" font-family="Plus Jakarta Sans" font-size="9.5" font-weight="700" text-anchor="middle" x="106" y="24">Sc. 18 (Peak)</text>
-              </g>
-
-              <!-- Scene 24 Dot (Pacing Dip) -->
-              <g class="cursor-pointer group" data-jump-scene="24">
-                <circle cx="195" cy="110" fill="#ffffff" r="4.5" stroke="#f59e0b" stroke-width="2"></circle>
-                <text fill="#d97706" font-family="Inter" font-size="8.5" font-weight="600" text-anchor="middle" x="195" y="127">Sc. 24 (Dip)</text>
-              </g>
-
-              <!-- Scene 31 Dot (Climax Surge) -->
-              <g class="cursor-pointer group" data-jump-scene="31">
-                <circle cx="282" cy="28" fill="#ffffff" r="4.5" stroke="#2563eb" stroke-width="2"></circle>
-                <text fill="#1e293b" font-family="Inter" font-size="8.5" font-weight="600" text-anchor="middle" x="282" y="17">Sc. 31</text>
-              </g>
-            </svg>
+            ${renderRealPacingChart(progression, dist.median || 0)}
           </div>
-
-          <!-- Act Timeline Progress Labels -->
-          <div class="grid grid-cols-5 text-center text-[11px] text-slate-500 font-medium pt-1 border-t border-slate-100">
-            <span>Beginning</span>
-            <span>Act I</span>
-            <span class="text-blue-600 font-semibold">Act II Mid</span>
-            <span>Act III Climax</span>
-            <span>Ending</span>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">D:A Ratio</span>
+              <span class="font-mono font-bold text-slate-900">${t.dialogueToActionRatio ?? 0}</span>
+            </div>
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">Mean / Median</span>
+              <span class="font-mono font-bold text-slate-900">${dist.mean || 0}w / ${dist.median || 0}w</span>
+            </div>
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">StdDev / CV</span>
+              <span class="font-mono font-bold text-slate-900">${dist.stdDev || 0}w (${dist.coefficientOfVariation || 0})</span>
+            </div>
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">Transitions</span>
+              <span class="font-mono font-bold text-slate-900">${t.sceneTransitionFrequency?.explicitTransitions || 0} (${t.sceneTransitionFrequency?.transitionsPerScene || 0}/sc)</span>
+            </div>
           </div>
-
-          <!-- Plain English Synthesis -->
-          <div class="mt-1 p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-start gap-2.5">
-            <span class="material-symbols-outlined text-blue-600 text-[18px] shrink-0 mt-0.5">insights</span>
-            <p class="text-xs text-slate-700 leading-relaxed">
-              The story moves steadily at first, slows down in the middle (Scene 14–24), and accelerates into peak velocity leading into the climax.
-            </p>
-          </div>
+          <p class="text-[11px] text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
+            <strong>Telemetry Disclaimer:</strong> These values measure quantitative word counts, variance (${dist.min || 0}w–${dist.max || 0}w), and consecutive long (${t.consecutiveLongSceneDetection?.length || 0}) or short (${t.consecutiveShortSceneDetection?.length || 0}) scene runs—not subjective artistic pacing quality.
+          </p>
         </section>
       `;
+    }
 
-    case 'dialogue':
+    case 'dialogue': {
+      const progression = t.sceneWordCountProgression || [];
+      const maxDlg = Math.max(1, ...progression.map(s => s.dialogueWords));
+      const avg = m.averageDialogueLength || {};
+      const topChars = (m.characterDialogueDistribution || []).slice(0, 6);
       return `
-        <!-- 2. DIALOGUE: Waveform Distribution Chart -->
         <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-3">
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-2">
               <span class="material-symbols-outlined text-blue-600 text-[20px]">chat</span>
-              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Dialogue Distribution & Density</h2>
+              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Dialogue Distribution by Scene</h2>
             </div>
-            <span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold">42 Exchanges</span>
+            <span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold">${avg.totalDialogueExchanges || 0} Exchanges · ${m.totalDialogueWords || 0}w</span>
           </div>
-
-          <!-- Bar Sequence Graph -->
-          <div class="bg-slate-50/60 rounded-xl p-3 border border-slate-100 flex flex-col gap-2">
-            <div class="h-28 w-full flex items-end justify-between gap-1 sm:gap-1.5 px-1">
-              <!-- Act I: Lean -->
-              <div class="flex-1 flex flex-col items-center justify-end h-full group" title="Act I: Sc. 01-04">
-                <div class="w-full bg-blue-200 rounded-t-sm transition-all group-hover:bg-blue-400" style="height: 28%;"></div>
-              </div>
-              <div class="flex-1 flex flex-col items-center justify-end h-full group" title="Act I: Sc. 05-08">
-                <div class="w-full bg-blue-300 rounded-t-sm transition-all group-hover:bg-blue-400" style="height: 38%;"></div>
-              </div>
-              <div class="flex-1 flex flex-col items-center justify-end h-full group" title="Act I: Sc. 09-12">
-                <div class="w-full bg-blue-400 rounded-t-sm transition-all group-hover:bg-blue-500" style="height: 48%;"></div>
-              </div>
-              <!-- Act II-A: Heaviest Dialogue -->
-              <div class="flex-1 flex flex-col items-center justify-end h-full group" title="Act II: Sc. 14">
-                <div class="w-full bg-blue-600 rounded-t-sm transition-all group-hover:bg-blue-700" style="height: 74%;"></div>
-              </div>
-              <div class="flex-1 flex flex-col items-center justify-end h-full group" title="Act II Midpoint: Sc. 18 (Peak)">
-                <div class="w-full bg-blue-700 rounded-t-sm ring-2 ring-blue-300 transition-all" style="height: 94%;"></div>
-              </div>
-              <div class="flex-1 flex flex-col items-center justify-end h-full group" title="Act II: Sc. 20">
-                <div class="w-full bg-blue-600 rounded-t-sm transition-all group-hover:bg-blue-700" style="height: 82%;"></div>
-              </div>
-              <div class="flex-1 flex flex-col items-center justify-end h-full group" title="Act II: Sc. 24">
-                <div class="w-full bg-blue-500 rounded-t-sm transition-all group-hover:bg-blue-600" style="height: 68%;"></div>
-              </div>
-              <!-- Act II-B: Exposition -->
-              <div class="flex-1 flex flex-col items-center justify-end h-full group" title="Act II: Sc. 28">
-                <div class="w-full bg-blue-600 rounded-t-sm transition-all group-hover:bg-blue-700" style="height: 84%;"></div>
-              </div>
-              <div class="flex-1 flex flex-col items-center justify-end h-full group" title="Act II: Sc. 30">
-                <div class="w-full bg-blue-400 rounded-t-sm transition-all group-hover:bg-blue-500" style="height: 56%;"></div>
-              </div>
-              <!-- Act III: Visual & Action Sparse -->
-              <div class="flex-1 flex flex-col items-center justify-end h-full group" title="Act III: Climax Sc. 32">
-                <div class="w-full bg-blue-300 rounded-t-sm transition-all group-hover:bg-blue-400" style="height: 34%;"></div>
-              </div>
-              <div class="flex-1 flex flex-col items-center justify-end h-full group" title="Act III: Sc. 34">
-                <div class="w-full bg-blue-200 rounded-t-sm transition-all group-hover:bg-blue-400" style="height: 24%;"></div>
-              </div>
-              <div class="flex-1 flex flex-col items-center justify-end h-full group" title="Ending: Sc. 36">
-                <div class="w-full bg-blue-200 rounded-t-sm transition-all group-hover:bg-blue-300" style="height: 18%;"></div>
-              </div>
+          <div class="bg-slate-50/60 rounded-xl p-3 border border-slate-100">
+            ${progression.length === 0
+              ? '<p class="text-xs text-slate-400 text-center py-6">No authored scenes to measure.</p>'
+              : `<div class="h-28 w-full flex items-end gap-1 px-1">
+                  ${progression.slice(0, 32).map(sc => {
+                    const pct = sc.dialogueWords > 0 ? Math.max(8, Math.round((sc.dialogueWords / maxDlg) * 100)) : 3;
+                    return `<div class="flex-1 flex flex-col items-center justify-end h-full cursor-pointer group" data-jump-scene="${sc.sceneNumber}" title="Scene ${sc.sceneNumber}: ${sc.dialogueWords} dialogue words">
+                      <div class="w-full ${sc.dialogueWords > 0 ? 'bg-blue-600 group-hover:bg-blue-700' : 'bg-slate-200'} rounded-t-sm" style="height:${pct}%;"></div>
+                    </div>`;
+                  }).join('')}
+                </div>`
+            }
+          </div>
+          <div class="grid grid-cols-3 gap-2 text-xs">
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">Density</span>
+              <span class="font-mono font-bold text-slate-900">${((t.dialogueDensity || 0) * 100).toFixed(1)}%</span>
             </div>
-
-            <!-- Axis Labels -->
-            <div class="flex justify-between items-center text-[10px] text-slate-400 pt-1 font-medium">
-              <span>Beginning</span>
-              <span>Act I</span>
-              <span class="text-blue-600 font-bold">Act II (Dense Exchanges)</span>
-              <span>Act III (Action Sparse)</span>
-              <span>Ending</span>
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">Words / Block</span>
+              <span class="font-mono font-bold text-slate-900">${avg.wordsPerDialogueBlock || 0}</span>
+            </div>
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">Speakers</span>
+              <span class="font-mono font-bold text-slate-900">${m.speakingCharacters || 0} / ${m.uniqueCharacters || 0}</span>
             </div>
           </div>
+          ${topChars.length > 0 ? `
+            <div class="space-y-2 pt-2 border-t border-slate-100">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Speaker Word Share</span>
+              ${topChars.map(c => `
+                <div class="space-y-0.5 text-xs">
+                  <div class="flex justify-between">
+                    <span class="font-semibold text-slate-800">${escapeHtml(c.name)}</span>
+                    <span class="font-mono text-slate-600">${c.dialogueWords}w (${c.sharePct}%)</span>
+                  </div>
+                  <div class="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                    <div class="h-full bg-blue-600 rounded-full" style="width:${Math.min(100, c.sharePct)}%"></div>
+                  </div>
+                </div>
+              `).join('')}
+            </div>` : ''}
+          ${(adv.dialogueIntelligence?.characterPatterns || []).length > 0 ? `
+            <div class="space-y-2 pt-2 border-t border-slate-100">
+              <div class="flex items-center justify-between">
+                <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Dialogue Patterns (Measured)</span>
+                <span class="text-[10px] text-slate-400">TTR &amp; Repetition</span>
+              </div>
+              ${adv.dialogueIntelligence.characterPatterns.slice(0, 5).map(cp => `
+                <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs flex flex-col gap-1">
+                  <div class="flex items-center justify-between">
+                    <strong class="text-slate-900">${escapeHtml(cp.name)}</strong>
+                    <span class="font-mono text-[11px] text-slate-600">Q: ${Math.round((cp.questionRate || 0) * 100)}% · !: ${Math.round((cp.exclamationRate || 0) * 100)}%${cp.lexicalDiversityTTR !== null ? ` · TTR: ${cp.lexicalDiversityTTR}` : ''}</span>
+                  </div>
+                  ${cp.topRepeatedBigrams?.length ? `<div class="text-[11px] text-slate-500">Repeated: ${cp.topRepeatedBigrams.map(b => `"${escapeHtml(b.phrase)}" (${b.count}x)`).join(', ')}</div>` : ''}
+                  ${cp.longestBlock?.words > 0 && activeScriptId && cp.longestBlock.sceneId ? `<a href="/editor/${encodeURIComponent(activeScriptId)}?sceneId=${encodeURIComponent(cp.longestBlock.sceneId)}" class="text-[11px] text-blue-600 hover:text-blue-700 font-medium no-underline">Longest block (${cp.longestBlock.words}w) in Scene #${cp.longestBlock.sceneNumber} →</a>` : ''}
+                </div>
+              `).join('')}
+              <p class="text-[10px] text-slate-400">${escapeHtml(adv.dialogueIntelligence?.limitation || '')}</p>
+            </div>` : ''}
+        </section>
+      `;
+    }
 
-          <!-- Plain English Synthesis -->
-          <div class="mt-1 p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-start gap-2.5">
-            <span class="material-symbols-outlined text-blue-600 text-[18px] shrink-0 mt-0.5">record_voice_over</span>
-            <p class="text-xs text-slate-700 leading-relaxed">
-              Dialogue density peaks around Act II midpoint (Scene 18), shifting into sparse, visual action exchanges during the Act III climax.
-            </p>
+    case 'formatting': {
+      const sh = m.sceneHeadingDistribution || {};
+      const pct = Math.round((fmt.conformanceRate || 0) * 100);
+      return `
+        <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span class="material-symbols-outlined text-blue-600 text-[20px]">rule</span>
+              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">P2 Formatting &amp; Linter Conformance</h2>
+            </div>
+            <span class="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-semibold">${escapeHtml(fmt.ruleSetVersion || 'p2-js')}</span>
+          </div>
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">Conformance</span>
+              <span class="font-mono font-bold text-lg text-slate-900">${pct}%</span>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">Elements</span>
+              <span class="font-mono font-bold text-lg text-slate-900">${fmt.elementCount || 0}</span>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">Errors / Warn</span>
+              <span class="font-mono font-bold text-lg text-slate-900">${fmt.errorCount || 0} / ${fmt.warningCount || 0}</span>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">Std Headings</span>
+              <span class="font-mono font-bold text-lg text-slate-900">${sh.standardHeadings || 0}/${sh.totalHeadings || 0}</span>
+            </div>
+          </div>
+          <p class="text-[11px] text-slate-500">Rule Provenance: ${escapeHtml(fmt.provenance || 'ds_27_screenplay_format_conventions (CC0-1.0)')}.</p>
+        </section>
+      `;
+    }
+
+    case 'continuity': {
+      const ie = m.interiorExteriorDistribution || {};
+      const dn = m.dayNightDistribution || {};
+      return `
+        <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span class="material-symbols-outlined text-blue-600 text-[20px]">linear_scale</span>
+              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Deterministic Setting &amp; Entity Continuity</h2>
+            </div>
+            <span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold">${cont.issuesCount || 0} Flags</span>
+          </div>
+          <div class="grid grid-cols-2 gap-2 text-xs">
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="font-bold text-slate-900 block">Locations (${m.sceneHeadingDistribution?.uniqueLocationsCount || 0})</span>
+              <span class="text-[11px] text-slate-500">INT: ${ie.INT || 0} · EXT: ${ie.EXT || 0} · INT/EXT: ${ie.INT_EXT || 0}</span>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="font-bold text-slate-900 block">Time-of-Day Distribution</span>
+              <span class="text-[11px] text-slate-500">DAY: ${dn.DAY || 0} · NIGHT: ${dn.NIGHT || 0} · Unspec: ${dn.OTHER_OR_UNSPECIFIED || 0}</span>
+            </div>
+          </div>
+          ${(adv.continuityIntelligence?.locationVariants || []).length > 0 ? `
+            <div class="space-y-1.5 pt-2 border-t border-slate-100">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-amber-700">Possible Location Variants (Needs Review)</span>
+              ${adv.continuityIntelligence.locationVariants.slice(0, 5).map(lv => `
+                <div class="p-2.5 rounded-xl bg-amber-50/60 border border-amber-200 text-xs flex items-center justify-between gap-2">
+                  <span><strong>${escapeHtml(lv.locationA)}</strong> (Sc ${lv.scenesA.join(',')}) vs <strong>${escapeHtml(lv.locationB)}</strong> (Sc ${lv.scenesB.join(',')})</span>
+                </div>
+              `).join('')}
+            </div>` : ''}
+        </section>
+      `;
+    }
+
+    case 'character-arc':
+      return `
+        <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <span class="material-symbols-outlined text-blue-600 text-[20px]">alt_route</span>
+              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Character Appearance &amp; Dialogue Telemetry</h2>
+            </div>
+            <span id="char-role-badge" class="px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-xs font-semibold shrink-0">${escapeHtml(currentCharData.role || 'Character')}</span>
+          </div>
+          <div class="flex items-center justify-between gap-2" id="char-arc-selector-row">
+            <div class="flex items-center gap-2">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 font-mono">Character</span>
+              <div class="relative inline-flex items-center shrink-0">
+                <select id="analysis-char-selector" class="h-7 pl-2.5 pr-6 rounded-lg bg-white border border-slate-200 text-slate-800 text-xs font-semibold appearance-none cursor-pointer focus:outline-none">
+                  ${availableChars.length > 0
+                    ? availableChars.map(c => `<option value="${escapeHtml(c.name)}" ${c.name.toUpperCase() === (currentCharData.name || '').toUpperCase() ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')
+                    : '<option value="">No characters yet</option>'}
+                </select>
+                <span class="material-symbols-outlined text-[14px] text-slate-500 absolute right-1.5 pointer-events-none">expand_more</span>
+              </div>
+            </div>
+            <span class="text-[11px] text-slate-500 font-medium" id="char-scenes-count">${escapeHtml(currentCharData.scenesCount)}</span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">Dialogue Share</span>
+              <span id="char-share-text" class="font-semibold text-slate-900">${escapeHtml(currentCharData.shareText)}</span>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">Scene Span</span>
+              <span id="char-span-text" class="font-semibold text-slate-900">${escapeHtml(currentCharData.spanText)}</span>
+            </div>
+            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">Avg Words / Block</span>
+              <span id="char-avg-words" class="font-mono font-bold text-slate-900">${escapeHtml(currentCharData.avgWordsPerBlock)}</span>
+            </div>
+          </div>
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-600" id="char-q-summary">
+            ${escapeHtml(currentCharData.qSummary)}
+          </div>
+          <p id="char-synthesis-desc" class="text-[11px] text-slate-500 leading-relaxed">${escapeHtml(currentCharData.synthesis)}</p>
+          ${(adv.characterIntelligence?.coOccurrencePairs || []).length > 0 ? `
+            <div class="space-y-1.5 pt-2 border-t border-slate-100">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Scene Co-Occurrence Pairs (Measured)</span>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
+                ${adv.characterIntelligence.coOccurrencePairs.slice(0, 6).map(p => `
+                  <div class="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-100 flex items-center justify-between">
+                    <span class="font-medium text-slate-800 truncate">${escapeHtml(p.charA)} + ${escapeHtml(p.charB)}</span>
+                    <span class="font-mono text-[11px] text-blue-700 shrink-0">${p.sharedSceneCount} sc</span>
+                  </div>
+                `).join('')}
+              </div>
+              <p class="text-[10px] text-slate-400">${escapeHtml(adv.characterIntelligence?.limitation || '')}</p>
+            </div>` : ''}
+        </section>
+      `;
+
+    case 'story-structure': {
+      const q = t.positionalQuartileWords || {};
+      const totalW = Math.max(1, q.totalWords || 0);
+      const qPcts = [q.q1Words || 0, q.q2Words || 0, q.q3Words || 0, q.q4Words || 0].map(w => Math.round((w / totalW) * 100));
+      const dist = m.sceneLengthDistribution || {};
+      return `
+        <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span class="material-symbols-outlined text-blue-600 text-[20px]">account_tree</span>
+              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Positional Segment Distribution</h2>
+            </div>
+            <span class="px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-xs font-semibold">Positional Facts Only</span>
+          </div>
+          <div class="space-y-2 text-xs">
+            <div class="flex justify-between text-[11px] font-semibold text-slate-600">
+              <span>Seg 1 (${qPcts[0]}%)</span>
+              <span>Seg 2 (${qPcts[1]}%)</span>
+              <span>Seg 3 (${qPcts[2]}%)</span>
+              <span>Seg 4 (${qPcts[3]}%)</span>
+            </div>
+            <div class="w-full h-3 rounded-full bg-slate-200 flex overflow-hidden">
+              <div class="h-full bg-blue-300" style="width:${qPcts[0]}%"></div>
+              <div class="h-full bg-blue-500" style="width:${qPcts[1]}%"></div>
+              <div class="h-full bg-blue-600" style="width:${qPcts[2]}%"></div>
+              <div class="h-full bg-indigo-700" style="width:${qPcts[3]}%"></div>
+            </div>
+          </div>
+          <div class="grid grid-cols-3 gap-2 text-xs">
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">Short Scenes</span>
+              <span class="font-mono font-bold text-slate-900">${dist.shortScenesCount || 0}</span>
+            </div>
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">Medium Scenes</span>
+              <span class="font-mono font-bold text-slate-900">${dist.mediumScenesCount || 0}</span>
+            </div>
+            <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+              <span class="text-[10px] font-bold uppercase text-slate-400 block">Long Scenes</span>
+              <span class="font-mono font-bold text-slate-900">${dist.longScenesCount || 0}</span>
+            </div>
+          </div>
+          <p class="text-[11px] text-slate-500">This chart divides existing scenes into 4 equal positional quartiles. Automated Act/Turning-Point plot prediction requires licensed screenplay training data and human gold labels (not yet available).</p>
+          ${adv.structureAnalysis?.hasExplicitActs ? `
+            <div class="space-y-1.5 pt-2 border-t border-slate-100">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Explicit Act Markers Detected (Measured)</span>
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+                ${adv.structureAnalysis.acts.map(a => `
+                  <div class="p-2 rounded-lg bg-emerald-50/50 border border-emerald-200">
+                    <strong class="text-slate-900 block truncate">${escapeHtml(a.label)}</strong>
+                    <span class="text-[11px] text-slate-600">Sc ${a.startScene}–${a.endScene} (${a.sceneCount} sc · ${a.wordCount}w)</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>` : ''}
+          ${(adv.recurringElements?.topSceneTerms || []).length > 0 ? `
+            <div class="space-y-1.5 pt-2 border-t border-slate-100">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Exploratory Recurring Terms (Heuristic)</span>
+              <div class="flex flex-wrap gap-1.5">
+                ${adv.recurringElements.topSceneTerms.slice(0, 10).map(rt => `
+                  <span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[11px]">${escapeHtml(rt.term)} (${rt.sceneCount} sc)</span>
+                `).join('')}
+              </div>
+              <p class="text-[10px] text-slate-400">${escapeHtml(adv.recurringElements?.disclaimer || '')}</p>
+            </div>` : ''}
+        </section>
+      `;
+    }
+
+    case 'production': {
+      const bc = extraction?.byCategory || {};
+      const scriptId = analysis?.script?.id || '';
+      return `
+        <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <span class="material-symbols-outlined text-blue-600 text-[20px]">movie_creation</span>
+              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Deterministic Production Extraction Preview</h2>
+            </div>
+            <span class="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold">${extraction?.totalExtracted || 0} Elements</span>
+          </div>
+          <div class="grid grid-cols-3 sm:grid-cols-4 gap-2 text-xs">
+            ${['Cast', 'Locations', 'Props', 'Vehicles', 'Costumes', 'Practical FX', 'Animals'].map(cat => `
+              <div class="bg-slate-50 rounded-xl p-2.5 border border-slate-200/70">
+                <span class="text-[10px] font-bold uppercase text-slate-400 block">${cat}</span>
+                <span class="font-heading text-base font-bold text-slate-900">${bc[cat] || 0}</span>
+              </div>
+            `).join('')}
+          </div>
+          <div class="flex items-center justify-between gap-2 p-3 rounded-xl bg-amber-50/70 border border-amber-200/80 text-xs text-amber-900">
+            <span>Extracted items carry originating scene snippets and are marked <strong>Needs Review</strong> until confirmed.</span>
+            <a href="/production/breakdown?scriptId=${encodeURIComponent(scriptId)}" class="shrink-0 px-3 py-1.5 rounded-lg bg-blue-600 text-white font-semibold no-underline">Open Breakdown</a>
+          </div>
+        </section>
+      `;
+    }
+
+    case 'scene':
+      return `
+        <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
+          <div class="p-4 rounded-xl bg-slate-50 border border-slate-200/80 flex flex-col gap-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="text-[10px] font-bold uppercase tracking-wider text-blue-600 font-mono">Target Scene</span>
+                <div class="relative inline-flex items-center shrink-0">
+                  <select id="analysis-scene-selector" class="h-7 pl-2.5 pr-6 rounded-lg bg-white border border-slate-200 text-slate-800 text-xs font-semibold appearance-none cursor-pointer focus:outline-none">
+                    ${availableScenes.length > 0
+                      ? availableScenes.map(s => `<option value="${s.number}" ${String(s.number) === String(currentSceneData.number) ? 'selected' : ''}>Scene ${s.number}</option>`).join('')
+                      : '<option value="1">Scene 1 (Empty)</option>'}
+                  </select>
+                  <span class="material-symbols-outlined text-[14px] text-slate-500 absolute right-1.5 pointer-events-none">expand_more</span>
+                </div>
+              </div>
+              <span id="target-scene-meta" class="text-[11px] font-medium text-slate-500 truncate">${escapeHtml(currentSceneData.meta)}</span>
+            </div>
+            <h2 id="target-scene-heading" class="font-heading font-bold text-base text-slate-900 tracking-tight">${escapeHtml(currentSceneData.heading)}</h2>
+          </div>
+
+          <div class="flex flex-col divide-y divide-slate-100 rounded-xl border border-slate-200/80 bg-white overflow-hidden">
+            <div class="p-3.5">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">SETTING &amp; HEADING FACTS</span>
+              <p id="target-scene-setting" class="text-xs text-slate-800 font-medium mt-0.5">${escapeHtml(currentSceneData.settingFact)}</p>
+            </div>
+            <div class="p-3.5">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">MEASURED WORD &amp; DIALOGUE COMPOSITION</span>
+              <p id="target-scene-composition" class="text-xs text-slate-800 font-medium mt-0.5">${escapeHtml(currentSceneData.compositionFact)}</p>
+            </div>
+            <div class="p-3.5">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">SPEAKING CAST TRACKED</span>
+              <p id="target-scene-cast" class="text-xs text-slate-800 font-medium mt-0.5">${escapeHtml(currentSceneData.castFact)}</p>
+            </div>
+          </div>
+
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-700" id="target-scene-snippet">
+            ${escapeHtml(currentSceneData.snippetFact)}
           </div>
         </section>
       `;
 
     case 'emotion':
-      return `
-        <!-- 3. EMOTION: Emotional Movement Curve -->
-        <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-3">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-blue-600 text-[20px]">favorite</span>
-              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Emotional Trajectory & Catharsis</h2>
-            </div>
-            <div class="flex items-center gap-2 text-[11px] text-slate-500 font-medium">
-              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-slate-300"></span>Calm</span>
-              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-blue-600"></span>Tension</span>
-            </div>
-          </div>
-
-          <!-- SVG Organic Emotional Curve -->
-          <div class="relative w-full h-44 my-1 select-none bg-slate-50/60 rounded-xl p-2 border border-slate-100 overflow-hidden">
-            <svg class="w-full h-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 340 140">
-              <defs>
-                <linearGradient id="emotionGradient" x1="0%" x2="0%" y1="0%" y2="100%">
-                  <stop offset="0%" stop-color="#2563eb" stop-opacity="0.22"></stop>
-                  <stop offset="100%" stop-color="#2563eb" stop-opacity="0.0"></stop>
-                </linearGradient>
-              </defs>
-              <line stroke="#e2e8f0" stroke-dasharray="3 3" stroke-width="1" x1="10" x2="330" y1="35" y2="35"></line>
-              <line stroke="#e2e8f0" stroke-dasharray="3 3" stroke-width="1" x1="10" x2="330" y1="75" y2="75"></line>
-              <line stroke="#e2e8f0" stroke-dasharray="3 3" stroke-width="1" x1="10" x2="330" y1="115" y2="115"></line>
-
-              <!-- Curve Fill -->
-              <path d="M 15 110 C 45 112, 60 102, 75 92 C 105 72, 135 78, 160 55 C 190 28, 220 70, 245 42 C 275 14, 295 18, 325 85 L 325 130 L 15 130 Z" fill="url(#emotionGradient)"></path>
-              <!-- Curve Stroke -->
-              <path d="M 15 110 C 45 112, 60 102, 75 92 C 105 72, 135 78, 160 55 C 190 28, 220 70, 245 42 C 275 14, 295 18, 325 85" fill="none" stroke="#2563eb" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5"></path>
-
-              <!-- Scene 07 Marker (Quiet Setup) -->
-              <g class="cursor-pointer group" data-jump-scene="7">
-                <circle cx="75" cy="92" fill="#ffffff" r="4.5" stroke="#2563eb" stroke-width="2"></circle>
-                <text fill="#64748b" font-family="Inter" font-size="8" font-weight="600" text-anchor="middle" x="75" y="82">Sc. 07 (Calm)</text>
-              </g>
-
-              <!-- Scene 18 Marker (Rising Shift) -->
-              <g class="cursor-pointer group" data-jump-scene="18">
-                <circle cx="160" cy="55" fill="#ffffff" r="4.5" stroke="#2563eb" stroke-width="2"></circle>
-                <text fill="#2563eb" font-family="Inter" font-size="8" font-weight="700" text-anchor="middle" x="160" y="44">Sc. 18 (Surge)</text>
-              </g>
-
-              <!-- Scene 31 Marker (Climactic Peak) -->
-              <g class="cursor-pointer group" data-jump-scene="31">
-                <circle class="animate-ping" cx="275" cy="18" fill="#2563eb" fill-opacity="0.3" r="6"></circle>
-                <circle cx="275" cy="18" fill="#2563eb" r="5" stroke="#ffffff" stroke-width="2"></circle>
-                <text fill="#1d4ed8" font-family="Plus Jakarta Sans" font-size="9" font-weight="700" text-anchor="middle" x="275" y="10">Sc. 31 (Peak Catharsis)</text>
-              </g>
-            </svg>
-          </div>
-
-          <!-- Phase Labels -->
-          <div class="grid grid-cols-5 text-center text-[10px] text-slate-500 font-medium pt-1 border-t border-slate-100">
-            <span>Opening</span>
-            <span>Act I Setup</span>
-            <span class="text-blue-600 font-semibold">Act II Tension</span>
-            <span>Act III Climax</span>
-            <span>Resolution</span>
-          </div>
-
-          <!-- Plain English Synthesis -->
-          <div class="mt-1 p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-start gap-2.5">
-            <span class="material-symbols-outlined text-blue-600 text-[18px] shrink-0 mt-0.5">sentiment_content</span>
-            <p class="text-xs text-slate-700 leading-relaxed">
-              The emotional level stays calm and reflective at first, escalates under moral jeopardy in Act II, and delivers cathartic release in the final sequences.
-            </p>
-          </div>
-        </section>
-      `;
-
-    case 'character-arc':
-      return `
-        <!-- 4. CHARACTER ARC: Beginning -> Middle -> Ending Journey Diagram -->
-        <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-blue-600 text-[20px]">alt_route</span>
-              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Character Journey & Transformation</h2>
-            </div>
-            <span id="char-role-badge" class="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold shrink-0">${currentCharData.role || 'Protagonist'}</span>
-          </div>
-
-          <!-- Compact Character Selector dropdown (Consistent with Scene Analysis selector) -->
-          <div class="flex items-center justify-between gap-2" id="char-arc-selector-row">
-            <div class="flex items-center gap-2">
-              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 font-mono">Character</span>
-              <div class="relative inline-flex items-center shrink-0">
-                <select id="analysis-char-selector" class="h-7 pl-2.5 pr-6 rounded-lg bg-white border border-slate-200 hover:border-blue-500 text-slate-800 text-xs font-semibold appearance-none cursor-pointer focus:outline-none shadow-2xs transition-colors">
-                  ${availableChars.map(c => `
-                    <option value="${c.name}" ${c.name.toUpperCase() === (currentCharData.name || '').toUpperCase() ? 'selected' : ''}>${c.name}</option>
-                  `).join('')}
-                </select>
-                <span class="material-symbols-outlined text-[14px] text-slate-500 absolute right-1.5 pointer-events-none">expand_more</span>
-              </div>
-            </div>
-            <span class="text-[11px] text-slate-400 font-medium" id="char-scenes-count">${currentCharData.scenesCount || 'Screenplay Character'}</span>
-          </div>
-
-          <!-- Journey Step Diagram (Beginning -> Middle -> Ending) -->
-          <div class="relative flex flex-col gap-4 pl-2 py-1">
-            <!-- Step 1: Beginning -->
-            <div class="relative flex items-start gap-3">
-              <div class="absolute left-3.5 top-6 bottom-0 w-0.5 bg-slate-200"></div>
-              <div class="w-7 h-7 rounded-full bg-slate-100 border-2 border-slate-300 flex items-center justify-center shrink-0 z-10 text-slate-600 text-xs font-bold">1</div>
-              <div class="flex flex-col min-w-0 pt-0.5">
-                <div class="flex items-center gap-2">
-                  <span id="char-step1-range" class="text-xs font-bold text-slate-900 uppercase tracking-wide">${currentCharData.step1Range}</span>
-                  <span id="char-step1-tag" class="px-2 py-0.5 rounded bg-slate-100 text-[10px] text-slate-600 font-mono">${currentCharData.step1Tag}</span>
-                </div>
-                <h3 id="char-step1-title" class="text-xs font-bold text-slate-800 mt-1">${currentCharData.step1Title}</h3>
-                <p id="char-step1-desc" class="text-xs text-slate-500 mt-0.5 leading-relaxed">${currentCharData.step1Desc}</p>
-              </div>
-            </div>
-
-            <!-- Step 2: Middle / Turning Point -->
-            <div class="relative flex items-start gap-3">
-              <div class="absolute left-3.5 top-6 bottom-0 w-0.5 bg-blue-300"></div>
-              <div class="w-7 h-7 rounded-full bg-blue-600 text-white flex items-center justify-center shrink-0 z-10 text-xs font-bold shadow-xs">2</div>
-              <div class="flex flex-col min-w-0 pt-0.5">
-                <div class="flex items-center gap-2">
-                  <span id="char-step2-range" class="text-xs font-bold text-blue-600 uppercase tracking-wide">${currentCharData.step2Range}</span>
-                  <span id="char-step2-tag" class="px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-semibold font-mono">${currentCharData.step2Tag}</span>
-                </div>
-                <h3 id="char-step2-title" class="text-xs font-bold text-slate-900 mt-1">${currentCharData.step2Title}</h3>
-                <p id="char-step2-desc" class="text-xs text-slate-500 mt-0.5 leading-relaxed">${currentCharData.step2Desc}</p>
-              </div>
-            </div>
-
-            <!-- Step 3: Ending / Resolution -->
-            <div class="relative flex items-start gap-3">
-              <div class="w-7 h-7 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0 z-10 text-xs font-bold shadow-xs">3</div>
-              <div class="flex flex-col min-w-0 pt-0.5">
-                <div class="flex items-center gap-2">
-                  <span id="char-step3-range" class="text-xs font-bold text-emerald-700 uppercase tracking-wide">${currentCharData.step3Range}</span>
-                  <span id="char-step3-tag" class="px-2 py-0.5 rounded bg-emerald-50 text-[10px] text-emerald-700 font-semibold font-mono">${currentCharData.step3Tag}</span>
-                </div>
-                <h3 id="char-step3-title" class="text-xs font-bold text-slate-900 mt-1">${currentCharData.step3Title}</h3>
-                <p id="char-step3-desc" class="text-xs text-slate-500 mt-0.5 leading-relaxed">${currentCharData.step3Desc}</p>
-              </div>
-            </div>
-          </div>
-
-          <!-- Plain English Synthesis -->
-          <div class="mt-1 p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-start gap-2.5">
-            <span class="material-symbols-outlined text-blue-600 text-[18px] shrink-0 mt-0.5">psychology</span>
-            <p id="char-synthesis-desc" class="text-xs text-slate-700 leading-relaxed">
-              ${currentCharData.synthesis}
-            </p>
-          </div>
-        </section>
-      `;
-
-    case 'continuity':
-      return `
-        <!-- 5. CONTINUITY: Continuity Timeline & Track Matrix -->
-        <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-blue-600 text-[20px]">linear_scale</span>
-              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Continuity Timeline & Logic Matrix</h2>
-            </div>
-            <span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold">118 Pages Indexed</span>
-          </div>
-
-          <!-- Act Flow Visualizer Track -->
-          <div class="bg-slate-50/60 rounded-xl p-3.5 border border-slate-100 flex flex-col gap-3">
-            <div class="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-400 px-1">
-              <span>Act I (Pg 1-32)</span>
-              <span>Act II (Pg 33-88)</span>
-              <span>Act III (Pg 89-118)</span>
-            </div>
-            
-            <div class="relative w-full h-8 flex items-center my-1">
-              <div class="absolute inset-x-2 h-2 bg-slate-200 rounded-full"></div>
-              <div class="absolute left-2 w-1/3 h-2 bg-blue-300 rounded-full"></div>
-              <div class="absolute left-1/3 w-1/2 h-2 bg-blue-600 rounded-full"></div>
-              
-              <!-- Track Nodes -->
-              <div class="relative w-full flex items-center justify-between px-2">
-                <div class="flex flex-col items-center">
-                  <span class="w-3.5 h-3.5 rounded-full bg-blue-600 ring-4 ring-white shadow-xs"></span>
-                  <span class="text-[9px] font-semibold text-slate-500 mt-1">Sc. 01</span>
-                </div>
-                <div class="flex flex-col items-center">
-                  <span class="w-4 h-4 rounded-full bg-amber-500 ring-4 ring-amber-100 flex items-center justify-center animate-pulse">
-                    <span class="w-1.5 h-1.5 rounded-full bg-white"></span>
-                  </span>
-                  <span class="text-[9px] font-bold text-amber-600 mt-1">Sc. 14 (Prop)</span>
-                </div>
-                <div class="flex flex-col items-center">
-                  <span class="w-3.5 h-3.5 rounded-full bg-blue-600 ring-4 ring-white shadow-xs"></span>
-                  <span class="text-[9px] font-semibold text-slate-500 mt-1">Sc. 18</span>
-                </div>
-                <div class="flex flex-col items-center">
-                  <span class="w-4 h-4 rounded-full bg-amber-500 ring-4 ring-amber-100 flex items-center justify-center">
-                    <span class="w-1.5 h-1.5 rounded-full bg-white"></span>
-                  </span>
-                  <span class="text-[9px] font-bold text-amber-600 mt-1">Sc. 22 (Time)</span>
-                </div>
-                <div class="flex flex-col items-center">
-                  <span class="w-3.5 h-3.5 rounded-full bg-blue-600 ring-4 ring-white shadow-xs"></span>
-                  <span class="text-[9px] font-semibold text-slate-500 mt-1">Sc. 36</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- 4 Dimensions Grid -->
-          <div class="grid grid-cols-2 gap-2 text-xs">
-            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 flex flex-col gap-1">
-              <span class="font-bold text-slate-900 flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[15px] text-blue-600">location_on</span>
-                Locations (24)
-              </span>
-              <span class="text-slate-500 text-[11px]">14 Int · 10 Ext verified across sequence</span>
-            </div>
-            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 flex flex-col gap-1">
-              <span class="font-bold text-slate-900 flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[15px] text-blue-600">schedule</span>
-                Time Progression
-              </span>
-              <span class="text-slate-500 text-[11px]">Continuous night rainfall timeline</span>
-            </div>
-            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 flex flex-col gap-1">
-              <span class="font-bold text-slate-900 flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[15px] text-blue-600">group</span>
-                Characters (18)
-              </span>
-              <span class="text-slate-500 text-[11px]">Spatial presence synchronized in rooms</span>
-            </div>
-            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 flex flex-col gap-1">
-              <span class="font-bold text-slate-900 flex items-center gap-1.5">
-                <span class="material-symbols-outlined text-[15px] text-amber-600">construction</span>
-                Props (32)
-              </span>
-              <span class="text-amber-700 font-semibold text-[11px]">1 handover flagged in Scene 18</span>
-            </div>
-          </div>
-        </section>
-      `;
-
-    case 'story-structure':
-      return `
-        <!-- 6. STORY STRUCTURE: Narrative Structure Map -->
-        <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-blue-600 text-[20px]">account_tree</span>
-              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Narrative Structure Map</h2>
-            </div>
-            <span class="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold">3-Act Framework</span>
-          </div>
-
-          <!-- Multi-Beat Segmented Progress Bar -->
-          <div class="bg-slate-50/60 rounded-xl p-3.5 border border-slate-100 flex flex-col gap-3">
-            <div class="flex items-center justify-between text-xs font-semibold text-slate-500">
-              <span>Beginning (Act I · 25%)</span>
-              <span class="text-blue-600">Middle (Act II · 55%)</span>
-              <span>Ending (Act III · 20%)</span>
-            </div>
-
-            <div class="relative w-full h-3 rounded-full bg-slate-200 flex overflow-hidden">
-              <div class="h-full bg-blue-300" style="width: 25%;"></div>
-              <div class="h-full bg-blue-600" style="width: 55%;"></div>
-              <div class="h-full bg-indigo-700" style="width: 20%;"></div>
-            </div>
-
-            <!-- Milestone Grid -->
-            <div class="grid grid-cols-4 gap-1 pt-1 text-[11px]">
-              <div class="flex flex-col">
-                <span class="font-bold text-blue-700">Inciting Event</span>
-                <span class="text-slate-500">Sc. 06 (p. 14)</span>
-              </div>
-              <div class="flex flex-col text-center">
-                <span class="font-bold text-blue-700">Midpoint Shift</span>
-                <span class="text-slate-500">Sc. 18 (p. 48)</span>
-              </div>
-              <div class="flex flex-col text-center">
-                <span class="font-bold text-blue-700">Climax Crisis</span>
-                <span class="text-slate-500">Sc. 31 (p. 82)</span>
-              </div>
-              <div class="flex flex-col text-right">
-                <span class="font-bold text-slate-900">Resolution</span>
-                <span class="text-slate-500">Sc. 36 (p. 94)</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Plain English Synthesis -->
-          <div class="mt-1 p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-start gap-2.5">
-            <span class="material-symbols-outlined text-blue-600 text-[18px] shrink-0 mt-0.5">hub</span>
-            <p class="text-xs text-slate-700 leading-relaxed">
-              The screenplay displays a canonical three-act foundation with an impactful midpoint turn. Act II maintains high narrative tension without losing forward momentum.
-            </p>
-          </div>
-        </section>
-      `;
-
+      return renderUnsupportedPanel('Emotion & Catharsis Classification', 'Emotional valence, subtext empathy, and catharsis curves require licensed screenplay training data and human gold labels (not yet available).');
     case 'theme':
-      return `
-        <!-- 7. THEME: Main Thematic Representation & Relationship Tree -->
-        <section class="bg-white rounded-2xl p-5 sm:p-6 shadow-xs border border-slate-200/80 flex flex-col gap-4">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-blue-600 text-[20px]">hub</span>
-              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Thematic Core & Motifs</h2>
-            </div>
-            <span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold">3 Motifs Tracked</span>
-          </div>
-
-          <!-- Primary Spine Card -->
-          <div class="bg-blue-50/70 border border-blue-100 rounded-xl p-4 flex flex-col gap-1">
-            <div class="flex items-center justify-between">
-              <span class="text-[10px] font-bold uppercase tracking-wider text-blue-700 font-mono">Primary Narrative Spine</span>
-              <span class="material-symbols-outlined text-[16px] text-blue-600">verified</span>
-            </div>
-            <h3 class="font-heading text-base font-bold text-slate-900">Complicity vs. Duty</h3>
-            <p class="text-xs text-slate-600 leading-relaxed">The burden of moral responsibility when survival demands silence.</p>
-          </div>
-
-          <!-- 2 Sub-themes in Compact Cards -->
-          <div class="grid grid-cols-2 gap-2.5">
-            <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200/70 flex flex-col gap-1">
-              <div class="flex items-center gap-1.5 text-slate-800">
-                <span class="material-symbols-outlined text-[16px] text-blue-600">groups</span>
-                <span class="text-xs font-bold">Family & Debt</span>
-              </div>
-              <p class="text-[11px] text-slate-500 leading-snug">The recurring pressure of generational expectations.</p>
-            </div>
-            <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200/70 flex flex-col gap-1">
-              <div class="flex items-center gap-1.5 text-slate-800">
-                <span class="material-symbols-outlined text-[16px] text-blue-600">corporate_fare</span>
-                <span class="text-xs font-bold">Institutional Silence</span>
-              </div>
-              <p class="text-[11px] text-slate-500 leading-snug">Systems that compel honest characters to compromise.</p>
-            </div>
-          </div>
-
-          <!-- Thematic Relationship Structure / Connections -->
-          <div class="bg-slate-50/80 rounded-xl p-3.5 border border-slate-200/80 flex flex-col gap-2.5">
-            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500 font-heading">Thematic Scene Connections</span>
-            
-            <div class="flex flex-col gap-2 font-mono text-[11px] text-slate-700 pl-1">
-              <div class="flex items-center gap-2">
-                <span class="w-2 h-2 rounded-full bg-blue-600"></span>
-                <span class="font-bold text-slate-900">PRIMARY: Complicity vs Duty</span>
-              </div>
-              <div class="pl-4 border-l-2 border-slate-200 flex flex-col gap-1.5 text-slate-600">
-                <div class="flex items-center justify-between bg-white px-2.5 py-1.5 rounded-lg border border-slate-200/60">
-                  <span>├── Moral accountability</span>
-                  <span class="text-blue-600 font-semibold font-sans text-[10px]">Scene 18 · Midpoint</span>
-                </div>
-                <div class="flex items-center justify-between bg-white px-2.5 py-1.5 rounded-lg border border-slate-200/60">
-                  <span>├── Family economic pressure</span>
-                  <span class="text-slate-500 font-semibold font-sans text-[10px]">Scene 09 · Kitchen</span>
-                </div>
-                <div class="flex items-center justify-between bg-white px-2.5 py-1.5 rounded-lg border border-slate-200/60">
-                  <span>└── Public accountability</span>
-                  <span class="text-blue-600 font-semibold font-sans text-[10px]">Scene 36 · Rooftop</span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Context Quote / Synthesis Card -->
-          <div class="bg-slate-100/70 rounded-xl p-3 flex items-start gap-2 border border-slate-200/50">
-            <span class="material-symbols-outlined text-slate-400 text-[18px] shrink-0 mt-0.5">format_quote</span>
-            <p class="text-xs text-slate-600 italic leading-relaxed">
-              "The thematic framework consistently reinforces moral accountability, resonating through character choices in every act."
-            </p>
-          </div>
-        </section>
-      `;
-
+      return renderUnsupportedPanel('Thematic Spine & Motif Analysis', 'Thematic inference requires licensed screenplay training data or explicit user-consented external LLM integration (not yet available).');
     case 'cinema':
-      return `
-        <!-- 8. CINEMA: Cinematic Dynamics & Visual Opportunities -->
-        <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-blue-600 text-[20px]">videocam</span>
-              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Cinematic Dynamics & Visual Storytelling</h2>
-            </div>
-            <span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold">Visual Grammar</span>
-          </div>
-
-          <!-- Visual Breakdown: Density across Act I, II, III -->
-          <div class="bg-slate-50/60 rounded-xl p-4 border border-slate-100 flex flex-col gap-3">
-            <div class="flex items-center justify-between text-xs">
-              <span class="font-bold text-slate-800">Visual Action vs. Dialogue Exposition</span>
-              <div class="flex items-center gap-3 text-[11px] text-slate-500">
-                <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-blue-600"></span>Visual Density</span>
-                <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-slate-300"></span>Exposition</span>
-              </div>
-            </div>
-
-            <!-- Act Meters -->
-            <div class="space-y-2.5">
-              <div>
-                <div class="flex justify-between text-[11px] text-slate-600 mb-1">
-                  <span>Act I: Setup & Atmosphere</span>
-                  <span class="font-bold text-slate-900">88% Visual</span>
-                </div>
-                <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
-                  <div class="h-full bg-blue-600 rounded-full" style="width: 88%;"></div>
-                </div>
-              </div>
-              <div>
-                <div class="flex justify-between text-[11px] text-slate-600 mb-1">
-                  <span>Act II: Confrontation & Rising Surge</span>
-                  <span class="font-bold text-slate-900">76% Visual</span>
-                </div>
-                <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
-                  <div class="h-full bg-blue-600 rounded-full" style="width: 76%;"></div>
-                </div>
-              </div>
-              <div>
-                <div class="flex justify-between text-[11px] text-slate-600 mb-1">
-                  <span>Act III: Climax & Resolution</span>
-                  <span class="font-bold text-slate-900">91% Visual</span>
-                </div>
-                <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
-                  <div class="h-full bg-blue-600 rounded-full" style="width: 91%;"></div>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Set-Pieces Visual Opportunities -->
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 flex flex-col gap-1">
-              <span class="font-bold text-slate-900 flex items-center gap-1">
-                <span class="material-symbols-outlined text-[15px] text-blue-600">photo_camera</span>
-                Visual Metaphor
-              </span>
-              <p class="text-slate-500 text-[11px]">Rusted shipping containers stacked like monoliths beneath smog (Scene 01).</p>
-            </div>
-            <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 flex flex-col gap-1">
-              <span class="font-bold text-slate-900 flex items-center gap-1">
-                <span class="material-symbols-outlined text-[15px] text-blue-600">light_mode</span>
-                Lighting & Color Cues
-              </span>
-              <p class="text-slate-500 text-[11px]">Red emergency beacons reflected in rising brackish water (Scene 18).</p>
-            </div>
-          </div>
-        </section>
-      `;
-
-    case 'formatting':
-      return `
-        <!-- 9. FORMATTING: Formatting Health Visual & Guild Compliance -->
-        <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-blue-600 text-[20px]">rule</span>
-              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Screenplay Formatting Health</h2>
-            </div>
-            <span class="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-semibold">Standard Guild Rules</span>
-          </div>
-
-          <!-- Compliance Checklist & Meters -->
-          <div class="bg-slate-50/60 rounded-xl p-4 border border-slate-100 space-y-3">
-            <div class="flex items-center justify-between pb-1 border-b border-slate-200/60">
-              <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Compliance across ${pageCount} pages</span>
-              <span class="text-xs font-bold text-emerald-600 flex items-center gap-1">
-                <span class="material-symbols-outlined text-[15px]">check_circle</span>
-                Guild Approved
-              </span>
-            </div>
-
-            <!-- Metric 1: Headings -->
-            <div class="space-y-1">
-              <div class="flex justify-between items-center text-xs">
-                <span class="text-slate-700 font-medium">Scene Heading Syntax (INT./EXT.)</span>
-                <span class="text-slate-900 font-bold">96% ✓</span>
-              </div>
-              <div class="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
-                <div class="h-full bg-emerald-600 rounded-full" style="width: 96%;"></div>
-              </div>
-            </div>
-
-            <!-- Metric 2: Indentation -->
-            <div class="space-y-1">
-              <div class="flex justify-between items-center text-xs">
-                <span class="text-slate-700 font-medium">Character & Dialogue Indentation</span>
-                <span class="text-slate-900 font-bold">98% ✓</span>
-              </div>
-              <div class="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
-                <div class="h-full bg-emerald-600 rounded-full" style="width: 98%;"></div>
-              </div>
-            </div>
-
-            <!-- Metric 3: Sluglines -->
-            <div class="space-y-1">
-              <div class="flex justify-between items-center text-xs">
-                <span class="text-slate-700 font-medium">Slugline Conventions & Capitalization</span>
-                <span class="text-slate-900 font-bold">91% ✓</span>
-              </div>
-              <div class="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
-                <div class="h-full bg-emerald-600 rounded-full" style="width: 91%;"></div>
-              </div>
-            </div>
-
-            <!-- Metric 4: Action Density -->
-            <div class="space-y-1">
-              <div class="flex justify-between items-center text-xs">
-                <span class="text-slate-700 font-medium">Action Paragraph Density (&le;4 lines)</span>
-                <span class="text-slate-900 font-bold">94% ✓</span>
-              </div>
-              <div class="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
-                <div class="h-full bg-emerald-600 rounded-full" style="width: 94%;"></div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Plain English Synthesis -->
-          <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-start gap-2.5">
-            <span class="material-symbols-outlined text-emerald-600 text-[18px] shrink-0 mt-0.5">verified</span>
-            <p class="text-xs text-slate-700 leading-relaxed">
-              Screenplay strictly follows standard Writers Guild Courier Prime formatting conventions with standard margins and scene slugline structure.
-            </p>
-          </div>
-        </section>
-      `;
-
-    case 'production':
-      return `
-        <!-- 10. PRODUCTION: Production Summary & Logistics Breakdown -->
-        <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              <span class="material-symbols-outlined text-blue-600 text-[20px]">movie_creation</span>
-              <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Production Breakdown & Practical Elements</h2>
-            </div>
-            <span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold">Practical Elements</span>
-          </div>
-
-          <!-- 4-Grid Metric Blocks -->
-          <div class="grid grid-cols-2 gap-2.5">
-            <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200/70 flex flex-col">
-              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-0.5">LOCATIONS</span>
-              <span class="font-heading text-xl font-bold text-slate-900">24</span>
-              <span class="text-[11px] text-slate-500 mt-0.5">14 Int · 10 Ext</span>
-            </div>
-
-            <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200/70 flex flex-col">
-              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-0.5">CHARACTERS</span>
-              <span class="font-heading text-xl font-bold text-slate-900">18</span>
-              <span class="text-[11px] text-slate-500 mt-0.5">9 Speaking · 9 Background</span>
-            </div>
-
-            <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200/70 flex flex-col">
-              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-0.5">PROPS</span>
-              <span class="font-heading text-xl font-bold text-slate-900">32</span>
-              <span class="text-[11px] text-slate-500 mt-0.5">5 Key Story Props</span>
-            </div>
-
-            <div class="bg-slate-50 rounded-xl p-3.5 border border-slate-200/70 flex flex-col">
-              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-0.5">SPECIAL REQS</span>
-              <span class="font-heading text-xl font-bold text-slate-900">4</span>
-              <span class="text-[11px] text-slate-500 mt-0.5">Night Rain, Wet Tank, FX</span>
-            </div>
-          </div>
-
-          <!-- Plain English Synthesis -->
-          <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-start gap-2.5">
-            <span class="material-symbols-outlined text-blue-600 text-[18px] shrink-0 mt-0.5">warehouse</span>
-            <p class="text-xs text-slate-700 leading-relaxed">
-              Extracted practical elements across ${pageCount} pages. Primary production weight resides in Act II harbor logistics and wet stage setups (Scenes 14–22).
-            </p>
-          </div>
-        </section>
-      `;
-
-    case 'scene':
-      return `
-        <!-- 11. SCENE ANALYSIS: Dominant Scene Breakdown with Compact Scene Selector -->
-        <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
-          <!-- Slugline Header Banner with Compact Scene Selector -->
-          <div class="p-4 rounded-xl bg-slate-50 border border-slate-200/80 flex flex-col gap-2">
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-2">
-                <span class="text-[10px] font-bold uppercase tracking-wider text-blue-600 font-mono">Target Scene</span>
-                <!-- Compact Scene Selector dropdown (matches reference screenshot) -->
-                <div class="relative inline-flex items-center shrink-0">
-                  <select id="analysis-scene-selector" class="h-7 pl-2.5 pr-6 rounded-lg bg-white border border-slate-200 hover:border-blue-500 text-slate-800 text-xs font-semibold appearance-none cursor-pointer focus:outline-none shadow-2xs transition-colors">
-                    ${availableScenes.map(s => `
-                      <option value="${s.number}" ${String(s.number) === String(currentSceneData.number) ? 'selected' : ''}>Scene ${s.number}</option>
-                    `).join('')}
-                  </select>
-                  <span class="material-symbols-outlined text-[14px] text-slate-500 absolute right-1.5 pointer-events-none">expand_more</span>
-                </div>
-              </div>
-              <span id="target-scene-meta" class="text-[11px] font-medium text-slate-500 truncate">${currentSceneData.meta || 'Act I · Pg 1'}</span>
-            </div>
-            <h2 id="target-scene-heading" class="font-heading font-bold text-base text-slate-900 tracking-tight">
-              ${currentSceneData.heading || 'SCENE 01'}
-            </h2>
-          </div>
-
-          <!-- 3 Dominant Analysis Rows -->
-          <div class="flex flex-col divide-y divide-slate-100 rounded-xl border border-slate-200/80 bg-white overflow-hidden">
-            <!-- Purpose Row -->
-            <div class="p-3.5 flex items-start gap-3">
-              <div class="w-8 h-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
-                <span class="material-symbols-outlined text-[18px]">flag</span>
-              </div>
-              <div class="flex flex-col min-w-0">
-                <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">PURPOSE</span>
-                <p id="target-scene-purpose" class="text-xs text-slate-800 font-medium leading-relaxed mt-0.5">
-                  ${currentSceneData.purpose || 'Write scenes in your screenplay to analyze scene objectives and dramatic purpose.'}
-                </p>
-              </div>
-            </div>
-
-            <!-- Conflict Row -->
-            <div class="p-3.5 flex items-start gap-3">
-              <div class="w-8 h-8 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
-                <span class="material-symbols-outlined text-[18px]">crisis_alert</span>
-              </div>
-              <div class="flex flex-col min-w-0">
-                <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">CONFLICT</span>
-                <p id="target-scene-conflict" class="text-xs text-slate-800 font-medium leading-relaxed mt-0.5">
-                  ${currentSceneData.conflict || 'No scene conflict detected yet.'}
-                </p>
-              </div>
-            </div>
-
-            <!-- What Changes Row -->
-            <div class="p-3.5 flex items-start gap-3">
-              <div class="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-                <span class="material-symbols-outlined text-[18px]">swap_horiz</span>
-              </div>
-              <div class="flex flex-col min-w-0">
-                <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">WHAT CHANGES</span>
-                <p id="target-scene-what-changes" class="text-xs text-slate-800 font-medium leading-relaxed mt-0.5">
-                  ${currentSceneData.whatChanges || 'No polarity shift tracked yet.'}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <!-- Plain English Synthesis -->
-          <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 flex items-start gap-2.5">
-            <span class="material-symbols-outlined text-blue-600 text-[18px] shrink-0 mt-0.5">movie</span>
-            <p id="target-scene-synthesis" class="text-xs text-slate-700 leading-relaxed">
-              ${currentSceneData.synthesis || 'Select or author scenes in the Screenplay Editor to view live scene synthesis.'}
-            </p>
-          </div>
-        </section>
-      `;
-
+      return renderUnsupportedPanel('Cinema & Visual Aesthetic Analysis', 'Subjective camera/visual intentionality scoring requires specialized commercial vision/language models.');
     default:
       return '';
   }
 }
 
 export function renderIndividualAnalysisScreen(type = 'pacing', from = null, returnScriptId = null) {
-  const detail = { ...vectorDetails[type] || vectorDetails.pacing };
-  
-  // Detect if navigated from Editor
+  const baseDetail = vectorDetails[type] || vectorDetails.pacing;
+  const detail = { ...baseDetail };
+
   const storedReturn = sessionStorage.getItem('scriptora_prod_return');
   let urlParams;
   try {
@@ -1088,7 +838,6 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
   const isFromEditor = from === 'editor' || urlParams.get('from') === 'editor' || Boolean(storedReturn);
   const targetScriptId = returnScriptId || urlParams.get('scriptId') || (storedReturn ? storedReturn.replace('/editor/', '') : null) || store.state.selectedScriptId || store.state.scripts[0]?.id || null;
   const editorReturnUrl = targetScriptId ? `/editor/${targetScriptId}` : '/workspace';
-
   const scriptId = targetScriptId;
   const script = store.state.scripts.find(s => s.id === scriptId) || store.state.activeScript || (scriptId ? {
     id: scriptId,
@@ -1117,51 +866,50 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
     `;
   }
 
-  const screenplay = getScreenplayData(scriptId);
-  const availableScenes = getAvailableScenes(screenplay, scriptId);
-  const availableChars = getAvailableCharacters(screenplay);
+  const screenplay = resolveScreenplaySync(scriptId);
+  const analysis = resolveAnalysisSync(script, screenplay);
+  const extraction = resolveProductionExtractionSync(screenplay, scriptId);
+  const availableScenes = getAvailableScenes(screenplay);
+  const availableChars = getAvailableCharacters(screenplay, analysis);
 
   const selectedSceneNum = Number(store.state.currentSceneId || availableScenes[0]?.number || 1);
-  const selectedCharName = availableChars[0]?.name || 'Protagonist';
+  const selectedCharName = availableChars[0]?.name || '';
 
-  const currentSceneData = getSceneDetails(selectedSceneNum, availableScenes);
-  const currentCharData = getCharacterDetails(selectedCharName, screenplay);
+  const currentSceneData = getSceneDetails(selectedSceneNum, availableScenes, analysis);
+  const currentCharData = getCharacterDetails(selectedCharName, screenplay, analysis);
 
-  if (type === 'scene') {
-    detail.desc = `Micro-structure of Scene ${currentSceneData.number}: Objective, obstacle, polarity change.`;
-    detail.findings = currentSceneData.findings || detail.findings;
-  } else if (type === 'character-arc') {
-    detail.findings = currentCharData.findings || detail.findings;
-  }
-
-  const screenplayContext = {
-    availableScenes,
-    currentSceneData,
-    availableChars,
-    currentCharData
+  const scoreKeyMap = {
+    pacing: 'pacing',
+    dialogue: 'dialogue',
+    emotion: 'emotion',
+    'character-arc': 'characterArc',
+    continuity: 'continuity',
+    'story-structure': 'storyStructure',
+    theme: 'theme',
+    cinema: 'cinema',
+    formatting: 'formatting',
+    production: 'production'
   };
+  const hasContent = (analysis?.summary?.wordCount || 0) > 0;
+  const rawScore = type === 'scene'
+    ? (availableScenes.length > 0 ? 100 : 0)
+    : (scoreKeyMap[type] ? analysis?.scores?.[scoreKeyMap[type]] : null);
+  const displayScore = rawScore === null ? 'N/A' : (hasContent ? rawScore : 0);
+
+  detail.findings = buildVectorFindings(type, analysis, extraction, currentSceneData, currentCharData);
 
   const fromParamClean = from || urlParams.get('from');
   let backUrl = '/intelligence/analysis';
-  let backText = 'Back to Vectors';
-  if (isFromEditor) {
-    backUrl = editorReturnUrl;
-    backText = 'Back to Editor';
-  } else if (fromParamClean === 'dashboard' || fromParamClean === '/intelligence/dashboard' || fromParamClean?.includes('/intelligence/dashboard')) {
-    backUrl = '/intelligence/dashboard';
-    backText = 'Back to Dashboard';
-  } else if (fromParamClean && fromParamClean.startsWith('/')) {
-    backUrl = fromParamClean;
-    backText = 'Back';
-  }
+  if (isFromEditor) backUrl = editorReturnUrl;
+  else if (fromParamClean === 'dashboard' || fromParamClean?.includes('/intelligence/dashboard')) backUrl = '/intelligence/dashboard';
+  else if (fromParamClean && fromParamClean.startsWith('/')) backUrl = fromParamClean;
 
   return `
     ${renderHeader(isFromEditor ? 'Editor' : 'Intelligence', detail.title)}
 
     <main class="flex-1 flex flex-col relative w-full pt-16 pb-20 bg-surface">
       <div class="flex flex-col w-full max-w-2xl mx-auto px-4 pt-2.5 pb-8 space-y-4 fade-in">
-        
-        <!-- Section Header with Back Navigation -->
+
         <div class="flex items-center justify-between gap-3">
           <div class="flex items-center gap-2.5 min-w-0">
             <button id="analysis-back-btn" data-scriptora-back="true" data-back-fallback="${backUrl}" class="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 hover:text-slate-900 transition-colors flex items-center justify-center shrink-0 cursor-pointer" aria-label="Back" title="Back">
@@ -1172,75 +920,61 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
                 <span class="material-symbols-outlined text-blue-600 text-[18px] shrink-0">${detail.icon}</span>
                 <h1 class="font-heading text-lg sm:text-xl font-bold text-slate-900 tracking-tight truncate">${detail.title}</h1>
               </div>
-              <p id="analysis-header-desc" class="text-xs text-slate-500 mt-0.5 truncate">${detail.desc}</p>
+              <p id="analysis-header-desc" class="text-xs text-slate-500 mt-0.5 truncate">${escapeHtml(detail.desc)}</p>
             </div>
           </div>
-          <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 border border-blue-100 text-blue-700 shrink-0">
-            <span class="w-1.5 h-1.5 rounded-full bg-blue-600"></span>
-            <span class="text-xs font-medium truncate max-w-[140px]">${script.title}</span>
-          </div>
+          <span class="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold shrink-0">${escapeHtml(detail.badge)}</span>
         </div>
 
-        <!-- 2. AI QUERY BOX with Suggestion Pills -->
         <div class="flex flex-col gap-2">
           <div class="relative flex items-center bg-white border border-slate-200 rounded-xl px-3 py-2 shadow-xs focus-within:border-blue-600 transition-colors">
-            <span class="material-symbols-outlined text-[18px] text-blue-600 mr-2 shrink-0">auto_awesome</span>
-            <input id="vector-ai-input" class="w-full bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none" placeholder="Ask about this vector..." type="text">
+            <span class="material-symbols-outlined text-[18px] text-blue-600 mr-2 shrink-0">query_stats</span>
+            <input id="vector-ai-input" class="w-full bg-transparent text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none" placeholder="Ask about this vector's measured telemetry..." type="text">
             <button id="vector-ai-submit" class="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0 hover:bg-blue-700 active:scale-95 transition-all ml-1">
               <span class="material-symbols-outlined text-[16px]">arrow_forward</span>
             </button>
           </div>
-
           <div class="flex items-center gap-2 overflow-x-auto scrollbar-none py-1">
-            ${detail.questions.map(q => `
-              <button type="button" class="query-pill shrink-0 px-3 py-1.5 rounded-full bg-white border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 transition-colors shadow-xs active:scale-95" data-query="${q}">
-                ${q}
-              </button>
-            `).join('')}
+            ${detail.questions.map(q => `<button type="button" class="query-pill shrink-0 px-3 py-1.5 rounded-full bg-white border border-slate-200 text-xs text-slate-700 hover:bg-slate-50 transition-colors shadow-xs" data-query="${escapeHtml(q)}">${escapeHtml(q)}</button>`).join('')}
           </div>
-
-          <!-- AI Answer Box -->
-          <div id="vector-ai-answer" class="hidden bg-white border border-blue-100 rounded-xl p-3 text-xs text-slate-700 shadow-xs leading-relaxed"></div>
+          <div id="vector-ai-answer" class="hidden bg-white border border-blue-100 rounded-xl p-3 text-xs text-slate-700 shadow-xs leading-relaxed whitespace-pre-wrap"></div>
         </div>
 
-        <!-- 3. SCORE CARD (SINGLE CANONICAL SCORE PRESENTATION) -->
-        <div class="bg-white rounded-2xl py-4 px-6 shadow-xs border border-slate-200/80 flex items-center justify-center">
+        <div class="bg-white rounded-2xl py-4 px-6 shadow-xs border border-slate-200/80 flex items-center justify-between">
           <div class="flex items-baseline gap-1.5">
-            <span class="font-heading font-extrabold text-3xl sm:text-4xl text-blue-600 tracking-tight">${detail.score}</span>
-            <span class="text-xs font-semibold text-slate-400">/ 100 Index</span>
+            <span class="font-heading font-extrabold text-3xl sm:text-4xl ${displayScore === 'N/A' ? 'text-slate-400' : 'text-blue-600'} tracking-tight">${displayScore}</span>
+            <span class="text-xs font-semibold text-slate-400">${displayScore === 'N/A' ? 'Not Supported Yet' : '/ 100 Telemetry Index'}</span>
           </div>
+          <span class="text-[11px] font-mono text-slate-400">${escapeHtml(script.title)} · ${analysis?.summary?.wordCount || 0}w</span>
         </div>
 
-        <!-- 4. MAIN ANALYSIS VISUAL / CONTENT (MANDATORY & RESTORED) -->
-        ${renderMainVisualContent(type, script, screenplayContext)}
+        ${renderMainVisualContent(type, analysis, extraction, { availableScenes, currentSceneData, availableChars, currentCharData })}
 
-        <!-- 5. IMPORTANT FINDINGS (KEY SCENE FINDINGS) -->
         <div class="flex flex-col gap-3" id="analysis-findings-container">
           <div class="flex items-center justify-between">
-            <span class="text-xs font-bold uppercase tracking-wider text-slate-500 font-heading">Key Scene Findings</span>
-            <span id="findings-count-tag" class="text-[11px] text-slate-400 font-medium">${detail.findings.length} findings tracked</span>
+            <span class="text-xs font-bold uppercase tracking-wider text-slate-500 font-heading">Tracked Evidence &amp; Findings</span>
+            <span id="findings-count-tag" class="text-[11px] text-slate-400 font-medium">${detail.findings.length} items</span>
           </div>
-
           <div id="findings-list" class="flex flex-col gap-3">
-            ${detail.findings.map(f => `
-              <div class="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs flex flex-col gap-2.5">
-                <div class="flex items-center justify-between">
-                  <span class="text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${f.scene}</span>
-                  <span class="text-[11px] font-medium text-slate-400">${f.act}</span>
-                </div>
-                <div class="flex flex-col">
-                  <h3 class="text-xs sm:text-sm font-bold text-slate-900">${f.title}</h3>
-                  <p class="text-xs text-slate-600 mt-1 leading-relaxed">${f.desc}</p>
-                </div>
-                <div class="pt-2 flex justify-end border-t border-slate-100">
-                  <!-- 6. OPEN IN EDITOR BUTTON -->
-                  <button type="button" class="btn-open-editor-scene px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-medium text-xs flex items-center gap-1.5 shadow-xs transition-all" data-scene="${f.targetScene}">
-                    <span class="material-symbols-outlined text-[15px]">edit_note</span>
-                    <span>Open in Editor (Scene ${f.targetScene})</span>
-                  </button>
-                </div>
-              </div>
-            `).join('')}
+            ${detail.findings.length === 0
+              ? `<div class="bg-white rounded-xl p-4 border border-slate-200/80 text-xs text-slate-500">No issues or tracked items recorded for this vector.</div>`
+              : detail.findings.map(f => `
+                <div class="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs flex flex-col gap-2.5">
+                  <div class="flex items-center justify-between">
+                    <span class="text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${escapeHtml(f.scene)}</span>
+                    <span class="text-[11px] font-medium text-slate-400">${escapeHtml(f.tag)}</span>
+                  </div>
+                  <div class="flex flex-col">
+                    <h3 class="text-xs sm:text-sm font-bold text-slate-900">${escapeHtml(f.title)}</h3>
+                    <p class="text-xs text-slate-600 mt-1 leading-relaxed">${escapeHtml(f.desc)}</p>
+                  </div>
+                  <div class="pt-2 flex justify-end border-t border-slate-100">
+                    <button type="button" class="btn-open-editor-scene px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-medium text-xs flex items-center gap-1.5 shadow-xs transition-all" data-scene="${f.targetScene}">
+                      <span class="material-symbols-outlined text-[15px]">edit_note</span>
+                      <span>Open in Editor (Scene ${f.targetScene})</span>
+                    </button>
+                  </div>
+                </div>`).join('')}
           </div>
         </div>
 
@@ -1266,36 +1000,37 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
   const scriptId = targetScriptId;
   const fallbackBackUrl = isFromEditor ? editorReturnUrl : (from === 'dashboard' ? '/intelligence/dashboard' : '/intelligence/analysis');
 
-  const screenplay = getScreenplayData(scriptId);
-  const availableScenes = getAvailableScenes(screenplay, scriptId);
+  if (scriptId && !resolveScreenplaySync(scriptId)) {
+    api.getScreenplay(scriptId).then(sp => {
+      if (sp && Array.isArray(sp.scenes)) {
+        store.setState({ screenplay: sp });
+        navigate(`/intelligence/analysis/${type}`, true);
+      }
+    }).catch(() => {});
+  }
 
-  // Dedicated back button handling
+  const script = store.state.scripts?.find(s => s.id === scriptId) || null;
+  const screenplay = resolveScreenplaySync(scriptId);
+  const analysis = resolveAnalysisSync(script, screenplay);
+  const availableScenes = getAvailableScenes(screenplay);
+
   const backBtn = document.getElementById('analysis-back-btn');
   if (backBtn) {
     backBtn.onclick = (e) => {
       e.preventDefault();
-      if (isFromEditor) {
-        sessionStorage.removeItem('scriptora_prod_return');
-      }
+      if (isFromEditor) sessionStorage.removeItem('scriptora_prod_return');
       const targetBack = backBtn.getAttribute('data-back-fallback') || fallbackBackUrl;
-      if (window.scriptoraRouter) {
-        window.scriptoraRouter.back(targetBack);
-      } else {
-        navigate(targetBack);
-      }
+      if (window.scriptoraRouter) window.scriptoraRouter.back(targetBack);
+      else navigate(targetBack);
     };
   }
 
   function bindEditorButtons() {
     document.querySelectorAll('.btn-open-editor-scene').forEach(btn => {
       btn.onclick = () => {
-        if (!scriptId) {
-          navigate('/workspace');
-          return;
-        }
+        if (!scriptId) return navigate('/workspace');
         const sceneNum = btn.getAttribute('data-scene');
         store.setState({ currentSceneId: Number(sceneNum) });
-        showToast(`Jumping to Scene ${sceneNum} in Editor`);
         navigate(`/editor/${scriptId}?scene=${sceneNum}`);
       };
     });
@@ -1305,117 +1040,67 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
   function renderFindingsList(findings) {
     const findingsContainer = document.getElementById('findings-list');
     const countTag = document.getElementById('findings-count-tag');
-    if (countTag) countTag.textContent = `${findings.length} findings tracked`;
+    if (countTag) countTag.textContent = `${findings.length} items`;
     if (!findingsContainer) return;
-
-    findingsContainer.innerHTML = findings.map(f => `
-      <div class="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs flex flex-col gap-2.5">
-        <div class="flex items-center justify-between">
-          <span class="text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${f.scene}</span>
-          <span class="text-[11px] font-medium text-slate-400">${f.act}</span>
+    findingsContainer.innerHTML = findings.length === 0
+      ? '<div class="bg-white rounded-xl p-4 border border-slate-200/80 text-xs text-slate-500">No items recorded.</div>'
+      : findings.map(f => `
+        <div class="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs flex flex-col gap-2.5">
+          <div class="flex items-center justify-between">
+            <span class="text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${escapeHtml(f.scene)}</span>
+            <span class="text-[11px] font-medium text-slate-400">${escapeHtml(f.tag)}</span>
+          </div>
+          <div class="flex flex-col">
+            <h3 class="text-xs sm:text-sm font-bold text-slate-900">${escapeHtml(f.title)}</h3>
+            <p class="text-xs text-slate-600 mt-1 leading-relaxed">${escapeHtml(f.desc)}</p>
+          </div>
+          <div class="pt-2 flex justify-end border-t border-slate-100">
+            <button type="button" class="btn-open-editor-scene px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-xs flex items-center gap-1.5" data-scene="${f.targetScene}">
+              <span class="material-symbols-outlined text-[15px]">edit_note</span>
+              <span>Open in Editor (Scene ${f.targetScene})</span>
+            </button>
+          </div>
         </div>
-        <div class="flex flex-col">
-          <h3 class="text-xs sm:text-sm font-bold text-slate-900">${f.title}</h3>
-          <p class="text-xs text-slate-600 mt-1 leading-relaxed">${f.desc}</p>
-        </div>
-        <div class="pt-2 flex justify-end border-t border-slate-100">
-          <button type="button" class="btn-open-editor-scene px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-medium text-xs flex items-center gap-1.5 shadow-xs transition-all" data-scene="${f.targetScene}">
-            <span class="material-symbols-outlined text-[15px]">edit_note</span>
-            <span>Open in Editor (Scene ${f.targetScene})</span>
-          </button>
-        </div>
-      </div>
-    `).join('');
-
+      `).join('');
     bindEditorButtons();
   }
 
-  // Scene Selector Dropdown (Item 3)
   const sceneSelector = document.getElementById('analysis-scene-selector');
   if (sceneSelector) {
     sceneSelector.onchange = (e) => {
       const num = parseInt(e.target.value, 10);
       store.setState({ currentSceneId: num });
-      const scData = getSceneDetails(num, availableScenes);
-
-      const metaEl = document.getElementById('target-scene-meta');
-      const headingEl = document.getElementById('target-scene-heading');
-      const purposeEl = document.getElementById('target-scene-purpose');
-      const conflictEl = document.getElementById('target-scene-conflict');
-      const changesEl = document.getElementById('target-scene-what-changes');
-      const synthEl = document.getElementById('target-scene-synthesis');
-      const headerDescEl = document.getElementById('analysis-header-desc');
-
-      if (metaEl) metaEl.textContent = scData.meta;
-      if (headingEl) headingEl.textContent = scData.heading;
-      if (purposeEl) purposeEl.textContent = scData.purpose;
-      if (conflictEl) conflictEl.textContent = scData.conflict;
-      if (changesEl) changesEl.textContent = scData.whatChanges;
-      if (synthEl) synthEl.textContent = scData.synthesis;
-      if (headerDescEl) headerDescEl.textContent = `Micro-structure of Scene ${num}: Objective, obstacle, polarity change.`;
-
+      const scData = getSceneDetails(num, availableScenes, analysis);
+      const setEl = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+      setEl('target-scene-meta', scData.meta);
+      setEl('target-scene-heading', scData.heading);
+      setEl('target-scene-setting', scData.settingFact);
+      setEl('target-scene-composition', scData.compositionFact);
+      setEl('target-scene-cast', scData.castFact);
+      setEl('target-scene-snippet', scData.snippetFact);
       renderFindingsList(scData.findings);
-      showToast(`Analyzing Scene ${num}`);
     };
   }
 
-  // Character Selector Dropdown (Item 4)
   const charSelector = document.getElementById('analysis-char-selector');
   if (charSelector) {
     charSelector.onchange = (e) => {
-      const charName = e.target.value;
-      const charData = getCharacterDetails(charName, screenplay);
-
-      const badgeEl = document.getElementById('char-role-badge');
-      const countEl = document.getElementById('char-scenes-count');
-      const s1Range = document.getElementById('char-step1-range');
-      const s1Tag = document.getElementById('char-step1-tag');
-      const s1Title = document.getElementById('char-step1-title');
-      const s1Desc = document.getElementById('char-step1-desc');
-
-      const s2Range = document.getElementById('char-step2-range');
-      const s2Tag = document.getElementById('char-step2-tag');
-      const s2Title = document.getElementById('char-step2-title');
-      const s2Desc = document.getElementById('char-step2-desc');
-
-      const s3Range = document.getElementById('char-step3-range');
-      const s3Tag = document.getElementById('char-step3-tag');
-      const s3Title = document.getElementById('char-step3-title');
-      const s3Desc = document.getElementById('char-step3-desc');
-
-      const synthEl = document.getElementById('char-synthesis-desc');
-
-      if (badgeEl) badgeEl.textContent = charData.role;
-      if (countEl) countEl.textContent = charData.scenesCount;
-      if (s1Range) s1Range.textContent = charData.step1Range;
-      if (s1Tag) s1Tag.textContent = charData.step1Tag;
-      if (s1Title) s1Title.textContent = charData.step1Title;
-      if (s1Desc) s1Desc.textContent = charData.step1Desc;
-
-      if (s2Range) s2Range.textContent = charData.step2Range;
-      if (s2Tag) s2Tag.textContent = charData.step2Tag;
-      if (s2Title) s2Title.textContent = charData.step2Title;
-      if (s2Desc) s2Desc.textContent = charData.step2Desc;
-
-      if (s3Range) s3Range.textContent = charData.step3Range;
-      if (s3Tag) s3Tag.textContent = charData.step3Tag;
-      if (s3Title) s3Title.textContent = charData.step3Title;
-      if (s3Desc) s3Desc.textContent = charData.step3Desc;
-
-      if (synthEl) synthEl.textContent = charData.synthesis;
-
+      const charData = getCharacterDetails(e.target.value, screenplay, analysis);
+      const setEl = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+      setEl('char-role-badge', charData.role);
+      setEl('char-scenes-count', charData.scenesCount);
+      setEl('char-share-text', charData.shareText);
+      setEl('char-span-text', charData.spanText);
+      setEl('char-avg-words', charData.avgWordsPerBlock);
+      setEl('char-q-summary', charData.qSummary);
+      setEl('char-synthesis-desc', charData.synthesis);
       renderFindingsList(charData.findings);
-      showToast(`Switched active character focus to ${charData.name}`);
     };
   }
 
-  // Scene click targets from graphs/curves
   document.querySelectorAll('[data-jump-scene]').forEach(el => {
     el.onclick = () => {
-      if (!scriptId) {
-        navigate('/workspace');
-        return;
-      }
+      if (!scriptId) return navigate('/workspace');
       const sc = el.getAttribute('data-jump-scene');
       store.setState({ currentSceneId: Number(sc) });
       showToast(`Jumping to Scene ${sc} in Editor`);
@@ -1423,7 +1108,6 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     };
   });
 
-  // AI query in vector
   const input = document.getElementById('vector-ai-input');
   const submit = document.getElementById('vector-ai-submit');
   const answerBox = document.getElementById('vector-ai-answer');
@@ -1431,7 +1115,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
   async function ask(q) {
     if (!q || !answerBox) return;
     answerBox.classList.remove('hidden');
-    answerBox.innerHTML = '<span class="text-slate-400 italic flex items-center gap-1.5"><span class="material-symbols-outlined text-[15px] animate-spin text-blue-600">progress_activity</span>Analyzing narrative beats...</span>';
+    answerBox.textContent = 'Computing deterministic answer...';
     const ans = await api.queryIntelligence(q, scriptId);
     answerBox.textContent = ans;
   }

@@ -10,6 +10,7 @@ import { saveStoryboardBlob } from '../../services/localRepository.js';
 import { exportStoryboardPdf } from '../../services/pdfExport.js';
 import { openModal, closeModal } from '../../utils/popupPosition.js';
 import { buildStoryboardGenerationPrompt } from '../../services/promptBuilder.js';
+import { renderConnectedStepperHtml, revealLoadedContent, triggerCompletionParticles } from '../../utils/microinteractions.js';
 import {
   renderRecycleBinIcon,
   bindRecycleBinSelection,
@@ -2234,6 +2235,8 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
         if (progressView) progressView.classList.remove('hidden');
         if (progressTitle) progressTitle.textContent = 'Generating Shot Frame';
         if (progressStatus) progressStatus.textContent = `Rendering with ${selectedProv.name}...`;
+        const stepperEl = document.getElementById('gen-progress-stepper');
+        if (stepperEl) stepperEl.innerHTML = renderConnectedStepperHtml(['Context', 'Prompt', 'Render', 'Done'], 2);
 
         const shotNum = document.getElementById('input-shot-number')?.value.trim() || '1A';
         const shotTitle = document.getElementById('input-shot-title')?.value.trim() || '';
@@ -3345,9 +3348,15 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
   }
 
   function renderSequenceReviewGrid() {
+    const stepperEl = document.getElementById('gen-progress-stepper');
+    if (stepperEl) stepperEl.innerHTML = renderConnectedStepperHtml(['Context', 'Sequence', 'Render', 'Review'], 3);
     document.getElementById('gen-step-progress')?.classList.add('hidden');
     const previewStep = document.getElementById('gen-step-preview');
-    if (previewStep) previewStep.classList.remove('hidden');
+    if (previewStep) {
+      previewStep.classList.remove('hidden');
+      revealLoadedContent(previewStep);
+      triggerCompletionParticles(previewStep);
+    }
 
     const countLabel = document.getElementById('gen-preview-count-label');
     if (countLabel) countLabel.textContent = `${proposedSequenceShots.length} Shots Proposed`;
@@ -3848,6 +3857,7 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
       const sb = await api.getStoryboard(scriptId, currentSceneId);
       if (reqGen !== sbLoadGeneration || modSignal?.aborted || !viewContainer.isConnected) return;
       currentStoryboard = sb;
+      revealLoadedContent(viewContainer);
     } catch (err) {
       if (reqGen !== sbLoadGeneration || err?.isAborted || modSignal?.aborted || !viewContainer.isConnected) return;
       console.error(err);
