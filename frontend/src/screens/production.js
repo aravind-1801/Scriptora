@@ -35,7 +35,7 @@ export function renderProductionScreen(fromParam = null, scriptParam = null) {
 
     <!-- Main Workspace Container -->
     <main class="flex-1 flex flex-col relative w-full pt-16 pb-20 bg-surface">
-      <div class="flex flex-col w-full max-w-2xl mx-auto px-4 pt-3 pb-8 space-y-3.5 fade-in">
+      <div class="scriptora-container pt-3 pb-8 space-y-3.5 fade-in">
         
         <!-- Page Title Header (Matches Workspace: Bold title + muted subtitle, no back button) -->
         <div class="flex items-center justify-between gap-3 py-1">
@@ -99,12 +99,12 @@ export function renderProductionScreen(fromParam = null, scriptParam = null) {
           </section>
         `}
 
-        <!-- Production Tools Grid (Consistent 2-column on wider, naturally stacked on mobile) -->
+        <!-- Production Tools Grid (4-col mobile -> 8-col tablet 2-up -> 12-col desktop 3-up) -->
         <section class="flex flex-col gap-2.5">
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div class="scriptora-grid">
             
             <!-- Tool 1: Script Breakdown -->
-            <div class="tool-card bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-xs hover:border-slate-300 hover:shadow-sm transition-all flex flex-col justify-between cursor-pointer group" data-tool="script-breakdown">
+            <div class="tool-card span-third bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-xs hover:border-slate-300 hover:shadow-sm transition-all flex flex-col justify-between cursor-pointer group" data-tool="script-breakdown">
               <div>
                 <div class="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition-colors mb-2.5">
                   <span class="material-symbols-outlined text-[18px]">dataset</span>
@@ -119,7 +119,7 @@ export function renderProductionScreen(fromParam = null, scriptParam = null) {
             </div>
 
             <!-- Tool 2: Shooting Schedule -->
-            <div class="tool-card bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-xs hover:border-slate-300 hover:shadow-sm transition-all flex flex-col justify-between cursor-pointer group" data-tool="shooting-schedule">
+            <div class="tool-card span-third bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-xs hover:border-slate-300 hover:shadow-sm transition-all flex flex-col justify-between cursor-pointer group" data-tool="shooting-schedule">
               <div>
                 <div class="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition-colors mb-2.5">
                   <span class="material-symbols-outlined text-[18px]">calendar_view_week</span>
@@ -134,7 +134,7 @@ export function renderProductionScreen(fromParam = null, scriptParam = null) {
             </div>
 
             <!-- Tool 3: Storyboard Studio -->
-            <div class="tool-card bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-xs hover:border-slate-300 hover:shadow-sm transition-all flex flex-col justify-between cursor-pointer group" data-tool="storyboard-studio">
+            <div class="tool-card span-third bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-xs hover:border-slate-300 hover:shadow-sm transition-all flex flex-col justify-between cursor-pointer group" data-tool="storyboard-studio">
               <div>
                 <div class="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition-colors mb-2.5">
                   <span class="material-symbols-outlined text-[18px]">art_track</span>
@@ -149,7 +149,7 @@ export function renderProductionScreen(fromParam = null, scriptParam = null) {
             </div>
 
             <!-- Tool 4: Call Sheets -->
-            <div class="tool-card bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-xs hover:border-slate-300 hover:shadow-sm transition-all flex flex-col justify-between cursor-pointer group" data-tool="call-sheets">
+            <div class="tool-card span-third bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-xs hover:border-slate-300 hover:shadow-sm transition-all flex flex-col justify-between cursor-pointer group" data-tool="call-sheets">
               <div>
                 <div class="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition-colors mb-2.5">
                   <span class="material-symbols-outlined text-[18px]">assignment</span>
@@ -164,7 +164,7 @@ export function renderProductionScreen(fromParam = null, scriptParam = null) {
             </div>
 
             <!-- Tool 5: Dialogue Sheets & Actor Sides -->
-            <div class="tool-card bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-xs hover:border-slate-300 hover:shadow-sm transition-all flex flex-col justify-between cursor-pointer group" data-tool="dialogue-sheets">
+            <div class="tool-card span-third bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-xs hover:border-slate-300 hover:shadow-sm transition-all flex flex-col justify-between cursor-pointer group" data-tool="dialogue-sheets">
               <div>
                 <div class="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition-colors mb-2.5">
                   <span class="material-symbols-outlined text-[18px]">record_voice_over</span>
@@ -179,7 +179,7 @@ export function renderProductionScreen(fromParam = null, scriptParam = null) {
             </div>
 
             <!-- Tool 6: Beat Sheets & Index Cards -->
-            <div class="tool-card bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-xs hover:border-slate-300 hover:shadow-sm transition-all flex flex-col justify-between cursor-pointer group" data-tool="beat-planning" tabindex="0" role="button">
+            <div class="tool-card span-third bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-xs hover:border-slate-300 hover:shadow-sm transition-all flex flex-col justify-between cursor-pointer group" data-tool="beat-planning" tabindex="0" role="button">
               <div>
                 <div class="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition-colors mb-2.5">
                   <span class="material-symbols-outlined text-[18px]">view_kanban</span>

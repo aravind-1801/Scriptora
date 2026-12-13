@@ -70,10 +70,10 @@ export function renderIntelligenceDashboardScreen() {
     ${renderHeader('Intelligence', 'Script Analysis')}
 
     <main class="flex-1 flex flex-col relative w-full pt-16 pb-24 bg-surface">
-      <div class="flex flex-col w-full max-w-2xl mx-auto px-4 pt-2.5 pb-8 space-y-4 fade-in">
+      <div class="scriptora-container pt-2.5 pb-8 space-y-4 fade-in">
 
         <!-- Section Title & Telemetry Header -->
-        <div class="flex items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2.5 min-w-0">
             <button id="intelligence-dashboard-back-btn" data-scriptora-back="true" data-back-fallback="/intelligence/context" class="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 hover:text-slate-900 transition-colors flex items-center justify-center shrink-0 cursor-pointer" aria-label="Back" title="Back">
               <span class="material-symbols-outlined text-[18px]">arrow_back</span>
@@ -99,13 +99,13 @@ export function renderIntelligenceDashboardScreen() {
               <span class="material-symbols-outlined text-[15px] text-slate-400">unfold_more</span>
             </button>
           </div>
-          <div class="mt-2">
-            <h2 class="text-lg font-bold text-slate-900 font-heading">${script.title}</h2>
-            <p class="text-xs text-slate-500 mt-0.5" id="dash-script-meta">${script.draft || 'Draft 1.0'} · ${script.format || 'Feature'} · ${analysis?.script?.pages || script.pages || 1} pages · ${summary.scenesCount || 0} scenes · ${summary.wordCount || 0} words</p>
+          <div class="mt-2 min-w-0">
+            <h2 class="text-lg font-bold text-slate-900 font-heading break-words">${script.title}</h2>
+            <p class="text-xs text-slate-500 mt-0.5 break-words" id="dash-script-meta">${script.draft || 'Draft 1.0'} · ${script.format || 'Feature'} · ${analysis?.script?.pages || script.pages || 1} pages · ${summary.scenesCount || 0} scenes · ${summary.wordCount || 0} words</p>
           </div>
 
           <!-- Measured Screenplay Facts Strip -->
-          <div class="grid grid-cols-4 gap-2 mt-3 pt-3 border-t border-slate-200/70 text-center" id="dash-measured-facts">
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 mt-3 pt-3 border-t border-slate-200/70 text-center" id="dash-measured-facts">
             <div class="bg-white rounded-xl p-2 border border-slate-200/60">
               <span class="block text-[10px] font-semibold uppercase text-slate-400">Scenes</span>
               <span class="font-mono font-bold text-sm text-slate-900">${metrics.totalScenes || 0}</span>
@@ -135,13 +135,13 @@ export function renderIntelligenceDashboardScreen() {
             </button>
           </div>
 
-          <div class="flex items-center gap-2">
-            <button class="flex-1 py-1.5 px-3 bg-white hover:bg-slate-50 border border-slate-200 active:scale-[0.99] rounded-full text-xs font-medium text-slate-700 flex items-center justify-center gap-1.5 transition-colors shadow-xs" id="btn-gen-logline" type="button">
-              <span class="material-symbols-outlined text-[15px] text-blue-600">description</span>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button class="w-full py-1.5 px-3 bg-white hover:bg-slate-50 border border-slate-200 active:scale-[0.99] rounded-full text-xs font-medium text-slate-700 flex items-center justify-center gap-1.5 transition-colors shadow-xs" id="btn-gen-logline" type="button">
+              <span class="material-symbols-outlined text-[15px] text-blue-600 shrink-0">description</span>
               <span>Factual Logline Brief</span>
             </button>
-            <button class="flex-1 py-1.5 px-3 bg-white hover:bg-slate-50 border border-slate-200 active:scale-[0.99] rounded-full text-xs font-medium text-slate-700 flex items-center justify-center gap-1.5 transition-colors shadow-xs" id="btn-gen-synopsis" type="button">
-              <span class="material-symbols-outlined text-[15px] text-blue-600">summarize</span>
+            <button class="w-full py-1.5 px-3 bg-white hover:bg-slate-50 border border-slate-200 active:scale-[0.99] rounded-full text-xs font-medium text-slate-700 flex items-center justify-center gap-1.5 transition-colors shadow-xs" id="btn-gen-synopsis" type="button">
+              <span class="material-symbols-outlined text-[15px] text-blue-600 shrink-0">summarize</span>
               <span>Scene Sequence Summary</span>
             </button>
           </div>
@@ -205,8 +205,8 @@ export function renderIntelligenceDashboardScreen() {
               const isUnsupported = m.score === null;
               const widthPct = isUnsupported ? 0 : Math.min(100, Math.max(0, Number(m.score) || 0));
               return `
-                <a href="/intelligence/analysis/${m.key}?from=/intelligence/dashboard" class="py-2.5 px-2 -mx-2 rounded-xl flex items-center justify-between gap-2.5 hover:bg-slate-50 transition-colors no-underline group cursor-pointer">
-                  <div class="flex items-center gap-2 w-40 shrink-0">
+                <a href="/intelligence/analysis/${m.key}?from=/intelligence/dashboard" class="py-2.5 px-1 sm:px-2 sm:-mx-2 rounded-xl flex items-center justify-between gap-2 sm:gap-2.5 hover:bg-slate-50 transition-colors no-underline group cursor-pointer">
+                  <div class="flex items-center gap-2 w-32 sm:w-40 shrink-0">
                     <span class="material-symbols-outlined text-[17px] text-slate-400 group-hover:text-blue-600 transition-colors">${m.icon}</span>
                     <span class="text-xs sm:text-sm font-medium text-slate-700 group-hover:text-slate-900 transition-colors truncate">${m.name}</span>
                   </div>
@@ -214,18 +214,18 @@ export function renderIntelligenceDashboardScreen() {
                   <div class="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
                     <div class="h-full ${isUnsupported ? 'bg-slate-200' : 'bg-blue-600'} rounded-full" style="width: ${widthPct}%;"></div>
                   </div>
-                  <span class="text-xs sm:text-sm font-bold ${isUnsupported ? 'text-slate-400' : 'text-slate-900'} w-10 text-right font-mono">${isUnsupported ? 'N/A' : m.score}</span>
+                  <span class="text-xs sm:text-sm font-bold ${isUnsupported ? 'text-slate-400' : 'text-slate-900'} w-8 sm:w-10 shrink-0 text-right font-mono">${isUnsupported ? 'N/A' : m.score}</span>
                 </a>
               `;
             }).join('')}
           </div>
 
-          <a href="/intelligence/analysis" class="pt-2 pb-1 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600 hover:text-slate-900 transition-colors no-underline">
-            <div class="flex items-center gap-1.5">
-              <span class="material-symbols-outlined text-[16px] text-blue-600">insights</span>
-              <span class="font-medium">${hasContent ? `Inspect all ${summary.lintFindingsCount || 0} lint &amp; telemetry breakdowns` : 'Inspect individual telemetry views'}</span>
+          <a href="/intelligence/analysis" class="pt-2 pb-1 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-600 hover:text-slate-900 transition-colors no-underline">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span class="material-symbols-outlined text-[16px] text-blue-600 shrink-0">insights</span>
+              <span class="font-medium truncate">${hasContent ? `Inspect all ${summary.lintFindingsCount || 0} lint &amp; telemetry breakdowns` : 'Inspect individual telemetry views'}</span>
             </div>
-            <span class="material-symbols-outlined text-[16px] text-slate-400">chevron_right</span>
+            <span class="material-symbols-outlined text-[16px] text-slate-400 shrink-0">chevron_right</span>
           </a>
         </div>
 

@@ -176,13 +176,13 @@ try {
   });
 
   await cdp.send('Page.navigate', { url: `http://127.0.0.1:${FRONTEND_PORT}/#/auth` });
-  await cdp.waitFor('document.readyState === "complete"');
+  await cdp.waitFor('document.readyState !== "loading"', 15000);
   await cdp.eval(`
     localStorage.setItem('scriptora_auth_token', ${JSON.stringify(userObj.token)});
     localStorage.setItem('scriptora_user', ${JSON.stringify(JSON.stringify(userObj))});
   `);
   await cdp.send('Page.navigate', { url: `http://127.0.0.1:${FRONTEND_PORT}/Scriptora/workspace` });
-  await cdp.waitFor(`document.readyState === "complete" && Boolean(window.scriptoraRouter)`);
+  await cdp.waitFor(`Boolean(window.scriptoraRouter)`, 15000);
 
   const routes = [
     { label: 'Workspace', path: '/workspace' },
@@ -280,6 +280,26 @@ try {
      navAfter.activeKey === 'production' && navAfter.visibleLabels.join(',') === 'production' &&
      navBefore.navH === navAfter.navH,
      'Bottom nav hides inactive labels, reveals only active label, and preserves exact height', JSON.stringify({ navBefore, navAfter }));
+
+  // Progressive breakpoint checks around content-driven 680px & 1080px thresholds
+  const progressiveWidths = [
+    { w: 480, expectedCols: '4' },
+    { w: 679, expectedCols: '4' },
+    { w: 680, expectedCols: '8' },
+    { w: 1079, expectedCols: '8' },
+    { w: 1080, expectedCols: '12' }
+  ];
+  for (const pw of progressiveWidths) {
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: pw.w, height: 800, deviceScaleFactor: 1, mobile: pw.w < 768 });
+    await cdp.eval(`window.scriptoraRouter.navigate('/workspace', true);`);
+    await sleep(100);
+    const gridInfo = await cdp.eval(`(() => ({
+      cols: getComputedStyle(document.documentElement).getPropertyValue('--grid-cols').trim(),
+      overflow: document.documentElement.scrollWidth > window.innerWidth + 1
+    }))()`);
+    ok(gridInfo.cols === pw.expectedCols && !gridInfo.overflow,
+      `Progressive width ${pw.w}px activates ${pw.expectedCols}-column grid with zero overflow`, JSON.stringify(gridInfo));
+  }
 
   const runtimeErrors = cdp.events.filter(e => e.method === 'Runtime.exceptionThrown');
   ok(runtimeErrors.length === 0, 'Zero uncaught runtime exceptions across full responsive matrix');

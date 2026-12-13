@@ -94,6 +94,70 @@ html.dark {
   will-change: opacity;
 }
 
+/* ==========================================================================
+   Content-Driven Three-Tier Responsive Grid System
+   - Mobile (<680px): 4-col, 16px margins, single-column stack
+   - Tablet (>=680px): 8-col, 24px margins, side-by-side 2-up / list-detail
+   - Desktop (>=1080px): 12-col, readable max-width (1120px)
+   ========================================================================== */
+:root {
+  --grid-cols: 4;
+  --page-gutter: 16px;
+  --grid-gap: 16px;
+  --content-max: 1120px;
+}
+
+.scriptora-container {
+  width: 100%;
+  max-width: var(--content-max);
+  margin-inline: auto;
+  padding-inline: var(--page-gutter);
+  box-sizing: border-box;
+}
+
+.scriptora-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--grid-cols), minmax(0, 1fr));
+  gap: var(--grid-gap);
+  align-items: start;
+}
+
+.scriptora-grid > * {
+  min-width: 0;
+}
+
+.span-full,
+.span-main,
+.span-aside,
+.span-half,
+.span-third {
+  grid-column: 1 / -1;
+}
+
+@media (min-width: 680px) {
+  :root {
+    --grid-cols: 8;
+    --page-gutter: 24px;
+    --grid-gap: 18px;
+  }
+  .span-half { grid-column: span 4; }
+  .span-third { grid-column: span 4; }
+  .span-main { grid-column: span 8; }
+  .span-aside { grid-column: span 8; }
+}
+
+@media (min-width: 1080px) {
+  :root {
+    --grid-cols: 12;
+    --page-gutter: 32px;
+    --grid-gap: 20px;
+  }
+  .span-half { grid-column: span 6; }
+  .span-third { grid-column: span 4; }
+  .span-main { grid-column: span 7; }
+  .span-aside { grid-column: span 5; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .fade-in, *, *::before, *::after {
     animation-duration: 0.01ms !important;
@@ -1149,6 +1213,70 @@ html:not(.dark) .scriptora-otp-box {
   margin-top: 2px;
   opacity: 1;
   transform: translateY(0);
+}
+
+/* ==========================================================================
+   Content-Driven Three-Tier Responsive Grid System
+   - Mobile (<680px): 4-col, 16px margins, single-column stack
+   - Tablet (>=680px): 8-col, 24px margins, side-by-side 2-up / list-detail
+   - Desktop (>=1080px): 12-col, readable max-width (1120px)
+   ========================================================================== */
+:root {
+  --grid-cols: 4;
+  --page-gutter: 16px;
+  --grid-gap: 16px;
+  --content-max: 1120px;
+}
+
+.scriptora-container {
+  width: 100%;
+  max-width: var(--content-max);
+  margin-inline: auto;
+  padding-inline: var(--page-gutter);
+  box-sizing: border-box;
+}
+
+.scriptora-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--grid-cols), minmax(0, 1fr));
+  gap: var(--grid-gap);
+  align-items: start;
+}
+
+.scriptora-grid > * {
+  min-width: 0;
+}
+
+.span-full,
+.span-main,
+.span-aside,
+.span-half,
+.span-third {
+  grid-column: 1 / -1;
+}
+
+@media (min-width: 680px) {
+  :root {
+    --grid-cols: 8;
+    --page-gutter: 24px;
+    --grid-gap: 18px;
+  }
+  .span-half { grid-column: span 4; }
+  .span-third { grid-column: span 4; }
+  .span-main { grid-column: span 8; }
+  .span-aside { grid-column: span 8; }
+}
+
+@media (min-width: 1080px) {
+  :root {
+    --grid-cols: 12;
+    --page-gutter: 32px;
+    --grid-gap: 20px;
+  }
+  .span-half { grid-column: span 6; }
+  .span-third { grid-column: span 4; }
+  .span-main { grid-column: span 7; }
+  .span-aside { grid-column: span 5; }
 }
 
 @media (prefers-reduced-motion: reduce) {

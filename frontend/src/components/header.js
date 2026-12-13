@@ -136,7 +136,7 @@ export function renderHeader(sectionTitle = 'Workspace', subtitle = 'Your writin
   return `
     <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[100] focus:px-3 focus:py-2 focus:rounded-lg focus:bg-blue-600 focus:text-white focus:text-xs focus:font-semibold focus:shadow-md">Skip to main content</a>
     <header class="fixed top-0 left-0 right-0 w-full z-40 pt-safe bg-surface/90 backdrop-blur-xl shadow-[0_1px_8px_rgba(0,0,0,0.03)] border-b border-surface-container-high/60 select-none" data-global-header="true">
-      <div class="h-14 px-4 flex items-center justify-between max-w-2xl mx-auto">
+      <div class="h-14 px-4 sm:px-6 lg:px-8 flex items-center justify-between max-w-[1120px] mx-auto">
         <a href="/workspace" class="flex items-center gap-2.5 min-w-0 no-underline text-inherit cursor-pointer active:opacity-80 transition-opacity">
           <img src="${LOGO_URL}" onerror="this.onerror=null; this.src='./assets/scriptora-logo.png';" alt="Scriptora" class="w-8 h-8 object-contain shrink-0" />
           <div class="flex flex-col min-w-0 leading-tight">

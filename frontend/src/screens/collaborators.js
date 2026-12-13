@@ -50,7 +50,7 @@ export function renderCollaboratorsScreen(fromParam = null, scriptParam = null) 
     ${renderHeader('Profile', 'Collaborators')}
 
     <main class="flex-1 flex flex-col relative w-full pt-16 pb-24 bg-surface">
-      <div class="flex flex-col w-full max-w-lg mx-auto px-4 pt-2.5 pb-8 space-y-5 fade-in">
+      <div class="scriptora-container pt-2.5 pb-8 space-y-5 fade-in">
         
         <!-- Back Navigation & Title -->
         <div class="flex items-center gap-2.5">

@@ -71,10 +71,11 @@ export function renderWorkspaceScreen() {
     ${renderHeader('Workspace', 'Your writing space.')}
 
     <main id="main-content" tabindex="-1" class="flex-1 flex flex-col relative w-full pt-16 pb-20 bg-surface focus:outline-none">
-      <div class="flex flex-col w-full max-w-2xl mx-auto px-4 pt-3 pb-8 space-y-5 fade-in">
+      <div class="scriptora-container pt-3 pb-8 fade-in">
+        <div class="scriptora-grid">
         
         <!-- Header Title & Telemetry -->
-        <div class="flex items-center justify-between gap-2 py-1">
+        <div class="span-full flex items-center justify-between gap-2 py-1">
           <div class="flex flex-col min-w-0">
             <h1 class="page-heading font-heading font-bold text-2xl sm:text-3xl text-slate-900 tracking-tight truncate">Workspace</h1>
             <p class="text-xs text-slate-500 mt-0.5 truncate">Your writing space.</p>
@@ -92,6 +93,7 @@ export function renderWorkspaceScreen() {
           </div>
         </div>
 
+        <div class="${hasScripts ? 'span-main' : 'span-full'} flex flex-col gap-4">
         <!-- Current Draft Spotlight Card (Only rendered when a valid current draft is available) -->
         ${currentDraft ? `
           <div class="w-full bg-white rounded-2xl p-4 border border-slate-100 shadow-sm">
@@ -182,9 +184,11 @@ export function renderWorkspaceScreen() {
           </div>
         `}
 
+        </div>
+
         <!-- All Screenplays (Shown when screenplays exist) -->
         ${hasScripts ? `
-        <div class="flex flex-col">
+        <div class="span-aside flex flex-col">
           <div class="flex items-center justify-between mb-2.5">
             <div class="flex items-center gap-2">
               <h3 class="text-sm font-bold text-slate-900 tracking-tight font-heading">Screenplays</h3>
@@ -242,6 +246,7 @@ export function renderWorkspaceScreen() {
         </div>
         ` : ''}
 
+        </div>
       </div>
     </main>
 
