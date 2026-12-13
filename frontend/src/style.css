@@ -1322,17 +1322,18 @@ html:not(.dark) .scriptora-otp-box {
 
 @media (max-width: 639px) {
   .prod-subnav-actions > div {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(0, 1fr);
+    display: flex;
+    flex-wrap: wrap;
     width: 100%;
     gap: 0.5rem;
   }
   .prod-subnav-actions > div > button,
   .prod-subnav-actions > div > a {
-    width: 100%;
+    flex: 1 1 auto;
     justify-content: center;
     min-width: 0;
+    padding-left: 0.625rem;
+    padding-right: 0.625rem;
     white-space: nowrap;
   }
 }

@@ -2054,20 +2054,30 @@ export async function resetLocalWorkspace() {
 
 export async function getPlanningBeats(scriptId) {
   await initLocalRepository();
-  const rec = await getRecord(STORES.PRODUCTION, `planning_${scriptId}`);
-  const beats = Array.isArray(rec?.beats) ? rec.beats : [];
+  const section = await getProductionSection(scriptId, 'planningBeats', null);
+  let beats = Array.isArray(section) ? section : null;
+  if (!beats) {
+    const legacyBucket = await getRecord(STORES.PRODUCTION, scriptId);
+    beats = Array.isArray(legacyBucket?.beats) ? legacyBucket.beats : [];
+  }
   return [...beats].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
 }
 
 async function savePlanningBeatsList(scriptId, beats) {
   await initLocalRepository();
-  await putRecord(STORES.PRODUCTION, {
-    id: `planning_${scriptId}`,
-    scriptId,
-    beats,
-    updatedAt: new Date().toISOString()
-  });
+  await saveProductionSection(scriptId, 'planningBeats', beats);
   return beats;
+}
+
+export async function replacePlanningBeats(scriptId, beats = []) {
+  const normalized = (Array.isArray(beats) ? beats : [])
+    .map((b, i) => ({
+      ...b,
+      scriptId,
+      order: Number.isFinite(Number(b.order)) ? Number(b.order) : i
+    }))
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  return await savePlanningBeatsList(scriptId, normalized);
 }
 
 export async function createPlanningBeat(scriptId, data = {}) {
@@ -2179,8 +2189,8 @@ export async function deletePlanningBeat(scriptId, beatId) {
 // Persistent Offline Planning Sync Queue & Tombstones (Strictly Owner-Scoped)
 export async function getPlanningSyncQueue(ownerId = 'local_offline_user') {
   await initLocalRepository();
-  const rec = await getRecord(STORES.KV, `planning_sync_queue:${ownerId}`);
-  return Array.isArray(rec?.ops) ? rec.ops : [];
+  const val = await getKv(`planning_sync_queue:${ownerId}`, null);
+  return Array.isArray(val?.ops) ? val.ops : [];
 }
 
 export async function enqueuePlanningSyncOp(ownerId = 'local_offline_user', op) {
@@ -2231,8 +2241,8 @@ export async function removePlanningSyncOp(ownerId = 'local_offline_user', opera
 
 export async function getPlanningTombstones(ownerId = 'local_offline_user', scriptId) {
   await initLocalRepository();
-  const rec = await getRecord(STORES.KV, `planning_tombstones:${ownerId}:${scriptId}`);
-  return Array.isArray(rec?.tombstones) ? rec.tombstones : [];
+  const val = await getKv(`planning_tombstones:${ownerId}:${scriptId}`, null);
+  return Array.isArray(val?.tombstones) ? val.tombstones : [];
 }
 
 export async function addPlanningTombstone(ownerId = 'local_offline_user', scriptId, beatId) {

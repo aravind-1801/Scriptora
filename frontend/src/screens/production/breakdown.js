@@ -685,7 +685,26 @@ export async function attachBreakdownEvents(navigate, fromParam = null, scriptPa
   };
 
   const renderList = async () => {
-    const list = await api.getProductionBreakdown(scriptId, currentCategory, currentScene);
+    const container = document.getElementById('breakdown-list');
+    let list = [];
+    try {
+      const raw = await api.getProductionBreakdown(scriptId, currentCategory, currentScene);
+      list = Array.isArray(raw) ? raw : [];
+    } catch (err) {
+      if (container) {
+        container.innerHTML = `
+          <div class="bg-white rounded-2xl border border-rose-200 p-6 text-center flex flex-col items-center gap-2">
+            <span class="material-symbols-outlined text-rose-500 text-2xl">cloud_off</span>
+            <div class="text-xs font-semibold text-slate-800">Unable to load breakdown elements</div>
+            <p class="text-[11px] text-slate-500">${err?.message || 'Please check your connection and try again.'}</p>
+            <button type="button" id="btn-retry-breakdown-load" class="mt-1 px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-semibold cursor-pointer">Retry</button>
+          </div>
+        `;
+        const retryBtn = document.getElementById('btn-retry-breakdown-load');
+        if (retryBtn) retryBtn.onclick = () => renderList();
+      }
+      return;
+    }
     const filtered = list.filter(item => {
       if (!currentSearch) return true;
       const q = currentSearch.toLowerCase();
@@ -711,7 +730,6 @@ export async function attachBreakdownEvents(navigate, fromParam = null, scriptPa
     if (kpiRev) kpiRev.textContent = review;
     if (kpiRej) kpiRej.textContent = rejected;
 
-    const container = document.getElementById('breakdown-list');
     if (!container) return;
 
     if (filtered.length === 0) {

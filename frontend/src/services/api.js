@@ -5855,12 +5855,26 @@ function emitPlanningSyncChanged(scriptId, statusObj) {
   }
 }
 
+const planningCloudReachableByScript = new Map();
+
 export async function getPlanningSyncStatus(scriptId = null) {
   const ownerId = getPlanningOwnerId();
   if (!ownerId || isLocalMode()) return { code: 'local', label: 'Saved locally', queue: [] };
   const all = await localRepo.getPlanningSyncQueue(ownerId);
   const filtered = scriptId ? all.filter(q => q.scriptId === scriptId) : all;
-  return { ...computeSyncStatus(filtered, false), queue: filtered };
+  const base = computeSyncStatus(filtered, false);
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (isOffline) {
+    return {
+      code: filtered.length > 0 ? 'pending' : 'offline',
+      label: filtered.length > 0 ? `Offline (${filtered.length} pending)` : 'Offline',
+      queue: filtered
+    };
+  }
+  if (base.code === 'synced' && scriptId && planningCloudReachableByScript.get(scriptId) === false) {
+    return { code: 'failed', label: 'Sync Failed', queue: filtered };
+  }
+  return { ...base, queue: filtered };
 }
 
 export async function syncPlanningQueueNow(scriptId = null) {
@@ -5873,6 +5887,9 @@ export async function syncPlanningQueueNow(scriptId = null) {
     storage: buildPlanningSyncStorage(),
     transport: buildPlanningSyncTransport()
   });
+  if (scriptId && res.processed > 0) {
+    await getPlanningBeats(scriptId).catch(() => {});
+  }
   const nextStatus = await getPlanningSyncStatus(scriptId);
   emitPlanningSyncChanged(scriptId, nextStatus);
   return res;
@@ -5912,12 +5929,15 @@ export async function getPlanningBeats(scriptId) {
   const tombstones = ownerId ? await localRepo.getPlanningTombstones(ownerId, scriptId) : [];
 
   try {
-    const res = await request(`/scripts/${scriptId}/planning`, { moduleName: 'planning' });
+    const res = await request(`/scripts/${scriptId}/planning`, { moduleName: 'planning', skipDedup: true });
     const cloudBeats = Array.isArray(res?.beats) ? res.beats : [];
     const merged = mergeCloudAndLocalBeats(cloudBeats, localBeats, queueOps, tombstones);
+    planningCloudReachableByScript.set(scriptId, true);
+    await localRepo.replacePlanningBeats(scriptId, merged).catch(() => {});
     return merged;
   } catch (err) {
-    return mergeCloudAndLocalBeats([], localBeats, queueOps, tombstones);
+    planningCloudReachableByScript.set(scriptId, false);
+    return mergeCloudAndLocalBeats(localBeats, localBeats, queueOps, tombstones);
   }
 }
 

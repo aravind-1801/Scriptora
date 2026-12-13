@@ -53,7 +53,7 @@ export function renderPlanningScreen(fromParam = null, scriptParam = null) {
           <div class="flex items-center gap-2 flex-wrap">
             <strong class="text-slate-900">${activeScript?.title || 'Screenplay'}</strong>
             <span class="text-slate-400">·</span>
-            <span id="planning-sync-pill" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">Synced</span>
+            <span id="planning-sync-pill" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">Loading...</span>
             <button type="button" id="btn-sync-planning-now" class="hidden px-2 py-0.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 text-[10px] font-semibold hover:bg-blue-100 cursor-pointer">Sync Now</button>
           </div>
           <a href="/editor/${scriptId}" class="text-blue-600 hover:text-blue-700 font-semibold no-underline">Open Editor →</a>
@@ -116,7 +116,7 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
       syncPill.textContent = st.label;
       if (st.code === 'conflict' || st.code === 'failed') {
         syncPill.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200';
-      } else if (st.code === 'pending' || st.code === 'syncing') {
+      } else if (st.code === 'pending' || st.code === 'syncing' || st.code === 'offline') {
         syncPill.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200';
       } else {
         syncPill.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200';
@@ -310,10 +310,44 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
       return;
     }
 
-    const wrapperCls = viewMode === 'cards' ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3' : 'flex flex-col gap-2';
+    const isSheet = viewMode === 'list';
+    const wrapperCls = isSheet
+      ? 'flex flex-col divide-y divide-slate-200/80 bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden'
+      : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3';
     targetContainer.innerHTML = `<div class="${wrapperCls}">
       ${beats.map((b, idx) => {
         const cCls = COLOR_BADGE[b.color] || COLOR_BADGE.blue;
+        if (isSheet) {
+          return `
+            <article class="p-3.5 sm:px-4 flex flex-col gap-2 hover:bg-slate-50/60 transition-colors" data-beat-id="${b.id}">
+              <div class="flex items-start justify-between gap-2">
+                <div class="flex items-center gap-2 flex-wrap min-w-0">
+                  <span class="px-1.5 py-0.5 rounded text-[10px] font-bold border ${cCls} shrink-0">#${idx + 1}</span>
+                  <h4 class="font-heading font-bold text-sm text-slate-900 leading-snug">${b.title}</h4>
+                  ${b.act ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700">${b.act}</span>` : ''}
+                  ${b.pending_sync ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">Offline Sync Pending</span>` : ''}
+                </div>
+                <div class="flex items-center gap-1 shrink-0">
+                  <button type="button" class="beat-move-up w-6 h-6 rounded hover:bg-slate-100 text-slate-500 text-xs cursor-pointer" data-idx="${idx}" title="Move Up" ${idx === 0 ? 'disabled' : ''}>↑</button>
+                  <button type="button" class="beat-move-down w-6 h-6 rounded hover:bg-slate-100 text-slate-500 text-xs cursor-pointer" data-idx="${idx}" title="Move Down" ${idx === beats.length - 1 ? 'disabled' : ''}>↓</button>
+                  <button type="button" class="beat-edit-btn w-7 h-7 rounded-lg hover:bg-slate-100 text-slate-600 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer" data-id="${b.id}" title="Edit Beat" aria-label="Edit Beat">
+                    <span class="material-symbols-outlined text-[16px]">edit</span>
+                  </button>
+                  <button type="button" class="beat-del-btn w-7 h-7 rounded-lg hover:bg-rose-50 text-rose-600 hover:text-rose-700 flex items-center justify-center transition-colors cursor-pointer" data-id="${b.id}" title="Move to Recycle Bin" aria-label="Delete Beat">
+                    <span class="material-symbols-outlined text-[16px]">delete</span>
+                  </button>
+                </div>
+              </div>
+              ${b.description ? `<p class="text-xs text-slate-600 leading-relaxed whitespace-pre-wrap pl-7">${b.description}</p>` : ''}
+              <div class="flex items-center justify-between gap-2 flex-wrap pl-7 text-[11px]">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  ${Array.isArray(b.tags) && b.tags.length > 0 ? b.tags.map(t => `<span class="px-1.5 py-0.5 rounded bg-slate-50 border border-slate-200 text-[10px] text-slate-600">${t}</span>`).join('') : ''}
+                </div>
+                ${b.sceneId ? `<button type="button" class="beat-jump-scene text-blue-600 hover:text-blue-700 font-semibold cursor-pointer" data-scene-id="${b.sceneId}">Go to Scene #${b.sceneNumber || '?'}</button>` : '<span class="text-slate-400">Unlinked</span>'}
+              </div>
+            </article>
+          `;
+        }
         return `
           <article class="bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-2xs flex flex-col gap-2" data-beat-id="${b.id}">
             <div class="flex items-start justify-between gap-2">
@@ -400,4 +434,20 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
 
   await reloadBeats();
   await recycleBinCtl.refreshBadge();
+
+  const onSyncChanged = (ev) => {
+    const evScriptId = ev?.detail?.scriptId;
+    if (!evScriptId || evScriptId === scriptId) {
+      refreshSyncIndicator();
+      if (ev?.detail?.status?.code === 'synced' && beats.some(b => b.pending_sync)) {
+        reloadBeats().catch(() => {});
+      }
+    }
+  };
+  window.addEventListener('scriptora:planning-sync-changed', onSyncChanged);
+  if (window.scriptoraRouter?.registerCleanup) {
+    window.scriptoraRouter.registerCleanup(() => {
+      window.removeEventListener('scriptora:planning-sync-changed', onSyncChanged);
+    });
+  }
 }
