@@ -46,7 +46,7 @@ export function renderBreakdownScreen(fromParam = null, scriptParam = null) {
     <div class="min-h-screen bg-surface flex flex-col font-body text-slate-800 pb-20 select-none">
       ${renderHeader('Pre-Production', 'Script Breakdown Workspace')}
 
-      <main class="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-4 pt-16 pb-16 flex flex-col gap-3 fade-in">
+      <main class="flex-1 w-full max-w-5xl lg:max-w-[1120px] mx-auto px-3 sm:px-4 lg:px-8 pt-16 pb-16 flex flex-col gap-3 fade-in">
         ${renderProdSubNav('Script Breakdown', 'dataset', from || '/production', `
           <div class="flex items-center gap-2">
             <button type="button" id="btn-breakdown-recycle-bin" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Recycle Bin">

@@ -352,11 +352,11 @@ function renderRealPacingChart(progression = [], medianWords = 0) {
     return '<div class="p-6 text-center text-xs text-slate-400">No authored scenes to plot yet. Write or import a screenplay to visualize scene word progression.</div>';
   }
   const maxW = Math.max(10, ...progression.map(s => s.words));
-  const width = 340;
-  const height = 135;
-  const padX = 14;
-  const padTop = 18;
-  const padBot = 20;
+  const width = 640;
+  const height = 190;
+  const padX = 48;
+  const padTop = 28;
+  const padBot = 26;
   const usableW = width - padX * 2;
   const usableH = height - padTop - padBot;
 
@@ -365,7 +365,7 @@ function renderRealPacingChart(progression = [], medianWords = 0) {
       ? width / 2
       : padX + (idx / (progression.length - 1)) * usableW;
     const y = padTop + usableH - (sc.words / maxW) * usableH;
-    return { ...sc, x: Number(x.toFixed(1)), y: Number(y.toFixed(1)) };
+    return { ...sc, x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), idx };
   });
 
   const linePoints = coords.map(c => `${c.x},${c.y}`).join(' ');
@@ -375,26 +375,32 @@ function renderRealPacingChart(progression = [], medianWords = 0) {
   const medianY = Number((padTop + usableH - (medianWords / maxW) * usableH).toFixed(1));
 
   return `
-    <svg class="w-full h-full overflow-visible" preserveAspectRatio="none" viewBox="0 0 ${width} ${height}">
+    <svg class="w-full h-full" preserveAspectRatio="xMidYMid meet" viewBox="0 0 ${width} ${height}">
       <defs>
         <linearGradient id="realPacingGrad" x1="0%" x2="0%" y1="0%" y2="100%">
           <stop offset="0%" stop-color="#2563eb" stop-opacity="0.24"></stop>
           <stop offset="100%" stop-color="#2563eb" stop-opacity="0.0"></stop>
         </linearGradient>
       </defs>
-      <line stroke="#cbd5e1" stroke-dasharray="3 4" stroke-width="1" x1="${padX}" x2="${width - padX}" y1="${medianY}" y2="${medianY}"></line>
-      <text x="${padX + 2}" y="${Math.max(10, medianY - 4)}" fill="#64748b" font-size="8" font-family="Inter" font-weight="600">Median ${medianWords}w</text>
+      <line stroke="#cbd5e1" stroke-dasharray="4 4" stroke-width="1" x1="${padX}" x2="${width - padX}" y1="${medianY}" y2="${medianY}"></line>
+      <text x="${width - padX}" y="14" fill="#64748b" font-size="10" font-family="Inter" font-weight="600" text-anchor="end">Median: ${medianWords}w</text>
       ${areaPath ? `<path d="${areaPath}" fill="url(#realPacingGrad)"></path>` : ''}
-      ${coords.length > 1 ? `<polyline fill="none" stroke="#2563eb" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" points="${linePoints}"></polyline>` : ''}
-      ${coords.map(c => `
+      ${coords.length > 1 ? `<polyline fill="none" stroke="#2563eb" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" points="${linePoints}"></polyline>` : ''}
+      ${coords.map((c, i) => {
+        const showLabel = progression.length <= 14 || c.lengthBucket === 'long' || i === 0 || i === progression.length - 1;
+        const placeBelow = c.y > height - padBot - 20;
+        const labelY = placeBelow ? Math.min(height - 6, c.y + 16) : Math.max(22, c.y - 10);
+        const anchor = i === 0 ? 'start' : (i === progression.length - 1 ? 'end' : 'middle');
+        const labelX = i === 0 ? Math.max(6, c.x - 10) : (i === progression.length - 1 ? Math.min(width - 6, c.x + 10) : c.x);
+        return `
         <g class="cursor-pointer group" data-jump-scene="${c.sceneNumber}">
           <title>Scene ${c.sceneNumber}: ${escapeHtml(c.slugline)} (${c.words} words)</title>
-          <circle cx="${c.x}" cy="${c.y}" fill="${c.lengthBucket === 'long' ? '#1d4ed8' : '#ffffff'}" r="4" stroke="#2563eb" stroke-width="2"></circle>
-          ${progression.length <= 16 || c.lengthBucket === 'long' || c.sceneNumber === 1 || c.sceneNumber === progression[progression.length - 1].sceneNumber
-            ? `<text fill="#475569" font-family="Inter" font-size="7.5" font-weight="600" text-anchor="middle" x="${c.x}" y="${Math.max(9, c.y - 7)}">Sc.${c.sceneNumber} (${c.words}w)</text>`
+          <circle cx="${c.x}" cy="${c.y}" fill="${c.lengthBucket === 'long' ? '#1d4ed8' : '#ffffff'}" r="4.5" stroke="#2563eb" stroke-width="2"></circle>
+          ${showLabel
+            ? `<text fill="#475569" font-family="Inter" font-size="10" font-weight="600" text-anchor="${anchor}" x="${labelX}" y="${labelY}">Sc.${c.sceneNumber} (${c.words}w)</text>`
             : ''}
-        </g>
-      `).join('')}
+        </g>`;
+      }).join('')}
     </svg>
   `;
 }
@@ -439,7 +445,7 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
             </div>
             <span class="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold">${m.totalScenes || 0} Scenes · ${m.totalWords || 0} Words</span>
           </div>
-          <div class="relative w-full h-44 my-1 select-none bg-slate-50/60 rounded-xl p-2 border border-slate-100 overflow-hidden">
+          <div class="relative w-full h-44 lg:h-56 my-1 select-none bg-slate-50/60 rounded-xl p-2 border border-slate-100 overflow-hidden">
             ${renderRealPacingChart(progression, dist.median || 0)}
           </div>
           <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
@@ -908,7 +914,7 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
     ${renderHeader(isFromEditor ? 'Editor' : 'Intelligence', detail.title)}
 
     <main class="flex-1 flex flex-col relative w-full pt-16 pb-20 bg-surface">
-      <div class="flex flex-col w-full max-w-2xl mx-auto px-4 pt-2.5 pb-8 space-y-4 fade-in">
+      <div class="flex flex-col w-full max-w-2xl lg:max-w-[1120px] mx-auto px-4 sm:px-6 lg:px-8 pt-2.5 pb-8 space-y-4 fade-in">
 
         <div class="flex items-center justify-between gap-3">
           <div class="flex items-center gap-2.5 min-w-0">

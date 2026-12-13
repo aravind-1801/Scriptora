@@ -40,7 +40,7 @@ export function renderDialogueSidesScreen(fromParam = null, scriptParam = null) 
     <div class="min-h-screen bg-surface flex flex-col font-body text-slate-800 pb-20 select-none">
       ${renderHeader('Pre-Production', 'Dialogue Sheets & Actor Sides')}
 
-      <main class="flex-1 w-full max-w-2xl mx-auto px-4 pt-16 pb-28 flex flex-col gap-3.5 fade-in">
+      <main class="flex-1 w-full max-w-2xl lg:max-w-[1120px] mx-auto px-4 sm:px-6 lg:px-8 pt-16 pb-28 flex flex-col gap-3.5 fade-in">
         ${renderProdSubNav(
           'Dialogue & Actor Sides',
           'theater_comedy',

@@ -31,7 +31,7 @@ export function renderPlanningScreen(fromParam = null, scriptParam = null) {
     <div class="min-h-screen bg-surface flex flex-col font-body text-slate-800 pb-20">
       ${renderHeader('Planning', 'Beat Sheets & Index Cards')}
 
-      <main class="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-4 pt-16 pb-16 flex flex-col gap-3 fade-in">
+      <main class="flex-1 w-full max-w-5xl lg:max-w-[1120px] mx-auto px-3 sm:px-4 lg:px-8 pt-16 pb-16 flex flex-col gap-3 fade-in">
         ${renderProdSubNav('Beat Planning', 'view_kanban', from || '/production', `
           <div class="flex items-center gap-2 flex-wrap w-full sm:w-auto">
             <button type="button" id="btn-planning-view-mode" class="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer">Cards View</button>

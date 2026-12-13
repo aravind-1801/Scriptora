@@ -43,7 +43,7 @@ export function renderCallSheetsScreen(fromParam = null, scriptParam = null, csI
     <div class="min-h-screen bg-surface flex flex-col font-body text-slate-800 pb-20 select-none">
       ${renderHeader('Pre-Production', isEdit ? 'Edit Call Sheet' : csId ? 'Call Sheet Inspector' : isNew ? 'Create New Call Sheet' : 'Call Sheets Workspace')}
 
-      <main class="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-4 pt-16 pb-16 flex flex-col gap-3 fade-in">
+      <main class="flex-1 w-full max-w-5xl lg:max-w-[1120px] mx-auto px-3 sm:px-4 lg:px-8 pt-16 pb-16 flex flex-col gap-3 fade-in">
         ${renderProdSubNav(
           isEdit ? 'Edit Call Sheet' : csId ? 'Call Sheet Detail' : isNew ? 'New Call Sheet' : 'Call Sheets',
           isEdit ? 'edit_note' : 'assignment',

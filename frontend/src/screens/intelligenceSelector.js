@@ -20,7 +20,7 @@ export function renderIntelligenceSelectorScreen() {
     ${renderHeader('Intelligence', 'Script Selector')}
 
     <main class="flex-1 flex flex-col relative w-full pt-16 pb-44 bg-surface">
-      <div class="flex flex-col w-full max-w-2xl mx-auto px-4 pt-3 pb-8 space-y-4 fade-in">
+      <div class="flex flex-col w-full max-w-2xl lg:max-w-[1120px] mx-auto px-4 sm:px-6 lg:px-8 pt-3 pb-8 space-y-4 fade-in">
         
         <!-- Section Header -->
         <div class="flex items-center justify-between gap-3 py-1">
@@ -98,7 +98,7 @@ export function renderIntelligenceSelectorScreen() {
       <input type="file" id="intel-import-file-input" accept=".txt,.fountain,.fdx,.md,.screenplay" class="hidden" />
 
       <!-- Sticky Bottom Action Tray -->
-      <div class="fixed left-0 right-0 z-30 bg-surface/95 backdrop-blur-md px-4 pt-2.5 pb-2 border-t border-slate-200/80 flex flex-col items-center gap-1 shadow-[0_-4px_16px_rgba(0,0,0,0.04)] max-w-2xl mx-auto" style="bottom: calc(3.5rem + 16px + env(safe-area-inset-bottom, 0px));">
+      <div class="fixed left-0 right-0 z-30 bg-surface/95 backdrop-blur-md px-4 sm:px-6 lg:px-8 pt-2.5 pb-2 border-t border-slate-200/80 flex flex-col items-center gap-1 shadow-[0_-4px_16px_rgba(0,0,0,0.04)] max-w-2xl lg:max-w-[1120px] mx-auto" style="bottom: calc(3.5rem + 16px + env(safe-area-inset-bottom, 0px));">
         <button type="button" id="submit-continue-analysis-btn" class="w-full h-11 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-[0.99] transition-all text-white font-medium text-xs flex items-center justify-center gap-2 shadow-xs cursor-pointer">
           <span class="truncate font-semibold" id="selector-btn-label">${active ? `Continue to Context (${active.title})` : 'Import Screenplay to Analyze'}</span>
           <span class="material-symbols-outlined text-[16px]">arrow_forward</span>

@@ -46,7 +46,7 @@ export function renderScheduleScreen(fromParam = null, scriptParam = null) {
     <div class="min-h-screen bg-surface flex flex-col font-body text-slate-800 pb-20 select-none">
       ${renderHeader('Pre-Production', 'Master Shooting Schedule')}
 
-      <main class="flex-1 w-full max-w-5xl mx-auto px-3 sm:px-4 pt-16 pb-16 flex flex-col gap-4 fade-in">
+      <main class="flex-1 w-full max-w-5xl lg:max-w-[1120px] mx-auto px-3 sm:px-4 lg:px-8 pt-16 pb-16 flex flex-col gap-4 fade-in">
         <!-- SubNav with Title, Project Context & Primary Actions -->
         ${renderProdSubNav('Shooting Schedule', 'calendar_month', from || '/production', `
           <div class="flex items-center gap-2">

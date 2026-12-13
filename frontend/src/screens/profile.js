@@ -86,7 +86,7 @@ export function renderProfileScreen(fromParam = null, scriptParam = null) {
     ${renderHeader('Profile', 'Account & preferences.')}
 
     <main class="flex-1 flex flex-col relative w-full pt-16 pb-24 bg-surface">
-      <div class="flex flex-col w-full max-w-lg mx-auto px-4 pt-3 pb-8 space-y-6 fade-in">
+      <div class="flex flex-col w-full max-w-lg lg:max-w-[1120px] mx-auto px-4 sm:px-6 lg:px-8 pt-3 pb-8 space-y-6 fade-in">
         
         <!-- Profile Header -->
         <div class="flex items-center justify-between gap-3 py-1">

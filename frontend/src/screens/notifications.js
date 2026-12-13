@@ -15,7 +15,7 @@ export function renderNotificationsScreen() {
 
       <!-- Main Notifications Stream with contextual subnav bar -->
       <main class="flex-1 flex flex-col relative w-full pt-16 pb-24 bg-surface">
-        <div class="flex flex-col w-full max-w-2xl mx-auto px-4 pt-1 space-y-4 fade-in">
+        <div class="flex flex-col w-full max-w-2xl lg:max-w-[1120px] mx-auto px-4 sm:px-6 lg:px-8 pt-1 space-y-4 fade-in">
           
           <!-- Contextual Sub-bar: Back Navigation and Mark All Read Action -->
           <div class="flex items-center justify-between gap-3 pb-2 border-b border-slate-200/70">
