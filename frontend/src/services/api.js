@@ -1815,6 +1815,14 @@ export async function saveScreenplay(scriptId, screenplay, options = {}) {
     clearQueuedScreenplaySync(scriptId);
     return res;
   } catch (err) {
+    if (err?.status === 403 && (err?.code === 'EDITOR_PROPOSAL_REQUIRED' || String(err?.message || '').includes('proposal draft'))) {
+      const draftRes = await saveProposalDraft(scriptId, {
+        payload: screenplay,
+        baseRevision: Number.isInteger(screenplay?.revision) ? screenplay.revision : 1
+      });
+      clearQueuedScreenplaySync(scriptId);
+      return { success: true, isProposalDraft: true, proposal: draftRes?.proposal || draftRes, screenplay };
+    }
     if (err?.status === 409) {
       throw err;
     }
@@ -6455,4 +6463,176 @@ export async function deletePlanningBeat(scriptId, beatId, expectedUpdatedAt = n
     }
     return { deleted: true, beatId, pending_sync: true };
   }
+}
+
+// =============================================================================
+// COLLABORATOR PROPOSALS & OFFICIAL SCREENPLAY REVISION HISTORY
+// =============================================================================
+async function encryptScreenplayPayloadIfE2EE(scriptId, payloadObj) {
+  if (typeof localStorage === 'undefined' || !payloadObj) return { encrypted: false, payload: payloadObj, encryptedPayload: null };
+  const e2eeRaw = localStorage.getItem(getUserStorageKey(`e2ee_${scriptId}`));
+  const rawKey = localStorage.getItem(getUserStorageKey(`screenplay_key_${scriptId}`));
+  if (!e2eeRaw || !rawKey) return { encrypted: false, payload: payloadObj, encryptedPayload: null };
+  try {
+    const e2ee = JSON.parse(e2eeRaw);
+    if (!e2ee?.enabled) return { encrypted: false, payload: payloadObj, encryptedPayload: null };
+    const masterKey = await importRawKeyFromBase64(rawKey);
+    const encryptedPayload = await encryptScreenplayContent(payloadObj, masterKey, e2ee.keyVersion || 1);
+    return { encrypted: true, payload: null, encryptedPayload };
+  } catch (err) {
+    console.warn('E2EE proposal encryption failed:', err);
+    return { encrypted: false, payload: payloadObj, encryptedPayload: null };
+  }
+}
+
+async function decryptScreenplayRecordIfE2EE(scriptId, record) {
+  if (!record || !record.encrypted || !record.encryptedPayload) return record;
+  if (typeof localStorage === 'undefined') return record;
+  const rawKey = localStorage.getItem(getUserStorageKey(`screenplay_key_${scriptId}`));
+  if (!rawKey) return record;
+  try {
+    const masterKey = await importRawKeyFromBase64(rawKey);
+    const decrypted = await decryptScreenplayContent(record.encryptedPayload, masterKey);
+    return { ...record, payload: decrypted };
+  } catch (err) {
+    console.warn('E2EE proposal/revision decryption failed:', err);
+    return record;
+  }
+}
+
+export async function getProposals(scriptId) {
+  if (isLocalMode()) {
+    return { role: 'Owner', currentOfficialRevision: 1, proposals: [] };
+  }
+  return await request(`/scripts/${scriptId}/proposals`, { moduleName: 'proposals', skipDedup: true });
+}
+
+export async function getProposalDetail(scriptId, proposalId) {
+  const res = await request(`/scripts/${scriptId}/proposals/${proposalId}`, { moduleName: 'proposals', skipDedup: true });
+  if (res?.proposal) {
+    res.proposal = await decryptScreenplayRecordIfE2EE(scriptId, res.proposal);
+  }
+  return res;
+}
+
+export async function saveProposalDraft(scriptId, data = {}) {
+  const draftKey = getUserStorageKey(`proposal_draft_${scriptId}`);
+  const plainPayload = data.payload || null;
+  const encInfo = await encryptScreenplayPayloadIfE2EE(scriptId, plainPayload);
+  const bodyObj = {
+    proposalId: data.proposalId || undefined,
+    parentProposalId: data.parentProposalId || undefined,
+    createNew: Boolean(data.createNew),
+    baseRevision: data.baseRevision,
+    summary: data.summary,
+    changeSummary: data.changeSummary,
+    encryptedPayload: encInfo.encryptedPayload,
+    payload: encInfo.encrypted ? null : encInfo.payload
+  };
+
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(draftKey, JSON.stringify({ ...bodyObj, payload: encInfo.encrypted ? null : plainPayload, updatedAt: new Date().toISOString() }));
+    } catch (_) {}
+  }
+
+  try {
+    const res = await request(`/scripts/${scriptId}/proposals/draft`, {
+      method: 'POST',
+      body: JSON.stringify(bodyObj),
+      moduleName: 'proposals'
+    });
+    if (res?.proposal && typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(draftKey, JSON.stringify({ ...res.proposal, payload: plainPayload }));
+      } catch (_) {}
+    }
+    return res;
+  } catch (err) {
+    if (!shouldFallbackToOfflineCache(err)) throw err;
+    return { proposal: { id: data.proposalId || `local_draft_${scriptId}`, scriptId, status: 'draft', ...bodyObj, offlineQueued: true }, offlineQueued: true };
+  }
+}
+
+export async function submitProposal(scriptId, proposalId, data = {}) {
+  const opId = data.operationId || makeOperationId('prop_sub');
+  const encInfo = data.payload ? await encryptScreenplayPayloadIfE2EE(scriptId, data.payload) : { encrypted: false, payload: null, encryptedPayload: null };
+  return await request(`/scripts/${scriptId}/proposals/${proposalId}/submit`, {
+    method: 'POST',
+    headers: { 'X-Idempotency-Key': opId },
+    body: JSON.stringify({
+      operationId: opId,
+      summary: data.summary,
+      changeSummary: data.changeSummary,
+      ...(data.payload ? { encryptedPayload: encInfo.encryptedPayload, payload: encInfo.encrypted ? null : encInfo.payload } : {})
+    }),
+    moduleName: 'proposals'
+  });
+}
+
+export async function withdrawProposal(scriptId, proposalId) {
+  return await request(`/scripts/${scriptId}/proposals/${proposalId}/withdraw`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+    moduleName: 'proposals'
+  });
+}
+
+export async function acceptProposal(scriptId, proposalId, data = {}) {
+  const opId = data.operationId || makeOperationId('prop_acc');
+  const encInfo = data.payload ? await encryptScreenplayPayloadIfE2EE(scriptId, data.payload) : { encrypted: false, payload: null, encryptedPayload: null };
+  return await request(`/scripts/${scriptId}/proposals/${proposalId}/accept`, {
+    method: 'POST',
+    headers: { 'X-Idempotency-Key': opId },
+    body: JSON.stringify({
+      operationId: opId,
+      expectedOfficialRevision: data.expectedOfficialRevision,
+      changeSummary: data.changeSummary,
+      ...(data.payload ? { encryptedPayload: encInfo.encryptedPayload, payload: encInfo.encrypted ? null : encInfo.payload } : {})
+    }),
+    moduleName: 'proposals'
+  });
+}
+
+export async function rejectProposal(scriptId, proposalId, feedback = '') {
+  return await request(`/scripts/${scriptId}/proposals/${proposalId}/reject`, {
+    method: 'POST',
+    body: JSON.stringify({ feedback }),
+    moduleName: 'proposals'
+  });
+}
+
+export async function createRevisedDraft(scriptId, rejectedProposalId) {
+  const res = await request(`/scripts/${scriptId}/proposals/${rejectedProposalId}/revise`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+    moduleName: 'proposals'
+  });
+  if (res?.proposal) {
+    res.proposal = await decryptScreenplayRecordIfE2EE(scriptId, res.proposal);
+  }
+  return res;
+}
+
+export async function getOfficialRevisions(scriptId) {
+  if (isLocalMode()) {
+    return { role: 'Owner', currentOfficialRevision: 1, revisions: [] };
+  }
+  return await request(`/scripts/${scriptId}/revisions`, { moduleName: 'proposals', skipDedup: true });
+}
+
+export async function getOfficialRevisionSnapshot(scriptId, revNum) {
+  const res = await request(`/scripts/${scriptId}/revisions/${revNum}`, { moduleName: 'proposals', skipDedup: true });
+  if (res?.revision) {
+    res.revision = await decryptScreenplayRecordIfE2EE(scriptId, res.revision);
+  }
+  return res;
+}
+
+export async function restoreOfficialRevision(scriptId, revNum) {
+  return await request(`/scripts/${scriptId}/revisions/${revNum}/restore`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+    moduleName: 'proposals'
+  });
 }

@@ -91,7 +91,10 @@ function buildEmptyDbState() {
     productionRecycleBin: [],
     storyboards: [],
     storyboardRecycleBin: [],
-    planningBeats: {}
+    planningBeats: {},
+    proposals: {},
+    officialRevisions: {},
+    proposalOpLog: {}
   };
 }
 
@@ -220,6 +223,9 @@ export function persistScriptState(scriptId, { throwOnError = false } = {}) {
       planningBeats: db.planningBeats[scriptId] || [],
       planningTombstones: db.planningTombstones?.[scriptId] || [],
       planningOpLog: db.planningOpLog?.[scriptId] || [],
+      proposals: db.proposals?.[scriptId] || [],
+      officialRevisions: db.officialRevisions?.[scriptId] || [],
+      proposalOpLog: db.proposalOpLog?.[scriptId] || [],
       production: {
         workspace: db.productionWorkspaces.find(w => w.scriptId === scriptId) || null,
         resources: db.productionResources.filter(r => r.scriptId === scriptId),
@@ -329,6 +335,18 @@ export function hydrateScriptPayload(payload) {
   if (Array.isArray(payload.securityActivity)) db.securityActivity[scriptId] = payload.securityActivity;
   if (payload.e2ee) db.e2ee[scriptId] = payload.e2ee;
   if (Array.isArray(payload.planningBeats)) db.planningBeats[scriptId] = payload.planningBeats;
+  if (Array.isArray(payload.proposals)) {
+    if (!db.proposals) db.proposals = {};
+    db.proposals[scriptId] = payload.proposals;
+  }
+  if (Array.isArray(payload.officialRevisions)) {
+    if (!db.officialRevisions) db.officialRevisions = {};
+    db.officialRevisions[scriptId] = payload.officialRevisions;
+  }
+  if (Array.isArray(payload.proposalOpLog)) {
+    if (!db.proposalOpLog) db.proposalOpLog = {};
+    db.proposalOpLog[scriptId] = payload.proposalOpLog;
+  }
   if (Array.isArray(payload.planningTombstones)) {
     if (!db.planningTombstones) db.planningTombstones = {};
     db.planningTombstones[scriptId] = payload.planningTombstones;

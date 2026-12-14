@@ -1231,6 +1231,16 @@ export async function attachEditorEvents(scriptId, navigate) {
 
   // 2. Load Screenplay Model
   currentScreenplay = await api.getScreenplay(scriptId);
+  try {
+    const editorParams = new URLSearchParams(window.location.search || '');
+    const requestedDraftId = editorParams.get('draftId');
+    if (requestedDraftId) {
+      const dRes = await api.getProposalDetail(scriptId, requestedDraftId).catch(() => null);
+      if (dRes?.proposal?.status === 'draft' && Array.isArray(dRes?.proposal?.payload?.scenes)) {
+        currentScreenplay = { ...currentScreenplay, ...dRes.proposal.payload, id: scriptId, revision: dRes.proposal.baseRevision || currentScreenplay?.revision };
+      }
+    }
+  } catch (_) {}
   if (currentScreenplay && (!currentScreenplay.id || currentScreenplay.id === 'undefined' || currentScreenplay.id === 'null')) {
     currentScreenplay.id = scriptId;
   }

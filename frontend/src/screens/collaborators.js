@@ -6,6 +6,7 @@ import { isLocalMode } from '../services/dataMode.js';
 import * as localRepo from '../services/localRepository.js';
 import { showToast } from '../components/toast.js';
 import { setupPopupToggle, openModal, closeModal } from '../utils/popupPosition.js';
+import { mountCollaboratorsReviewSection } from '../components/collaboratorsReviewSection.js';
 import {
   getOrCreateUserDeviceKeyPair,
   generateScreenplayKey,
@@ -326,6 +327,8 @@ export function renderCollaboratorsScreen(fromParam = null, scriptParam = null) 
         </div>
 
       </div>
+
+      <div id="collab-review-mount" class="mt-1"></div>
     </main>
 
     <!-- INLINE ROLE SELECTOR POPOVER (Positioned dynamically) -->
@@ -1344,4 +1347,5 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
 
   // Initialize view
   loadList();
+  mountCollaboratorsReviewSection({ containerId: 'collab-review-mount', scriptId, activeScript, navigate });
 }

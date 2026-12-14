@@ -52,6 +52,7 @@ import * as storyboardService from './services/storyboardService.js';
 import * as pdfImportService from './services/pdfImportService.js';
 import * as exportService from './services/exportService.js';
 import * as planningService from './services/planningService.js';
+import * as proposalService from './services/proposalService.js';
 
 const PORT = process.env.PORT || 8000;
 
@@ -676,14 +677,25 @@ export const server = http.createServer(async (req, res) => {
       }
       if (method === 'PUT' || method === 'POST') {
         const user = await getAuthUser(req, true);
-        const access = authService.checkScriptAccess(user, id, 'Editor');
-        if (!access.allowed) {
-          return sendJson(res, access.status, { error: access.error });
+        const ownerAccess = authService.checkScriptAccess(user, id, 'Owner');
+        if (!ownerAccess.allowed) {
+          const editorAccess = authService.checkScriptAccess(user, id, 'Editor');
+          if (editorAccess.allowed) {
+            return sendJson(res, 403, {
+              error: 'Editors must save changes as a proposal draft rather than overwriting the official screenplay.',
+              code: 'EDITOR_PROPOSAL_REQUIRED'
+            });
+          }
+          return sendJson(res, ownerAccess.status, { error: ownerAccess.error });
         }
         const body = await readBody(req);
         try {
           const updated = screenplayService.saveScreenplay(id, body);
-          await persistScriptState(id, { throwOnError: true });
+          await proposalService.recordOwnerOfficialRevision(id, user, updated, {
+            encryptedPayload: body?.encryptedPayload || updated?.encryptedPayload || null,
+            explicitRevision: Boolean(body?.explicitRevision),
+            changeSummary: body?.changeSummary || null
+          });
           return sendJson(res, 200, { success: true, screenplay: updated });
         } catch (err) {
           if (err?.status === 409) {
@@ -1685,6 +1697,104 @@ export const server = http.createServer(async (req, res) => {
           throw err;
         }
       }
+    }
+
+    // 11b. COLLABORATOR PROPOSALS & OFFICIAL REVISION HISTORY
+    const proposalsListMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/proposals$/);
+    if (proposalsListMatch && method === 'GET') {
+      const scriptId = proposalsListMatch[1];
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      return sendJson(res, 200, proposalService.listProposals(scriptId, user));
+    }
+
+    const proposalDraftMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/proposals\/draft$/);
+    if (proposalDraftMatch && method === 'POST') {
+      const scriptId = proposalDraftMatch[1];
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, scriptId, 'Editor');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const body = await readBody(req);
+      const draft = await proposalService.saveProposalDraft(scriptId, user, body);
+      return sendJson(res, 200, { proposal: draft });
+    }
+
+    const proposalDetailMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/proposals\/([a-zA-Z0-9_-]+)$/);
+    if (proposalDetailMatch && method === 'GET') {
+      const scriptId = proposalDetailMatch[1];
+      const proposalId = proposalDetailMatch[2];
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const proposal = proposalService.getProposalDetail(scriptId, proposalId, user);
+      return sendJson(res, 200, { proposal });
+    }
+
+    const proposalActionMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/proposals\/([a-zA-Z0-9_-]+)\/(submit|withdraw|accept|reject|revise)$/);
+    if (proposalActionMatch && method === 'POST') {
+      const scriptId = proposalActionMatch[1];
+      const proposalId = proposalActionMatch[2];
+      const action = proposalActionMatch[3];
+      const user = await getAuthUser(req, true);
+      const requiredRole = (action === 'accept' || action === 'reject') ? 'Owner' : 'Editor';
+      const access = authService.checkScriptAccess(user, scriptId, requiredRole);
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const body = await readBody(req).catch(() => ({}));
+      const opId = req.headers['x-idempotency-key'] || body?.operationId || null;
+
+      if (action === 'submit') {
+        const result = await proposalService.submitProposal(scriptId, proposalId, user, { ...body, operationId: opId });
+        return sendJson(res, 200, result);
+      }
+      if (action === 'withdraw') {
+        const result = await proposalService.withdrawProposal(scriptId, proposalId, user);
+        return sendJson(res, 200, result);
+      }
+      if (action === 'accept') {
+        const result = await proposalService.acceptProposal(scriptId, proposalId, user, { ...body, operationId: opId });
+        return sendJson(res, 200, result);
+      }
+      if (action === 'reject') {
+        const result = await proposalService.rejectProposal(scriptId, proposalId, user, { ...body, operationId: opId });
+        return sendJson(res, 200, result);
+      }
+      if (action === 'revise') {
+        const draft = await proposalService.createRevisedDraft(scriptId, proposalId, user);
+        return sendJson(res, 201, { proposal: draft });
+      }
+    }
+
+    const revisionsListMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/revisions$/);
+    if (revisionsListMatch && method === 'GET') {
+      const scriptId = revisionsListMatch[1];
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      return sendJson(res, 200, proposalService.listOfficialRevisions(scriptId, user));
+    }
+
+    const revisionDetailMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/revisions\/(\d+)$/);
+    if (revisionDetailMatch && method === 'GET') {
+      const scriptId = revisionDetailMatch[1];
+      const revNum = Number(revisionDetailMatch[2]);
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const revision = proposalService.getOfficialRevisionSnapshot(scriptId, revNum, user);
+      return sendJson(res, 200, { revision });
+    }
+
+    const revisionRestoreMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/revisions\/(\d+)\/restore$/);
+    if (revisionRestoreMatch && method === 'POST') {
+      const scriptId = revisionRestoreMatch[1];
+      const revNum = Number(revisionRestoreMatch[2]);
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, scriptId, 'Owner');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const body = await readBody(req).catch(() => ({}));
+      const result = await proposalService.restoreOfficialRevision(scriptId, revNum, user, body);
+      return sendJson(res, 200, result);
     }
 
     // 12. SCRIPT BREAKDOWN

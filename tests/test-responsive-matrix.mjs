@@ -302,7 +302,7 @@ try {
   }
 
   const runtimeErrors = cdp.events.filter(e => e.method === 'Runtime.exceptionThrown');
-  ok(runtimeErrors.length === 0, 'Zero uncaught runtime exceptions across full responsive matrix');
+  ok(runtimeErrors.length === 0, 'Zero uncaught runtime exceptions across full responsive matrix', JSON.stringify(runtimeErrors.slice(0, 3).map(e => e.params?.exceptionDetails?.exception?.description || e.params?.exceptionDetails?.text)));
 } finally {
   if (cdp) cdp.close();
   try { chrome.kill(); } catch {}
