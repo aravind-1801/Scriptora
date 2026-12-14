@@ -429,60 +429,73 @@ export function threeWayMergeScreenplays(baseSp, ownerSp, proposalSp) {
     };
   }
 
-  // Three-way merge per scene
-  const { matchedA: ownMatch } = matchScenes(baseScenes, ownerScenes);
+  // Three-way merge per scene (preserving Owner's scene ordering when scenes are reordered)
+  const { matchedA: ownMatch, matchedB: ownMatchRev } = matchScenes(baseScenes, ownerScenes);
   const { matchedA: propMatch } = matchScenes(baseScenes, propScenes);
 
   const mergedScenes = [];
   const conflicts = [];
   let autoMergedCount = 0;
 
-  for (let i = 0; i < baseScenes.length; i++) {
+  const mergeMatchedBaseScene = (i) => {
     const baseSc = baseScenes[i];
     const ownIdx = ownMatch.get(i);
     const propIdx = propMatch.get(i);
     const ownSc = ownIdx !== undefined ? ownerScenes[ownIdx] : null;
     const propSc = propIdx !== undefined ? propScenes[propIdx] : null;
 
-    if (!ownSc && !propSc) continue; // Both deleted
+    if (!ownSc && !propSc) return;
     if (!ownSc && propSc) {
-      // Owner deleted scene, Editor kept/modified it -> conflict if Editor modified it
       const propEdits = alignBlocks(baseSc.blocks, propSc.blocks).some(b => b.status !== 'unchanged');
       if (propEdits) {
+        const conflictId = `conf_scene_${i}`;
         conflicts.push({
-          conflictId: `conf_scene_${i}`,
+          conflictId,
           sceneKey: baseSc.id || `scene_${i}`,
           sceneHeading: baseSc.heading,
           blockId: null,
           type: 'scene_delete_vs_edit',
           original: { type: 'scene', content: baseSc.heading },
-          ownerVersion: { type: 'deleted', content: '(Scene deleted by Owner)' },
+          ownerVersion: { type: 'deleted', content: '(Scene deleted by Owner)', deleted: true },
           proposalVersion: { type: 'scene', content: propSc.heading },
           _propScene: propSc
         });
+        mergedScenes.push({
+          _sceneConflictId: conflictId,
+          id: propSc.id || baseSc.id || `scene-${i + 1}`,
+          number: mergedScenes.length + 1,
+          slugline: propSc.slugline,
+          blocks: []
+        });
       }
-      continue;
+      return;
     }
     if (ownSc && !propSc) {
-      // Editor deleted scene, Owner kept/modified it -> conflict if Owner modified it
       const ownEdits = alignBlocks(baseSc.blocks, ownSc.blocks).some(b => b.status !== 'unchanged');
       if (ownEdits) {
+        const conflictId = `conf_scene_${i}`;
         conflicts.push({
-          conflictId: `conf_scene_${i}`,
+          conflictId,
           sceneKey: baseSc.id || `scene_${i}`,
           sceneHeading: ownSc.heading,
           blockId: null,
           type: 'scene_edit_vs_delete',
           original: { type: 'scene', content: baseSc.heading },
           ownerVersion: { type: 'scene', content: ownSc.heading },
-          proposalVersion: { type: 'deleted', content: '(Scene deleted in Proposal)' },
+          proposalVersion: { type: 'deleted', content: '(Scene deleted in Proposal)', deleted: true },
           _ownerScene: ownSc
         });
-        mergedScenes.push(ownSc);
+        mergedScenes.push({
+          _sceneConflictId: conflictId,
+          id: ownSc.id || baseSc.id || `scene-${i + 1}`,
+          number: mergedScenes.length + 1,
+          slugline: ownSc.slugline,
+          blocks: ownSc.blocks.map(b => ({ ...(b.id ? { id: b.id } : {}), type: b.type, content: b.content }))
+        });
       } else {
         autoMergedCount++;
       }
-      continue;
+      return;
     }
 
     // Both ownSc and propSc exist: merge blocks relative to baseSc
@@ -490,7 +503,7 @@ export function threeWayMergeScreenplays(baseSp, ownerSp, proposalSp) {
     const propBlocksDiff = alignBlocks(baseSc.blocks, propSc.blocks);
 
     const ownByOldIdx = new Map();
-    const ownAdditionsAfter = new Map(); // oldIdx (-1 for start) -> [blocks]
+    const ownAdditionsAfter = new Map();
     let lastOwnOld = -1;
     for (const d of ownBlocksDiff) {
       if (d.oldIndex !== null) {
@@ -546,7 +559,6 @@ export function threeWayMergeScreenplays(baseSp, ownerSp, proposalSp) {
           mergedBlocks.push({ ...(pd.blockId ? { id: pd.blockId } : {}), type: pd.newType || pd.type, content: pd.newContent });
         }
       } else {
-        // Both changed same block! Check if identical
         const sameStatus = od.status === pd.status;
         const sameText = od.newContent === pd.newContent && (od.newType || od.type) === (pd.newType || pd.type);
         if (sameStatus && sameText) {
@@ -567,7 +579,6 @@ export function threeWayMergeScreenplays(baseSp, ownerSp, proposalSp) {
             ownerVersion: { type: od.status === 'deleted' ? 'deleted' : (od.newType || od.type), content: od.status === 'deleted' ? '(Deleted by Owner)' : od.newContent, deleted: od.status === 'deleted' },
             proposalVersion: { type: pd.status === 'deleted' ? 'deleted' : (pd.newType || pd.type), content: pd.status === 'deleted' ? '(Deleted in Proposal)' : pd.newContent, deleted: pd.status === 'deleted' }
           });
-          // Placeholder keeps owner version until resolved
           mergedBlocks.push({
             ...(od.blockId ? { id: od.blockId } : {}),
             type: od.status === 'deleted' ? baseB.type : (od.newType || od.type),
@@ -585,12 +596,18 @@ export function threeWayMergeScreenplays(baseSp, ownerSp, proposalSp) {
       slugline: ownSc.slugline || propSc.slugline,
       blocks: mergedBlocks
     });
-  }
+  };
 
-  // Append newly added scenes from Owner and Proposal
-  const usedOwnerSet = new Set([...ownMatch.values()]);
-  ownerScenes.forEach((sc, idx) => {
-    if (!usedOwnerSet.has(idx)) {
+  // Walk in Owner's scene order so reordered scenes stay in Owner's order,
+  // while still processing base scenes deleted by Owner (for scene_delete_vs_edit).
+  const processedBase = new Set();
+  for (let ownIdx = 0; ownIdx < ownerScenes.length; ownIdx++) {
+    if (ownMatchRev.has(ownIdx)) {
+      const baseIdx = ownMatchRev.get(ownIdx);
+      processedBase.add(baseIdx);
+      mergeMatchedBaseScene(baseIdx);
+    } else {
+      const sc = ownerScenes[ownIdx];
       mergedScenes.push({
         id: sc.id || `scene-${mergedScenes.length + 1}`,
         number: mergedScenes.length + 1,
@@ -598,7 +615,14 @@ export function threeWayMergeScreenplays(baseSp, ownerSp, proposalSp) {
         blocks: sc.blocks.map(b => ({ ...(b.id ? { id: b.id } : {}), type: b.type, content: b.content }))
       });
     }
-  });
+  }
+  for (let baseIdx = 0; baseIdx < baseScenes.length; baseIdx++) {
+    if (!processedBase.has(baseIdx)) {
+      mergeMatchedBaseScene(baseIdx);
+    }
+  }
+
+  // Append newly added scenes from Proposal
   const usedPropSet = new Set([...propMatch.values()]);
   propScenes.forEach((sc, idx) => {
     if (!usedPropSet.has(idx)) {
@@ -630,7 +654,33 @@ export function applyConflictResolutions(mergeResult, resolutions = {}) {
   const sp = JSON.parse(JSON.stringify(mergeResult.mergedScreenplay));
   const confById = new Map((mergeResult.conflicts || []).map(c => [c.conflictId, c]));
 
+  const resolvedScenes = [];
   for (const sc of (sp.scenes || [])) {
+    if (sc._sceneConflictId) {
+      const c = confById.get(sc._sceneConflictId);
+      const choice = resolutions[sc._sceneConflictId] || 'owner';
+      if (c?.type === 'scene_delete_vs_edit') {
+        if ((choice === 'proposal' || choice === 'both') && c._propScene) {
+          resolvedScenes.push({
+            id: c._propScene.id || sc.id,
+            number: resolvedScenes.length + 1,
+            slugline: c._propScene.slugline,
+            blocks: (c._propScene.blocks || []).map(b => ({ ...(b.id ? { id: b.id } : {}), type: b.type, content: b.content }))
+          });
+        }
+      } else if (c?.type === 'scene_edit_vs_delete') {
+        if ((choice === 'owner' || choice === 'both') && c._ownerScene) {
+          resolvedScenes.push({
+            id: c._ownerScene.id || sc.id,
+            number: resolvedScenes.length + 1,
+            slugline: c._ownerScene.slugline,
+            blocks: (c._ownerScene.blocks || []).map(b => ({ ...(b.id ? { id: b.id } : {}), type: b.type, content: b.content }))
+          });
+        }
+      }
+      continue;
+    }
+
     const nextBlocks = [];
     for (const blk of (sc.blocks || [])) {
       if (!blk._conflictId) {
@@ -657,6 +707,9 @@ export function applyConflictResolutions(mergeResult, resolutions = {}) {
       }
     }
     sc.blocks = nextBlocks;
+    sc.number = resolvedScenes.length + 1;
+    resolvedScenes.push(sc);
   }
+  sp.scenes = resolvedScenes;
   return sp;
 }

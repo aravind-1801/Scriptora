@@ -1683,8 +1683,15 @@ export async function getScreenplay(scriptId) {
   if (!screenplay) {
     try {
       const data = await request(`/screenplay/${scriptId}`);
-      if (data.screenplay && data.screenplay.scenes) {
-        screenplay = data.screenplay;
+      if (data.screenplay) {
+        if (data.screenplay.encrypted && data.screenplay.encryptedPayload && !Array.isArray(data.screenplay.scenes)) {
+          const decRec = await decryptScreenplayRecordIfE2EE(scriptId, data.screenplay);
+          if (decRec?.payload?.scenes) {
+            screenplay = { ...data.screenplay, ...decRec.payload, id: scriptId };
+          }
+        } else if (data.screenplay.scenes) {
+          screenplay = data.screenplay;
+        }
       }
     } catch (err) {
       if (!shouldFallbackToOfflineCache(err)) throw err;
@@ -1779,24 +1786,22 @@ export async function saveScreenplay(scriptId, screenplay, options = {}) {
   }
   localStorage.setItem(getUserStorageKey(`screenplay_${scriptId}`), JSON.stringify(screenplay));
 
-  // If E2EE is enabled, also encrypt content locally with the master key
-  const e2eeSetting = localStorage.getItem(getUserStorageKey(`e2ee_${scriptId}`));
-  const rawKey = localStorage.getItem(getUserStorageKey(`screenplay_key_${scriptId}`));
-  if (e2eeSetting && rawKey) {
-    try {
-      const e2ee = JSON.parse(e2eeSetting);
-      if (e2ee.enabled) {
-        const masterKey = await importRawKeyFromBase64(rawKey);
-        const encPayload = await encryptScreenplayContent(screenplay, masterKey, e2ee.keyVersion || 1);
-        localStorage.setItem(getUserStorageKey(`screenplay_enc_${scriptId}`), JSON.stringify(encPayload));
-      }
-    } catch (e) {
-      console.warn('E2EE auto-encrypt on save skipped:', e);
+  // If E2EE is enabled, encrypt content locally with the master key
+  const { e2ee, rawKey } = await getE2EEConfigAndKey(scriptId);
+  let e2eeEncryptedPayload = null;
+  if (e2ee?.enabled) {
+    if (!rawKey) {
+      throw new Error('E2EE is enabled for this screenplay, but the decryption key is unavailable on this device.');
     }
+    const masterKey = await importRawKeyFromBase64(rawKey);
+    e2eeEncryptedPayload = await encryptScreenplayContent(screenplay, masterKey, e2ee.keyVersion || 1);
+    localStorage.setItem(getUserStorageKey(`screenplay_enc_${scriptId}`), JSON.stringify(e2eeEncryptedPayload));
   }
 
   try {
-    const payload = { screenplay };
+    const payload = e2ee?.enabled
+      ? { encrypted: true, encryptedPayload: e2eeEncryptedPayload }
+      : { screenplay };
     if (options.forceOverwrite) {
       payload.forceOverwrite = true;
     } else if (options.expectedRevision !== undefined && options.expectedRevision !== null) {
@@ -6468,35 +6473,52 @@ export async function deletePlanningBeat(scriptId, beatId, expectedUpdatedAt = n
 // =============================================================================
 // COLLABORATOR PROPOSALS & OFFICIAL SCREENPLAY REVISION HISTORY
 // =============================================================================
-async function encryptScreenplayPayloadIfE2EE(scriptId, payloadObj) {
-  if (typeof localStorage === 'undefined' || !payloadObj) return { encrypted: false, payload: payloadObj, encryptedPayload: null };
-  const e2eeRaw = localStorage.getItem(getUserStorageKey(`e2ee_${scriptId}`));
-  const rawKey = localStorage.getItem(getUserStorageKey(`screenplay_key_${scriptId}`));
-  if (!e2eeRaw || !rawKey) return { encrypted: false, payload: payloadObj, encryptedPayload: null };
-  try {
-    const e2ee = JSON.parse(e2eeRaw);
-    if (!e2ee?.enabled) return { encrypted: false, payload: payloadObj, encryptedPayload: null };
-    const masterKey = await importRawKeyFromBase64(rawKey);
-    const encryptedPayload = await encryptScreenplayContent(payloadObj, masterKey, e2ee.keyVersion || 1);
-    return { encrypted: true, payload: null, encryptedPayload };
-  } catch (err) {
-    console.warn('E2EE proposal encryption failed:', err);
-    return { encrypted: false, payload: payloadObj, encryptedPayload: null };
+async function getE2EEConfigAndKey(scriptId) {
+  let e2ee = null;
+  let rawKey = null;
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(getUserStorageKey(`e2ee_${scriptId}`));
+      if (raw) e2ee = JSON.parse(raw);
+    } catch (_) {}
+    rawKey = localStorage.getItem(getUserStorageKey(`screenplay_key_${scriptId}`)) || null;
   }
+  if (!e2ee) {
+    try {
+      e2ee = await localRepo.getCryptoValue(`e2ee_${scriptId}`, null);
+    } catch (_) {}
+  }
+  if (!rawKey) {
+    try {
+      rawKey = await localRepo.getCryptoValue(`screenplay_key_${scriptId}`, null);
+    } catch (_) {}
+  }
+  return { e2ee, rawKey };
+}
+
+async function encryptScreenplayPayloadIfE2EE(scriptId, payloadObj) {
+  if (!payloadObj) return { encrypted: false, payload: payloadObj, encryptedPayload: null };
+  const { e2ee, rawKey } = await getE2EEConfigAndKey(scriptId);
+  if (!e2ee?.enabled) return { encrypted: false, payload: payloadObj, encryptedPayload: null };
+  if (!rawKey) {
+    throw new Error('E2EE is enabled for this screenplay, but the encryption key is missing on this device.');
+  }
+  const masterKey = await importRawKeyFromBase64(rawKey);
+  const encryptedPayload = await encryptScreenplayContent(payloadObj, masterKey, e2ee.keyVersion || 1);
+  return { encrypted: true, payload: null, encryptedPayload };
 }
 
 async function decryptScreenplayRecordIfE2EE(scriptId, record) {
   if (!record || !record.encrypted || !record.encryptedPayload) return record;
-  if (typeof localStorage === 'undefined') return record;
-  const rawKey = localStorage.getItem(getUserStorageKey(`screenplay_key_${scriptId}`));
-  if (!rawKey) return record;
+  const { rawKey } = await getE2EEConfigAndKey(scriptId);
+  if (!rawKey) return { ...record, decryptionError: 'Missing E2EE screenplay key on this device.' };
   try {
     const masterKey = await importRawKeyFromBase64(rawKey);
     const decrypted = await decryptScreenplayContent(record.encryptedPayload, masterKey);
     return { ...record, payload: decrypted };
   } catch (err) {
     console.warn('E2EE proposal/revision decryption failed:', err);
-    return record;
+    return { ...record, decryptionError: 'Unable to decrypt payload with the current screenplay key.' };
   }
 }
 
@@ -6544,7 +6566,7 @@ export async function saveProposalDraft(scriptId, data = {}) {
     });
     if (res?.proposal && typeof localStorage !== 'undefined') {
       try {
-        localStorage.setItem(draftKey, JSON.stringify({ ...res.proposal, payload: plainPayload }));
+        localStorage.setItem(draftKey, JSON.stringify({ ...res.proposal, payload: encInfo.encrypted ? null : plainPayload }));
       } catch (_) {}
     }
     return res;
@@ -6557,7 +6579,7 @@ export async function saveProposalDraft(scriptId, data = {}) {
 export async function submitProposal(scriptId, proposalId, data = {}) {
   const opId = data.operationId || makeOperationId('prop_sub');
   const encInfo = data.payload ? await encryptScreenplayPayloadIfE2EE(scriptId, data.payload) : { encrypted: false, payload: null, encryptedPayload: null };
-  return await request(`/scripts/${scriptId}/proposals/${proposalId}/submit`, {
+  const res = await request(`/scripts/${scriptId}/proposals/${proposalId}/submit`, {
     method: 'POST',
     headers: { 'X-Idempotency-Key': opId },
     body: JSON.stringify({
@@ -6568,6 +6590,16 @@ export async function submitProposal(scriptId, proposalId, data = {}) {
     }),
     moduleName: 'proposals'
   });
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const draftKey = getUserStorageKey(`proposal_draft_${scriptId}`);
+      const cached = JSON.parse(localStorage.getItem(draftKey) || 'null');
+      if (cached && cached.id === proposalId) {
+        localStorage.removeItem(draftKey);
+      }
+    } catch (_) {}
+  }
+  return res;
 }
 
 export async function withdrawProposal(scriptId, proposalId) {

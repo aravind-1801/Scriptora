@@ -102,15 +102,28 @@ function stripProposalForList(p) {
 
 function assertE2EEPayloadCompliance(scriptId, { encryptedPayload, payload }) {
   const e2eeEnabled = Boolean(db.e2ee?.[scriptId]?.enabled);
+  const isValidEnc = (ep) => Boolean(
+    ep &&
+    typeof ep === 'object' &&
+    typeof ep.ciphertext === 'string' &&
+    ep.ciphertext.trim().length > 0 &&
+    typeof ep.iv === 'string' &&
+    ep.iv.trim().length > 0
+  );
   if (e2eeEnabled) {
-    if (!encryptedPayload) {
-      const err = new Error('Encrypted payload is required when E2EE is enabled for this screenplay.');
+    if (!isValidEnc(encryptedPayload)) {
+      const err = new Error('Valid encrypted payload (ciphertext and iv) is required when E2EE is enabled for this screenplay.');
       err.status = 400;
       throw err;
     }
     return { encrypted: true, encryptedPayload, payload: null };
   }
   if (encryptedPayload && !payload) {
+    if (!isValidEnc(encryptedPayload)) {
+      const err = new Error('Malformed encrypted payload.');
+      err.status = 400;
+      throw err;
+    }
     return { encrypted: true, encryptedPayload, payload: null };
   }
   return { encrypted: false, encryptedPayload: null, payload: payload || null };
@@ -166,14 +179,28 @@ function applyPayloadToCanonicalScreenplay(scriptId, { encrypted, encryptedPaylo
 export async function recordOwnerOfficialRevision(scriptId, actorUser, screenplayObj, { encryptedPayload = null, explicitRevision = false, changeSummary = null } = {}) {
   const revs = ensureOfficialRevisions(scriptId);
   const nowIso = new Date().toISOString();
-  const isEnc = Boolean(encryptedPayload || (db.e2ee?.[scriptId]?.enabled && screenplayObj?.encryptedPayload));
-  const encObj = encryptedPayload || (isEnc ? screenplayObj?.encryptedPayload : null);
-  const plainObj = isEnc ? null : JSON.parse(JSON.stringify({ scenes: screenplayObj?.scenes || [], title: screenplayObj?.title || 'Untitled Screenplay' }));
+  const compliance = assertE2EEPayloadCompliance(scriptId, {
+    encryptedPayload: encryptedPayload || screenplayObj?.encryptedPayload || null,
+    payload: { scenes: screenplayObj?.scenes || [], title: screenplayObj?.title || 'Untitled Screenplay' }
+  });
+  const isEnc = compliance.encrypted;
+  const encObj = compliance.encryptedPayload;
+  const plainObj = compliance.payload;
 
   const sorted = [...revs].sort((a, b) => (b.revision || 0) - (a.revision || 0));
   const latest = sorted[0] || null;
   const actorId = actorUser?.id || actorUser?.uid || 'owner';
   const actorName = actorUser?.name || actorUser?.email || 'Owner';
+
+  // No-op save protection: do not create a redundant revision when content is identical
+  if (latest && !explicitRevision) {
+    const sameContent = isEnc
+      ? (latest.encrypted && latest.encryptedPayload?.ciphertext === encObj?.ciphertext)
+      : (!latest.encrypted && computeScreenplayHashSync(latest.payload || {}) === computeScreenplayHashSync(plainObj || {}));
+    if (sameContent) {
+      return latest;
+    }
+  }
 
   if (
     latest &&
@@ -371,15 +398,13 @@ export async function submitProposal(scriptId, proposalId, user, data = {}) {
     throw err;
   }
 
-  if (data.encryptedPayload || data.payload) {
-    const compliance = assertE2EEPayloadCompliance(scriptId, {
-      encryptedPayload: data.encryptedPayload || null,
-      payload: data.payload || null
-    });
-    p.encrypted = compliance.encrypted;
-    p.encryptedPayload = compliance.encryptedPayload;
-    p.payload = compliance.payload;
-  }
+  const compliance = assertE2EEPayloadCompliance(scriptId, {
+    encryptedPayload: data.encryptedPayload ?? p.encryptedPayload ?? null,
+    payload: data.payload ?? p.payload ?? null
+  });
+  p.encrypted = compliance.encrypted;
+  p.encryptedPayload = compliance.encryptedPayload;
+  p.payload = compliance.payload;
   if (data.summary !== undefined) p.summary = String(data.summary || '').trim().slice(0, 280);
   if (data.changeSummary !== undefined) p.changeSummary = sanitizeChangeSummary(data.changeSummary);
 
@@ -564,6 +589,9 @@ export async function rejectProposal(scriptId, proposalId, ownerUser, data = {})
     err.status = 403;
     throw err;
   }
+  const opId = data.operationId || null;
+  const prev = findProcessedProposalOp(scriptId, opId);
+  if (prev) return { ...prev.result, idempotentReplay: true };
   const p = ensureScriptProposals(scriptId).find(x => x.id === proposalId);
   if (!p) {
     const err = new Error('Proposal not found.');
@@ -583,6 +611,8 @@ export async function rejectProposal(scriptId, proposalId, ownerUser, data = {})
   p.reviewedAt = nowIso;
   p.updatedAt = nowIso;
 
+  const result = { proposal: stripProposalForList(p) };
+  recordProcessedProposalOp(scriptId, opId, result);
   await persistScriptState(scriptId, { throwOnError: true });
 
   if (p.authorId && p.authorId !== (ownerUser.id || ownerUser.uid)) {
@@ -597,7 +627,7 @@ export async function rejectProposal(scriptId, proposalId, ownerUser, data = {})
     });
   }
 
-  return { proposal: stripProposalForList(p) };
+  return result;
 }
 
 export async function createRevisedDraft(scriptId, rejectedProposalId, user) {

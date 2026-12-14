@@ -138,42 +138,169 @@ function renderSceneComparisonHtml(sceneDiff) {
   `;
 }
 
-export async function mountCollaboratorsReviewSection({ containerId, scriptId, activeScript, navigate }) {
-  const mount = document.getElementById(containerId);
-  if (!mount || !scriptId) return;
+let activePopupCleanup = null;
 
+export function closeReviewHistoryPopup() {
+  if (typeof activePopupCleanup === 'function') {
+    activePopupCleanup();
+    activePopupCleanup = null;
+  }
+  const existing = document.getElementById('cr-popup-overlay');
+  if (existing) existing.remove();
+}
+
+export async function openReviewPopup({ scriptId, activeScript, navigate, initialTab = null, proposalId = null } = {}) {
+  return openReviewHistoryPopup({ mode: 'review', scriptId, activeScript, navigate, initialTab, proposalId });
+}
+
+export async function openHistoryPopup({ scriptId, activeScript, navigate, revision = null } = {}) {
+  return openReviewHistoryPopup({ mode: 'history', scriptId, activeScript, navigate, revision });
+}
+
+export function handleReviewHistoryDeepLink({ scriptId, activeScript, navigate } = {}) {
+  if (!scriptId) return false;
   const urlParams = new URLSearchParams(window.location.search || '');
   const deepTab = urlParams.get('tab');
   const deepProposalId = urlParams.get('proposalId');
   const deepRevision = urlParams.get('revision');
 
+  if (deepTab === 'history' || deepRevision) {
+    openHistoryPopup({ scriptId, activeScript, navigate, revision: deepRevision ? Number(deepRevision) : null });
+    return true;
+  }
+  if (deepProposalId || ['review', 'reviewed', 'drafts', 'submissions'].includes(deepTab)) {
+    openReviewPopup({ scriptId, activeScript, navigate, initialTab: deepTab, proposalId: deepProposalId });
+    return true;
+  }
+  return false;
+}
+
+async function openReviewHistoryPopup({ mode, scriptId, activeScript, navigate, initialTab = null, proposalId = null, revision = null }) {
+  if (!scriptId) return;
+  closeReviewHistoryPopup();
+
+  const isHistory = mode === 'history';
+  const overlay = document.createElement('div');
+  overlay.id = 'cr-popup-overlay';
+  overlay.setAttribute('data-popup-mode', mode);
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-labelledby', 'cr-popup-title');
+  overlay.className = 'fixed inset-0 z-[120] bg-slate-900/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5';
+
+  overlay.innerHTML = `
+    <div id="cr-popup-card" class="bg-white rounded-2xl border border-slate-200/90 shadow-2xl w-full max-w-4xl max-h-[90dvh] flex flex-col overflow-hidden">
+      <div class="px-4 sm:px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-3 shrink-0">
+        <div class="min-w-0">
+          <h3 id="cr-popup-title" class="font-heading font-bold text-sm sm:text-base text-slate-900 flex items-center gap-1.5">
+            <span class="material-symbols-outlined text-[18px] text-blue-600">${isHistory ? 'history' : 'rate_review'}</span>
+            <span>${isHistory ? 'Official History' : 'Review Changes'}</span>
+          </h3>
+          <p class="text-[11px] text-slate-500 truncate">${isHistory ? 'Official screenplay revision timeline, comparisons, and restore' : 'Collaborator proposals, working drafts, and conflict resolution'} · ${esc(activeScript?.title || 'Screenplay')}</p>
+        </div>
+        <button type="button" id="cr-popup-close" aria-label="Close popup" class="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-slate-800 flex items-center justify-center transition-colors shrink-0 cursor-pointer">
+          <span class="material-symbols-outlined text-[18px]">close</span>
+        </button>
+      </div>
+      <div id="cr-popup-mount" class="p-4 sm:p-5 overflow-y-auto flex-1"></div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') {
+      if (document.getElementById('cr-reject-modal')) return;
+      closeReviewHistoryPopup();
+    }
+  };
+  document.addEventListener('keydown', onKeyDown);
+  window.addEventListener('popstate', closeReviewHistoryPopup);
+  activePopupCleanup = () => {
+    document.removeEventListener('keydown', onKeyDown);
+    window.removeEventListener('popstate', closeReviewHistoryPopup);
+  };
+
+  overlay.addEventListener('click', (e) => {
+    if (e.target === overlay) closeReviewHistoryPopup();
+  });
+  overlay.querySelector('#cr-popup-close').onclick = () => closeReviewHistoryPopup();
+
+  const safeNavigate = (path) => {
+    closeReviewHistoryPopup();
+    if (typeof navigate === 'function') navigate(path);
+  };
+
+  return mountCollaboratorsReviewSection({
+    containerId: 'cr-popup-mount',
+    scriptId,
+    activeScript,
+    navigate: safeNavigate,
+    mode,
+    initialTab,
+    initialProposalId: proposalId,
+    initialRevision: revision,
+    embeddedInPopup: true
+  });
+}
+
+export async function mountCollaboratorsReviewSection({
+  containerId,
+  scriptId,
+  activeScript,
+  navigate,
+  mode = 'all',
+  initialTab = null,
+  initialProposalId = null,
+  initialRevision = null,
+  embeddedInPopup = false
+}) {
+  const mount = document.getElementById(containerId);
+  if (!mount || !scriptId) return;
+
+  const urlParams = new URLSearchParams(window.location.search || '');
+  const deepTab = initialTab ?? urlParams.get('tab');
+  const deepProposalId = initialProposalId ?? urlParams.get('proposalId');
+  const deepRevision = initialRevision ?? urlParams.get('revision');
+
   let role = 'Viewer';
   let currentOfficialRevision = 1;
   let proposals = [];
   let revisions = [];
-  let activeTab = 'history';
-  let activeProposalId = deepProposalId || null;
-  let activeRevisionNum = deepRevision ? Number(deepRevision) : null;
+  let activeTab = mode === 'history' ? 'history' : 'pending';
+  let activeProposalId = mode === 'history' ? null : (deepProposalId || null);
+  let activeRevisionNum = mode === 'review' ? null : (deepRevision ? Number(deepRevision) : null);
   let selectedSceneKey = null;
   let reviewMode = null; // null | { kind: 'proposal', proposal, baseSp, propSp, diff } | { kind: 'history', revA, revB, spA, spB, diff }
 
-  mount.innerHTML = `
-    <section id="collab-review-section" class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 flex flex-col gap-4">
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
-        <div>
-          <h3 class="font-heading font-bold text-sm sm:text-base text-slate-900 flex items-center gap-1.5">
-            <span class="material-symbols-outlined text-[18px] text-blue-600">rate_review</span>
-            <span>Review & Changes</span>
-          </h3>
-          <p class="text-[11px] text-slate-500">Proposals, working drafts, and official revision history for ${esc(activeScript?.title || 'this screenplay')}.</p>
+  if (embeddedInPopup) {
+    mount.innerHTML = `
+      <section id="collab-review-section" data-mode="${esc(mode)}" class="flex flex-col gap-3.5">
+        <div id="cr-tabs" class="flex flex-wrap items-center gap-1.5 ${mode === 'history' ? 'hidden' : ''}"></div>
+        <div id="cr-body" class="flex flex-col gap-3">
+          <div class="text-xs text-slate-400 py-6 text-center">Loading ${mode === 'history' ? 'official revision history' : 'proposals and drafts'}...</div>
         </div>
-        <div id="cr-tabs" class="flex flex-wrap items-center gap-1.5"></div>
-      </div>
-      <div id="cr-body" class="flex flex-col gap-3">
-        <div class="text-xs text-slate-400 py-6 text-center">Loading review & revision history...</div>
-      </div>
-    </section>
-  `;
+      </section>
+    `;
+  } else {
+    mount.innerHTML = `
+      <section id="collab-review-section" data-mode="${esc(mode)}" class="bg-white rounded-2xl border border-slate-200/80 shadow-xs p-4 sm:p-5 flex flex-col gap-4">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div>
+            <h3 class="font-heading font-bold text-sm sm:text-base text-slate-900 flex items-center gap-1.5">
+              <span class="material-symbols-outlined text-[18px] text-blue-600">rate_review</span>
+              <span>Review & Changes</span>
+            </h3>
+            <p class="text-[11px] text-slate-500">Proposals, working drafts, and official revision history for ${esc(activeScript?.title || 'this screenplay')}.</p>
+          </div>
+          <div id="cr-tabs" class="flex flex-wrap items-center gap-1.5"></div>
+        </div>
+        <div id="cr-body" class="flex flex-col gap-3">
+          <div class="text-xs text-slate-400 py-6 text-center">Loading review & revision history...</div>
+        </div>
+      </section>
+    `;
+  }
 
   const tabsEl = mount.querySelector('#cr-tabs');
   const bodyEl = mount.querySelector('#cr-body');
@@ -201,14 +328,26 @@ export async function mountCollaboratorsReviewSection({ containerId, scriptId, a
       proposals = [];
     }
 
-    // Determine default tab
-    if (deepTab === 'review' && role === 'Owner') activeTab = 'pending';
-    else if (deepTab === 'reviewed' && role === 'Owner') activeTab = 'reviewed';
-    else if (deepTab === 'drafts' && role === 'Editor') activeTab = 'drafts';
-    else if (deepTab === 'submissions' && role === 'Editor') activeTab = 'submissions';
-    else if (deepTab === 'history') activeTab = 'history';
-    else if (!['pending', 'reviewed', 'drafts', 'submissions', 'history'].includes(activeTab) || (activeTab !== 'history' && role !== 'Owner' && role !== 'Editor')) {
-      activeTab = role === 'Owner' ? 'pending' : (role === 'Editor' ? 'drafts' : 'history');
+    // Determine default tab respecting independent popup mode
+    if (mode === 'history') {
+      activeTab = 'history';
+    } else if (mode === 'review') {
+      if (deepTab === 'review' && role === 'Owner') activeTab = 'pending';
+      else if (deepTab === 'reviewed' && role === 'Owner') activeTab = 'reviewed';
+      else if (deepTab === 'drafts' && role === 'Editor') activeTab = 'drafts';
+      else if (deepTab === 'submissions' && role === 'Editor') activeTab = 'submissions';
+      else if (!['pending', 'reviewed', 'drafts', 'submissions'].includes(activeTab)) {
+        activeTab = role === 'Owner' ? 'pending' : (role === 'Editor' ? 'drafts' : 'restricted');
+      }
+    } else {
+      if (deepTab === 'review' && role === 'Owner') activeTab = 'pending';
+      else if (deepTab === 'reviewed' && role === 'Owner') activeTab = 'reviewed';
+      else if (deepTab === 'drafts' && role === 'Editor') activeTab = 'drafts';
+      else if (deepTab === 'submissions' && role === 'Editor') activeTab = 'submissions';
+      else if (deepTab === 'history') activeTab = 'history';
+      else if (!['pending', 'reviewed', 'drafts', 'submissions', 'history'].includes(activeTab) || (activeTab !== 'history' && role !== 'Owner' && role !== 'Editor')) {
+        activeTab = role === 'Owner' ? 'pending' : (role === 'Editor' ? 'drafts' : 'history');
+      }
     }
 
     if (activeProposalId && !reviewMode) {
@@ -232,16 +371,16 @@ export async function mountCollaboratorsReviewSection({ containerId, scriptId, a
       defs = [
         { id: 'pending', label: `Pending${pendingCount > 0 ? ` (${pendingCount})` : ''}` },
         { id: 'reviewed', label: 'Reviewed' },
-        { id: 'history', label: 'Official History' }
+        ...(mode === 'all' ? [{ id: 'history', label: 'Official History' }] : [])
       ];
     } else if (role === 'Editor') {
       defs = [
         { id: 'drafts', label: 'My Drafts' },
         { id: 'submissions', label: 'My Submissions' },
-        { id: 'history', label: 'Official History' }
+        ...(mode === 'all' ? [{ id: 'history', label: 'Official History' }] : [])
       ];
     } else {
-      defs = [{ id: 'history', label: 'Official History' }];
+      defs = mode === 'review' ? [] : [{ id: 'history', label: 'Official History' }];
     }
 
     tabsEl.innerHTML = defs.map(d => `
@@ -450,7 +589,7 @@ export async function mountCollaboratorsReviewSection({ containerId, scriptId, a
       const mergeRes = threeWayMergeScreenplays(reviewMode.baseSp, ownerSp, reviewMode.propSp);
 
       if (mergeRes.conflicts.length > 0) {
-        renderConflictResolutionPanel(proposal, latestRevNum, mergeRes);
+        renderConflictResolutionPanel(proposal, latestRevNum, mergeRes, ownerSp);
         return;
       }
 
@@ -477,18 +616,17 @@ export async function mountCollaboratorsReviewSection({ containerId, scriptId, a
     }
   }
 
-  function renderConflictResolutionPanel(proposal, latestRevNum, mergeRes) {
+  function renderConflictResolutionPanel(proposal, latestRevNum, mergeRes, ownerSp = { scenes: [] }) {
     const area = bodyEl.querySelector('#cr-conflict-area');
     if (!area) return;
     const resolutions = {};
-    mergeRes.conflicts.forEach(c => { resolutions[c.conflictId] = 'owner'; });
 
     area.innerHTML = `
       <div id="cr-3way-panel" class="rounded-xl border border-rose-300 bg-rose-50/70 p-4 flex flex-col gap-3">
         <div class="flex items-center justify-between gap-2">
           <div>
             <h4 class="text-xs sm:text-sm font-bold text-rose-900">Three-Way Conflict Resolution Required (${mergeRes.conflicts.length})</h4>
-            <p class="text-[11px] text-rose-700">Official Revision ${latestRevNum} modified blocks that overlap with this proposal. Choose how to resolve each conflict.</p>
+            <p class="text-[11px] text-rose-700">Official Revision ${latestRevNum} modified blocks that overlap with this proposal. Explicitly choose how to resolve each conflict before publishing.</p>
           </div>
         </div>
         ${mergeRes.conflicts.map(c => `
@@ -509,7 +647,7 @@ export async function mountCollaboratorsReviewSection({ containerId, scriptId, a
               </div>
             </div>
             <div class="flex flex-wrap items-center gap-2 pt-1">
-              <label class="inline-flex items-center gap-1 text-xs cursor-pointer"><input type="radio" name="res_${esc(c.conflictId)}" value="owner" checked> Keep Owner</label>
+              <label class="inline-flex items-center gap-1 text-xs cursor-pointer"><input type="radio" name="res_${esc(c.conflictId)}" value="owner"> Keep Owner</label>
               <label class="inline-flex items-center gap-1 text-xs cursor-pointer"><input type="radio" name="res_${esc(c.conflictId)}" value="proposal"> Use Proposal</label>
               <label class="inline-flex items-center gap-1 text-xs cursor-pointer"><input type="radio" name="res_${esc(c.conflictId)}" value="both"> Keep Both</label>
             </div>
@@ -526,21 +664,29 @@ export async function mountCollaboratorsReviewSection({ containerId, scriptId, a
     area.querySelector('#cr-confirm-conflicts').onclick = async () => {
       for (const c of mergeRes.conflicts) {
         const checked = area.querySelector(`input[name="res_${c.conflictId}"]:checked`);
-        resolutions[c.conflictId] = checked ? checked.value : 'owner';
+        if (!checked) {
+          showToast('Please resolve all conflicts before publishing.', 'warning');
+          return;
+        }
+        resolutions[c.conflictId] = checked.value;
       }
       const resolvedSp = applyConflictResolutions(mergeRes, resolutions);
-      const finalDiff = diffScreenplays(resolvedSp, resolvedSp);
+      const finalDiff = diffScreenplays(ownerSp, resolvedSp);
       try {
         await api.acceptProposal(scriptId, proposal.id, {
           expectedOfficialRevision: latestRevNum,
           payload: resolvedSp,
-          changeSummary: mergeRes.summary || finalDiff.summary
+          changeSummary: finalDiff.summary || mergeRes.summary
         });
         showToast(`Conflicts resolved — published Revision ${latestRevNum + 1}`);
         reviewMode = null;
         activeProposalId = null;
         await loadAllData();
       } catch (err) {
+        if (err?.status === 409 && err?.code === 'STALE_OFFICIAL_REVISION') {
+          showToast('Official screenplay updated during conflict resolution. Re-running conflict check...', 'warning');
+          return handleAcceptProposal(proposal);
+        }
         showToast(err?.message || 'Failed to publish merged revision', 'error');
       }
     };
@@ -660,7 +806,10 @@ export async function mountCollaboratorsReviewSection({ containerId, scriptId, a
   function renderBody() {
     if (!bodyEl) return;
 
-    if (activeTab === 'pending') {
+    if (activeTab === 'restricted' || (mode === 'review' && role !== 'Owner' && role !== 'Editor')) {
+      bodyEl.innerHTML = `<div class="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-slate-200/70">Proposal review and working drafts are available only to the Screenplay Owner and assigned Editors. Use <strong>History</strong> to inspect official revisions.</div>`;
+      return;
+    } else if (activeTab === 'pending') {
       const list = proposals.filter(p => p.status === 'pending');
       if (list.length === 0) {
         bodyEl.innerHTML = `<div class="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-slate-200/70">No pending proposals waiting for review.</div>`;

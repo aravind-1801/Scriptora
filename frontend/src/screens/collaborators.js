@@ -6,7 +6,11 @@ import { isLocalMode } from '../services/dataMode.js';
 import * as localRepo from '../services/localRepository.js';
 import { showToast } from '../components/toast.js';
 import { setupPopupToggle, openModal, closeModal } from '../utils/popupPosition.js';
-import { mountCollaboratorsReviewSection } from '../components/collaboratorsReviewSection.js';
+import {
+  openReviewPopup,
+  openHistoryPopup,
+  handleReviewHistoryDeepLink
+} from '../components/collaboratorsReviewSection.js';
 import {
   getOrCreateUserDeviceKeyPair,
   generateScreenplayKey,
@@ -25,7 +29,7 @@ export function renderCollaboratorsScreen(fromParam = null, scriptParam = null) 
   const isFromEditor = from === 'editor';
   const returnUrl = isFromEditor && scriptId ? (sessionStorage.getItem('scriptora_editor_return') || `/editor/${scriptId}`) : '/profile';
 
-  const script = scriptsList.find(s => s.id === scriptId) || scriptsList[0] || null;
+  const script = scriptsList.find(s => s.id === scriptId) || scriptsList[0] || (scriptId ? { id: scriptId, title: 'Screenplay' } : null);
 
   if (!script) {
     return `
@@ -114,6 +118,32 @@ export function renderCollaboratorsScreen(fromParam = null, scriptParam = null) 
               <span>Details</span>
             </button>
           </div>
+        </div>
+
+        <!-- Review & History Entry Buttons (Dashed-outline matching Import Other Screenplay) -->
+        <div class="grid grid-cols-2 gap-2.5" id="collab-review-history-actions">
+          <button type="button" id="btn-collab-review" class="w-full p-3 rounded-xl bg-slate-50 hover:bg-slate-100 border border-dashed border-slate-300 transition-colors flex items-center justify-between text-left group cursor-pointer">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-8 h-8 rounded-lg bg-white border border-slate-200 flex items-center justify-center text-slate-600 shrink-0 group-hover:text-blue-600 group-hover:border-blue-300 transition-colors">
+                <span class="material-symbols-outlined text-[18px]">rate_review</span>
+              </div>
+              <div class="flex flex-col min-w-0">
+                <span class="text-xs font-semibold text-slate-900 truncate">Review</span>
+                <span class="text-[10px] text-slate-500 truncate">Proposals &amp; drafts</span>
+              </div>
+            </div>
+          </button>
+          <button type="button" id="btn-collab-history" class="w-full p-3 rounded-xl bg-slate-50 hover:bg-slate-100 border border-dashed border-slate-300 transition-colors flex items-center justify-between text-left group cursor-pointer">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-8 h-8 rounded-lg bg-white border border-slate-200 flex items-center justify-center text-slate-600 shrink-0 group-hover:text-blue-600 group-hover:border-blue-300 transition-colors">
+                <span class="material-symbols-outlined text-[18px]">history</span>
+              </div>
+              <div class="flex flex-col min-w-0">
+                <span class="text-xs font-semibold text-slate-900 truncate">History</span>
+                <span class="text-[10px] text-slate-500 truncate">Official revisions</span>
+              </div>
+            </div>
+          </button>
         </div>
 
         <!-- Add Collaborator Action Bar -->
@@ -327,8 +357,6 @@ export function renderCollaboratorsScreen(fromParam = null, scriptParam = null) 
         </div>
 
       </div>
-
-      <div id="collab-review-mount" class="mt-1"></div>
     </main>
 
     <!-- INLINE ROLE SELECTOR POPOVER (Positioned dynamically) -->
@@ -456,7 +484,7 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
   const scriptsList = store.state.scripts || [];
   const rawScript = scriptParam || urlParams.get('scriptId') || store.state.editorReturnScriptId || store.state.selectedScriptId || scriptsList[0]?.id || null;
   const scriptId = rawScript && rawScript !== 'null' && rawScript !== 'undefined' ? rawScript : null;
-  const activeScript = scriptId ? scriptsList.find(s => s.id === scriptId) || null : null;
+  const activeScript = scriptId ? (scriptsList.find(s => s.id === scriptId) || { id: scriptId, title: 'Screenplay' }) : null;
   const isFromEditor = from === 'editor';
   const returnUrl = isFromEditor && scriptId ? (sessionStorage.getItem('scriptora_editor_return') || `/editor/${scriptId}`) : '/profile';
 
@@ -1345,7 +1373,17 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
     }
   }
 
+  // Review & History independent popup triggers + notification deep-link handling
+  const reviewBtn = document.getElementById('btn-collab-review');
+  const historyBtn = document.getElementById('btn-collab-history');
+  if (reviewBtn) {
+    reviewBtn.onclick = () => openReviewPopup({ scriptId, activeScript, navigate });
+  }
+  if (historyBtn) {
+    historyBtn.onclick = () => openHistoryPopup({ scriptId, activeScript, navigate });
+  }
+
   // Initialize view
   loadList();
-  mountCollaboratorsReviewSection({ containerId: 'collab-review-mount', scriptId, activeScript, navigate });
+  handleReviewHistoryDeepLink({ scriptId, activeScript, navigate });
 }

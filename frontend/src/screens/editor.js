@@ -7,6 +7,7 @@ import { LOGO_URL } from '../utils/brand.js';
 import { computeEditorDiagnostics, applyQuickFixToScreenplay } from '../utils/editorDiagnostics.js';
 import { computeScreenplayHashSync } from '../engine/screenplayAnalytics.js';
 import { openModal, closeModal } from '../utils/popupPosition.js';
+import { openReviewPopup, openHistoryPopup } from '../components/collaboratorsReviewSection.js';
 import {
   isValidCharacterName,
   cleanCharacterName,
@@ -275,10 +276,14 @@ export function renderEditorScreen(scriptId, targetScene = null) {
               <span class="material-symbols-outlined text-[17px]">settings</span>
             </button>
 
-          <!-- Production -->
-          <button id="btn-open-production" class="h-7 flex items-center gap-1 px-2.5 rounded-lg bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-100 active:scale-95 transition-all shrink-0">
-            <span class="material-symbols-outlined text-[15px] text-blue-600">movie</span>
-            <span>Production</span>
+          <!-- Review & History -->
+          <button id="btn-editor-review" class="h-7 flex items-center gap-1 px-2.5 rounded-lg bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-100 active:scale-95 transition-all shrink-0" title="Review Proposals &amp; Working Drafts">
+            <span class="material-symbols-outlined text-[15px] text-blue-600">rate_review</span>
+            <span>Review</span>
+          </button>
+          <button id="btn-editor-history" class="h-7 flex items-center gap-1 px-2.5 rounded-lg bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-100 active:scale-95 transition-all shrink-0" title="Official Revision History">
+            <span class="material-symbols-outlined text-[15px] text-blue-600">history</span>
+            <span>History</span>
           </button>
 
           <!-- Diagnostics Drawer Toggle -->
@@ -1229,13 +1234,32 @@ export async function attachEditorEvents(scriptId, navigate) {
     };
   }
 
+  // Review & History independent popups from Editor secondary toolbar (attach immediately before async load)
+  const editorReviewBtn = document.getElementById('btn-editor-review');
+  const editorHistoryBtn = document.getElementById('btn-editor-history');
+  const resolveEditorScriptObj = () => currentScreenplay || (store.state.scripts || []).find(s => s.id === scriptId) || { id: scriptId, title: 'Screenplay' };
+  if (editorReviewBtn) {
+    editorReviewBtn.onclick = () => openReviewPopup({ scriptId, activeScript: resolveEditorScriptObj(), navigate });
+  }
+  if (editorHistoryBtn) {
+    editorHistoryBtn.onclick = () => openHistoryPopup({ scriptId, activeScript: resolveEditorScriptObj(), navigate });
+  }
+
   // 2. Load Screenplay Model
   currentScreenplay = await api.getScreenplay(scriptId);
   try {
     const editorParams = new URLSearchParams(window.location.search || '');
     const requestedDraftId = editorParams.get('draftId');
-    if (requestedDraftId) {
-      const dRes = await api.getProposalDetail(scriptId, requestedDraftId).catch(() => null);
+    let targetDraftId = requestedDraftId;
+    if (!targetDraftId) {
+      const propListRes = await api.getProposals(scriptId).catch(() => null);
+      if (propListRes?.role === 'Editor' && Array.isArray(propListRes.proposals)) {
+        const activeDraft = propListRes.proposals.find(p => p.status === 'draft');
+        if (activeDraft?.id) targetDraftId = activeDraft.id;
+      }
+    }
+    if (targetDraftId) {
+      const dRes = await api.getProposalDetail(scriptId, targetDraftId).catch(() => null);
       if (dRes?.proposal?.status === 'draft' && Array.isArray(dRes?.proposal?.payload?.scenes)) {
         currentScreenplay = { ...currentScreenplay, ...dRes.proposal.payload, id: scriptId, revision: dRes.proposal.baseRevision || currentScreenplay?.revision };
       }
@@ -6458,8 +6482,7 @@ function setupToolbarAndMenu(scriptId, navigate) {
     };
   });
 
-  // Production button
-  const prodBtn = document.getElementById('btn-open-production');
+  // Production button (Settings menu)
   const menuProdBtn = document.getElementById('menu-btn-production');
   const openProductionFromEditor = () => {
     const targetScriptId = scriptId || store.state.selectedScriptId || store.state.scripts?.[0]?.id || null;
@@ -6470,7 +6493,6 @@ function setupToolbarAndMenu(scriptId, navigate) {
       navigate('/production?from=editor');
     }
   };
-  if (prodBtn) prodBtn.onclick = openProductionFromEditor;
 
   const diagBtn = document.getElementById('btn-editor-diagnostics');
   const diagDrawer = document.getElementById('editor-diagnostics-drawer');

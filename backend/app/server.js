@@ -690,9 +690,23 @@ export const server = http.createServer(async (req, res) => {
         }
         const body = await readBody(req);
         try {
-          const updated = screenplayService.saveScreenplay(id, body);
+          const e2eeEnabled = Boolean(db.e2ee?.[id]?.enabled);
+          const encPayload = body?.encryptedPayload || body?.screenplay?.encryptedPayload || null;
+          let saveBody = body;
+          if (e2eeEnabled) {
+            if (!encPayload || typeof encPayload !== 'object' || typeof encPayload.ciphertext !== 'string' || !encPayload.ciphertext.trim() || typeof encPayload.iv !== 'string' || !encPayload.iv.trim()) {
+              return sendJson(res, 400, { error: 'Valid encrypted payload (ciphertext and iv) is required when E2EE is enabled for this screenplay.' });
+            }
+            const spObj = body?.screenplay ? { ...body.screenplay } : { ...body };
+            delete spObj.scenes;
+            delete spObj.content;
+            spObj.encrypted = true;
+            spObj.encryptedPayload = encPayload;
+            saveBody = body?.screenplay ? { ...body, screenplay: spObj } : spObj;
+          }
+          const updated = screenplayService.saveScreenplay(id, saveBody);
           await proposalService.recordOwnerOfficialRevision(id, user, updated, {
-            encryptedPayload: body?.encryptedPayload || updated?.encryptedPayload || null,
+            encryptedPayload: encPayload,
             explicitRevision: Boolean(body?.explicitRevision),
             changeSummary: body?.changeSummary || null
           });
