@@ -6228,6 +6228,18 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
       }
     }
   }, 150);
+  setInterval(() => {
+    if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+      const ownerId = getPlanningOwnerId();
+      if (ownerId && !isLocalMode()) {
+        localRepo.getPlanningSyncQueue(ownerId).then(q => {
+          if (q.some(op => op.status === 'pending' && (!op.nextRetryAt || Number(op.nextRetryAt) <= Date.now()))) {
+            syncPlanningQueueNow(null, { ignoreBackoff: false }).catch(() => {});
+          }
+        }).catch(() => {});
+      }
+    }
+  }, 60000);
 }
 
 export async function getPlanningBeats(scriptId, { skipAutoSync = false } = {}) {

@@ -46,28 +46,18 @@ export function renderPlanningScreen(fromParam = null, scriptParam = null) {
       <main class="flex-1 w-full max-w-5xl lg:max-w-[1120px] mx-auto px-3 sm:px-4 lg:px-8 pt-16 pb-16 flex flex-col gap-3 fade-in">
         ${renderProdSubNav('Beat Planning', 'view_kanban', from || '/production', `
           <div class="flex items-center gap-2">
-            <button type="button" id="btn-planning-recycle-bin" class="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Beats Recycle Bin" aria-label="Beats Recycle Bin">
-              ${renderRecycleBinIcon('w-[15px] h-[15px]', 'text-red-600')}
-              <span class="hidden sm:inline">Recycle Bin</span>
+            <button type="button" id="btn-planning-recycle-bin" class="inline-flex items-center justify-center gap-1 h-9 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Beats Recycle Bin" aria-label="Beats Recycle Bin">
+              ${renderRecycleBinIcon('w-[16px] h-[16px]', 'text-red-600')}
               <span id="planning-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
             </button>
-            <div id="planning-view-toggle" class="inline-flex items-center rounded-xl border border-slate-200 bg-white p-0.5 shadow-2xs" role="group" aria-label="Beat view mode">
-              <button type="button" id="btn-view-cards" class="px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer bg-blue-600 text-white" aria-pressed="true">Card View</button>
-              <button type="button" id="btn-view-sheet" class="px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-slate-600 hover:bg-slate-50" aria-pressed="false">Beat Sheet</button>
-            </div>
-            <button type="button" id="btn-add-beat" class="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">
-              <span class="material-symbols-outlined text-[16px]">add</span>
-              <span>Add Beat</span>
+            <button type="button" id="btn-add-beat" class="inline-flex items-center justify-center h-9 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-2xs transition-all cursor-pointer" title="Add Beat" aria-label="Add Beat">
+              <span class="material-symbols-outlined text-[18px]">add</span>
             </button>
           </div>
         `)}
 
         <div class="bg-white rounded-2xl border border-slate-200/80 p-3 shadow-xs flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-          <div class="flex items-center gap-2 flex-wrap">
-            <strong class="text-slate-900">${activeScript?.title || 'Screenplay'}</strong>
-            <span class="text-slate-400">·</span>
-            <span id="planning-sync-pill" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">Saving locally</span>
-          </div>
+          <strong class="text-slate-900">${activeScript?.title || 'Screenplay'}</strong>
           <a href="/editor/${scriptId}" class="text-blue-600 hover:text-blue-700 font-semibold no-underline">Open Editor →</a>
         </div>
 
@@ -94,32 +84,13 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
   const scriptId = activeScript?.id || null;
   if (!scriptId) return;
 
-  let viewMode = 'cards'; // 'cards' | 'list'
   let beats = [];
 
   const screenplay = resolveScreenplaySync(scriptId) || { scenes: [] };
   const scenes = Array.isArray(screenplay.scenes) ? screenplay.scenes : [];
 
   const container = document.getElementById('planning-container');
-  const cardsViewBtn = document.getElementById('btn-view-cards');
-  const sheetViewBtn = document.getElementById('btn-view-sheet');
   const addBtn = document.getElementById('btn-add-beat');
-
-  function syncViewToggleUI() {
-    const isSheet = viewMode === 'list';
-    if (cardsViewBtn) {
-      cardsViewBtn.setAttribute('aria-pressed', String(!isSheet));
-      cardsViewBtn.className = !isSheet
-        ? 'px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer bg-blue-600 text-white'
-        : 'px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-slate-600 hover:bg-slate-50';
-    }
-    if (sheetViewBtn) {
-      sheetViewBtn.setAttribute('aria-pressed', String(isSheet));
-      sheetViewBtn.className = isSheet
-        ? 'px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer bg-blue-600 text-white'
-        : 'px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-slate-600 hover:bg-slate-50';
-    }
-  }
 
   const recycleBinCtl = mountProductionRecycleBin({
     buttonId: 'btn-planning-recycle-bin',
@@ -134,25 +105,12 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
     }
   });
 
-  const syncPill = document.getElementById('planning-sync-pill');
   const conflictBanner = document.getElementById('planning-conflict-banner');
   const conflictMsg = document.getElementById('planning-conflict-msg');
   const openConflictBtn = document.getElementById('btn-open-conflict-modal');
 
   async function refreshSyncIndicator() {
     const st = await api.getPlanningSyncStatus(scriptId);
-    if (syncPill) {
-      syncPill.textContent = st.label;
-      if (st.code === 'conflict' || st.code === 'attention') {
-        syncPill.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200';
-      } else if (st.code === 'pending' || st.code === 'syncing' || st.code === 'offline') {
-        syncPill.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200';
-      } else if (st.code === 'local') {
-        syncPill.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200';
-      } else {
-        syncPill.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200';
-      }
-    }
     if (conflictBanner) {
       const showBanner = st.code === 'conflict' || st.code === 'attention';
       conflictBanner.classList.toggle('hidden', !showBanner);
@@ -445,44 +403,10 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
       return;
     }
 
-    const isSheet = viewMode === 'list';
-    const wrapperCls = isSheet
-      ? 'flex flex-col divide-y divide-slate-200/80 bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden'
-      : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3';
-    targetContainer.innerHTML = `<div class="${wrapperCls}">
+    targetContainer.innerHTML = `<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
       ${beats.map((b, idx) => {
         const cObj = COLOR_MAP[normalizeBeatColor(b.color)];
         const cCls = cObj.badge;
-        if (isSheet) {
-          return `
-            <article class="p-3.5 sm:px-4 flex flex-col gap-2 hover:bg-slate-50/60 transition-colors" data-beat-id="${b.id}">
-              <div class="flex items-start justify-between gap-2">
-                <div class="flex items-center gap-2 flex-wrap min-w-0">
-                  <span class="px-1.5 py-0.5 rounded text-[10px] font-bold border ${cCls} shrink-0">#${idx + 1}</span>
-                  <h4 class="font-heading font-bold text-sm text-slate-900 leading-snug">${b.title}</h4>
-                  ${b.act ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700">${b.act}</span>` : ''}
-                </div>
-                <div class="flex items-center gap-1 shrink-0">
-                  <button type="button" class="beat-move-up w-6 h-6 rounded hover:bg-slate-100 text-slate-500 text-xs cursor-pointer" data-idx="${idx}" title="Move Up" ${idx === 0 ? 'disabled' : ''}>↑</button>
-                  <button type="button" class="beat-move-down w-6 h-6 rounded hover:bg-slate-100 text-slate-500 text-xs cursor-pointer" data-idx="${idx}" title="Move Down" ${idx === beats.length - 1 ? 'disabled' : ''}>↓</button>
-                  <button type="button" class="beat-edit-btn w-7 h-7 rounded-lg hover:bg-slate-100 text-slate-600 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer" data-id="${b.id}" title="Edit Beat" aria-label="Edit Beat">
-                    <span class="material-symbols-outlined text-[16px]">edit</span>
-                  </button>
-                  <button type="button" class="beat-del-btn w-7 h-7 rounded-lg hover:bg-rose-50 text-rose-600 hover:text-rose-700 flex items-center justify-center transition-colors cursor-pointer" data-id="${b.id}" title="Move to Recycle Bin" aria-label="Delete Beat">
-                    <span class="material-symbols-outlined text-[16px]">delete</span>
-                  </button>
-                </div>
-              </div>
-              ${b.description ? `<p class="text-xs text-slate-600 leading-relaxed whitespace-pre-wrap pl-7">${b.description}</p>` : ''}
-              <div class="flex items-center justify-between gap-2 flex-wrap pl-7 text-[11px]">
-                <div class="flex items-center gap-1.5 flex-wrap">
-                  ${Array.isArray(b.tags) && b.tags.length > 0 ? b.tags.map(t => `<span class="px-1.5 py-0.5 rounded bg-slate-50 border border-slate-200 text-[10px] text-slate-600">${t}</span>`).join('') : ''}
-                </div>
-                ${b.sceneId ? `<button type="button" class="beat-jump-scene text-blue-600 hover:text-blue-700 font-semibold cursor-pointer" data-scene-id="${b.sceneId}">Go to Scene #${b.sceneNumber || '?'}</button>` : '<span class="text-slate-400">Unlinked</span>'}
-              </div>
-            </article>
-          `;
-        }
         return `
           <article class="bg-white rounded-2xl border border-slate-200/80 p-3.5 shadow-2xs flex flex-col gap-2" data-beat-id="${b.id}">
             <div class="flex items-start justify-between gap-2">
@@ -557,23 +481,6 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
     });
   }
 
-  if (cardsViewBtn) {
-    cardsViewBtn.onclick = () => {
-      if (viewMode === 'cards') return;
-      viewMode = 'cards';
-      syncViewToggleUI();
-      renderBeats();
-    };
-  }
-  if (sheetViewBtn) {
-    sheetViewBtn.onclick = () => {
-      if (viewMode === 'list') return;
-      viewMode = 'list';
-      syncViewToggleUI();
-      renderBeats();
-    };
-  }
-  syncViewToggleUI();
   if (addBtn) addBtn.onclick = () => openBeatModal(null);
 
   await reloadBeats();

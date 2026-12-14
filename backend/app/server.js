@@ -568,6 +568,7 @@ export const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       try {
         const newScript = scriptService.createScript(body, user);
+        await persistScriptState(newScript.id, { throwOnError: true });
         return sendJson(res, 201, { script: newScript });
       } catch (err) {
         return sendJson(res, 400, { error: err.message });
@@ -595,6 +596,7 @@ export const server = http.createServer(async (req, res) => {
         }
         const body = await readBody(req);
         const updated = scriptService.updateScript(id, body);
+        if (updated) await persistScriptState(id, { throwOnError: true });
         return sendJson(res, 200, { script: updated });
       }
       if (method === 'DELETE') {
@@ -606,6 +608,7 @@ export const server = http.createServer(async (req, res) => {
         const permanent = url.searchParams.get('permanent') === 'true';
         const ok = scriptService.deleteScript(id, { permanent, user });
         if (!ok) return sendJson(res, 404, { error: 'Script not found' });
+        if (!permanent) await persistScriptState(id, { throwOnError: true });
         return sendJson(res, 200, {
           success: true,
           softDeleted: !permanent,
@@ -680,6 +683,7 @@ export const server = http.createServer(async (req, res) => {
         const body = await readBody(req);
         try {
           const updated = screenplayService.saveScreenplay(id, body);
+          await persistScriptState(id, { throwOnError: true });
           return sendJson(res, 200, { success: true, screenplay: updated });
         } catch (err) {
           if (err?.status === 409) {
