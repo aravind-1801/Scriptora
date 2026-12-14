@@ -28,11 +28,23 @@ async function runTests() {
     const status = getCloudStorageStatus();
     assert(status.status, 'Status object should contain status string');
     assert(status.provider, 'Status object should describe provider');
-    assert.strictEqual(status.firebaseStoragePolicy.enabled, false, 'Firebase Storage must be disabled to prevent Blaze billing');
-    assert.strictEqual(status.metadataDatabase.creditCardRequired, false, 'Metadata DB requires no credit card');
-    console.log(`[TEST 1] Active metadata: ${status.metadataDatabase.provider}`);
-    console.log(`[TEST 1] Firebase Storage Policy: ${status.firebaseStoragePolicy.reason}`);
+    assert.strictEqual(status.metadataDatabase?.creditCardRequired, false, 'Metadata DB requires no credit card');
+    assert.strictEqual(status.imageStorage?.creditCardRequired, false, 'Image storage requires no credit card');
+    console.log(`[TEST 1] Active metadata: ${status.metadataDatabase?.provider}`);
+    console.log(`[TEST 1] Image storage: ${status.imageStorage?.provider}`);
     console.log('✓ TEST 1 PASSED: Cloud Storage status inspection and zero-billing policy verified.\n');
+
+    // Register authenticated user & script for storyboard upload + cross-device persistence
+    const reg = await (await fetch(`http://localhost:${PORT}/api/auth/register`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: `sb_${Date.now()}@test.local`, password: 'Password123!', name: 'SB Tester' })
+    })).json();
+    const token = reg.user.token;
+    const script = (await (await fetch(`http://localhost:${PORT}/api/scripts`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ title: 'Storyboard Cloud Test' })
+    })).json()).script;
+    const testScriptId = script.id;
 
     // 2. Verify Binary Image Upload Endpoint
     console.log('[TEST 2] Testing binary image upload to server cloud storage...');
@@ -48,10 +60,11 @@ async function runTests() {
     });
 
     const uploadRes = await new Promise((resolve, reject) => {
-      const req = http.request(`http://localhost:${PORT}/production/chronicles-of-dust/storyboard/upload`, {
+      const req = http.request(`http://localhost:${PORT}/api/production/${testScriptId}/storyboard/upload`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
           'Content-Length': Buffer.byteLength(uploadPayload)
         }
       }, (res) => {
@@ -76,7 +89,7 @@ async function runTests() {
 
     // 3. Verify Shot association with Cloud Storage Reference
     console.log('[TEST 3] Testing shot creation with cloud storage reference...');
-    const shotWithCloud = addShot('chronicles-of-dust', 'scene-1', {
+    const shotWithCloud = addShot(testScriptId, 'scene-1', {
       title: 'Cloud Persisted Frame',
       prompt: 'A wide cinematic shot of a cloud storage facility in the desert',
       imageUrl: uploadRes.data.imageUrl,
@@ -89,10 +102,12 @@ async function runTests() {
     assert(shotWithCloud.shot.id, 'Shot successfully added');
     assert.strictEqual(shotWithCloud.shot.imageUrl, uploadRes.data.imageUrl, 'Shot imageUrl matches uploaded cloud URL');
 
-    // 4. Verify HTTP stream of uploaded image
+    // 4. Verify HTTP stream of uploaded image (authenticated owner)
     console.log('[TEST 4] Testing HTTP streaming of uploaded cloud image...');
     const streamRes = await new Promise((resolve, reject) => {
-      http.get(`http://localhost:${PORT}${uploadRes.data.persistentUrl}`, (res) => {
+      http.get(`http://localhost:${PORT}${uploadRes.data.persistentUrl}`, {
+        headers: { Authorization: `Bearer ${token}` }
+      }, (res) => {
         const chunks = [];
         res.on('data', c => chunks.push(c));
         res.on('end', () => resolve({
@@ -108,40 +123,31 @@ async function runTests() {
     assert.strictEqual(streamRes.length, 8192, 'Streamed byte count matches uploaded file');
     console.log('✓ TEST 4 PASSED: Uploaded cloud image correctly streamed via server.\n');
 
-    // 5. Test Live Firebase Database Metadata Sync & Retrieval
-    console.log('[TEST 5] Testing Live Firebase Cloud Metadata Sync & Retrieval...');
-    const { syncStoryboardToFirestore, fetchStoryboardFromFirestore } = await import('../frontend/src/services/cloudStorage.js');
-    const testScriptId = 'chronicles-of-dust';
-    const testSceneId = `test-scene-${Date.now()}`;
-    const testSbData = {
-      scriptId: testScriptId,
-      sceneId: testSceneId,
-      title: 'Cloud Metadata Sync Scene',
-      userId: 'user-verification-1',
-      shots: [
-        {
-          id: 'shot-cloud-1',
-          title: 'Opening Desert Dawn',
-          prompt: 'Cinematic wide frame of dawn in the desert',
-          aspectRatio: '16:9',
-          approvalStatus: 'approved',
-          order: 1
-        }
-      ]
-    };
-
-    const syncRes = await syncStoryboardToFirestore(testScriptId, testSceneId, testSbData);
-    assert(syncRes, 'Cloud sync returned response');
-    assert(syncRes.success, 'Cloud sync reported success');
-    console.log(`[TEST 5] Synced to cloud provider: ${syncRes.provider}`);
-
-    const fetchedSb = await fetchStoryboardFromFirestore(testScriptId, testSceneId);
-    assert(fetchedSb, 'Successfully fetched storyboard from cloud database');
+    // 5. Test Server Cloud Storyboard Shot Persistence & Cross-Device Retrieval
+    console.log('[TEST 5] Testing Storyboard Cloud Persistence & Cross-Device Retrieval...');
+    const testSceneId = 'scene-2';
+    const createShotRes = await fetch(`http://localhost:${PORT}/api/production/${testScriptId}/storyboard/${testSceneId}/shots`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        title: 'Opening Desert Dawn',
+        prompt: 'Cinematic wide frame of dawn in the desert',
+        imageUrl: uploadRes.data.imageUrl,
+        aspectRatio: '16:9',
+        approvalStatus: 'approved'
+      })
+    });
+    assert.strictEqual(createShotRes.status, 201, 'Shot creation returns 201');
+    const fetchedSbRes = await fetch(`http://localhost:${PORT}/api/production/${testScriptId}/storyboard?sceneId=${encodeURIComponent(testSceneId)}`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    assert.strictEqual(fetchedSbRes.status, 200, 'Storyboard fetch returns 200');
+    const fetchedSb = (await fetchedSbRes.json()).storyboard;
+    assert(fetchedSb, 'Successfully fetched storyboard from cloud backend');
     assert.strictEqual(fetchedSb.scriptId, testScriptId, 'Script ID matches');
-    assert.strictEqual(fetchedSb.userId, 'user-verification-1', 'User ID matches');
     assert.strictEqual(fetchedSb.shots.length, 1, 'Shots count matches');
     assert.strictEqual(fetchedSb.shots[0].title, 'Opening Desert Dawn', 'Shot title matches');
-    console.log('✓ TEST 5 PASSED: Live Firebase Cloud metadata save and retrieval verified.\n');
+    console.log('✓ TEST 5 PASSED: Cloud storyboard metadata save and retrieval verified.\n');
 
     // Clean up test file
     if (fs.existsSync(diskFile)) fs.unlinkSync(diskFile);

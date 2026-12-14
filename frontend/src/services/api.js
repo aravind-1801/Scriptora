@@ -6135,7 +6135,7 @@ export async function syncPlanningQueueNow(scriptId = null, { ignoreBackoff = fa
   if (activePlanningSyncPromise) return activePlanningSyncPromise;
 
   activePlanningSyncPromise = (async () => {
-    try {
+    const runWorker = async () => {
       const preQueue = await localRepo.getPlanningSyncQueue(ownerId);
       const affectedScripts = new Set(
         preQueue
@@ -6178,6 +6178,20 @@ export async function syncPlanningQueueNow(scriptId = null, { ignoreBackoff = fa
         emitPlanningSyncChanged(scriptId, await getPlanningSyncStatus(scriptId));
       }
       return res;
+    };
+
+    try {
+      if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+        return await navigator.locks.request(
+          `scriptora:sync_worker:${ownerId}`,
+          { ifAvailable: true },
+          async (lock) => {
+            if (!lock) return { status: 'locked_other_tab', processed: 0, conflicts: 0, attention: 0, pending: 0 };
+            return await runWorker();
+          }
+        );
+      }
+      return await runWorker();
     } finally {
       activePlanningSyncPromise = null;
     }

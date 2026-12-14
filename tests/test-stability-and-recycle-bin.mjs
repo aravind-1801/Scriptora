@@ -258,7 +258,7 @@ async function openTabWithApi(port, baseUrl, apiBaseUrl) {
     } catch (_) {}
   });
   await cdp.send('Page.addScriptToEvaluateOnNewDocument', {
-    source: `window.SCRIPTORA_API_BASE = ${JSON.stringify(apiBaseUrl)}; window.confirm = () => true;`
+    source: `window.__SCRIPTORA_DATA_MODE__ = 'cloud'; window.SCRIPTORA_API_BASE = ${JSON.stringify(apiBaseUrl)}; window.confirm = () => true;`
   });
   await cdp.send('Page.navigate', { url: baseUrl });
   await waitForCondition(cdp, `document.getElementById('app') && !document.getElementById('auth-init-loading')`, 15000);
@@ -282,7 +282,7 @@ async function registerViaUi(cdp, name, email, password) {
     document.getElementById('reg-password').value = ${JSON.stringify(password)};
     document.getElementById('form-register').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   })()`);
-  await waitForCondition(cdp, `localStorage.getItem('scriptora_auth_token') && !window.location.hash.includes('/auth')`, 12000);
+  await waitForCondition(cdp, `localStorage.getItem('scriptora_auth_token') && !window.location.pathname.includes('/auth')`, 12000);
 }
 
 async function runTests() {

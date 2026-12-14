@@ -38,6 +38,12 @@ const { server } = await import('../backend/app/server.js');
 const { resetInMemoryDb, hydrateCloudDb, flushCloudWrites, getPersistenceMode } = await import('../backend/app/models/db.js');
 const { cleanupPrefixForTests } = await import('../backend/app/db/cloudStore.js');
 
+const RUN_TAG = Date.now();
+const ALICE_EMAIL = `alice_${RUN_TAG}@e2e.studio`;
+const ALICE_EMAIL_UPPER = `ALICE_${RUN_TAG}@e2e.studio`;
+const BOB_EMAIL = `bob_${RUN_TAG}@e2e.studio`;
+const CHARLIE_EMAIL = `charlie_${RUN_TAG}@e2e.studio`;
+
 const PORT = 8109;
 const BASE_URL = `http://127.0.0.1:${PORT}/api`;
 
@@ -87,7 +93,7 @@ try {
   console.log('\n--- TEST E: Fresh Account Clean Slate ---');
   const regA = await apiReq('/auth/register', {
     method: 'POST',
-    body: { name: 'Alice Director', email: 'alice@e2e.studio', password: 'AliceStrongPassword!1' }
+    body: { name: 'Alice Director', email: ALICE_EMAIL, password: 'AliceStrongPassword!1' }
   });
   check(regA.status === 201 && regA.body?.user?.token?.split('.').length === 3, 'Register User A returns 201 + signed JWT', `status=${regA.status}`);
   check(!regA.body?.user?.passwordHash && !regA.body?.user?.password, 'User A response never leaks password hash');
@@ -96,7 +102,7 @@ try {
 
   const dupRegA = await apiReq('/auth/register', {
     method: 'POST',
-    body: { name: 'Alice Clone', email: 'ALICE@e2e.studio', password: 'DifferentPassword!2' }
+    body: { name: 'Alice Clone', email: ALICE_EMAIL_UPPER, password: 'DifferentPassword!2' }
   });
   check(dupRegA.status === 409, 'Duplicate email registration rejected with 409', `status=${dupRegA.status}`);
 
@@ -160,7 +166,7 @@ try {
   // User B registers independently
   const regB = await apiReq('/auth/register', {
     method: 'POST',
-    body: { name: 'Bob Producer', email: 'bob@e2e.studio', password: 'BobStrongPassword!2' }
+    body: { name: 'Bob Producer', email: BOB_EMAIL, password: 'BobStrongPassword!2' }
   });
   check(regB.status === 201 && regB.body?.user?.id !== aliceId, 'User B gets distinct account UID');
   const bobToken = regB.body.user.token;
@@ -195,14 +201,14 @@ try {
   // Wrong password rejected after restart too
   const badLoginA = await apiReq('/auth/login', {
     method: 'POST',
-    body: { email: 'alice@e2e.studio', password: 'WrongPassword!' }
+    body: { email: ALICE_EMAIL, password: 'WrongPassword!' }
   });
   check(badLoginA.status === 401, 'Invalid password rejected with 401 after DB reload', `status=${badLoginA.status}`);
 
   // Device 2 logs in cleanly after full memory wipe
   const loginA2 = await apiReq('/auth/login', {
     method: 'POST',
-    body: { email: 'alice@e2e.studio', password: 'AliceStrongPassword!1' }
+    body: { email: ALICE_EMAIL, password: 'AliceStrongPassword!1' }
   });
   check(loginA2.status === 200 && loginA2.body?.user?.id === aliceId, 'Device 2 login after full restart resolves exact canonical Alice UID');
   const aliceDevice2Token = loginA2.body.user.token;
@@ -241,7 +247,7 @@ try {
 
   const inviteB = await apiReq(`/collaborators/${aliceScriptId}/invite`, {
     method: 'POST',
-    body: { email: 'bob@e2e.studio', role: 'Viewer' }
+    body: { email: BOB_EMAIL, role: 'Viewer' }
   }, aliceToken);
   check(inviteB.status === 201 && inviteB.body?.collaborator?.token, 'User A invites User B as Viewer');
   const inviteToken = inviteB.body.collaborator.token;
@@ -249,7 +255,7 @@ try {
   // Third party User C CANNOT accept User B's invitation token
   const regC = await apiReq('/auth/register', {
     method: 'POST',
-    body: { name: 'Charlie Attacker', email: 'charlie@e2e.studio', password: 'CharliePassword!3' }
+    body: { name: 'Charlie Attacker', email: CHARLIE_EMAIL, password: 'CharliePassword!3' }
   });
   const charlieToken = regC.body.user.token;
   const charlieSteal = await apiReq(`/collaborators/invitations/${inviteToken}/accept`, { method: 'POST' }, charlieToken);
@@ -272,7 +278,7 @@ try {
   check((await apiReq(`/production/${aliceScriptId}/storyboard/scene-1/shots`, { method: 'POST', body: { title: 'Unauthorized Shot' } }, bobToken)).status === 403, 'Viewer blocked (403) from adding storyboard shot');
 
   // Upgrade to Editor -> Edit succeeds
-  const upgradeB = await apiReq(`/collaborators/${aliceScriptId}/bob@e2e.studio`, {
+  const upgradeB = await apiReq(`/collaborators/${aliceScriptId}/${BOB_EMAIL}`, {
     method: 'PUT',
     body: { role: 'Editor' }
   }, aliceToken);
@@ -280,7 +286,7 @@ try {
   check((await apiReq(`/production/${aliceScriptId}/storyboard/scene-1/shots`, { method: 'POST', body: { title: 'Bob Collab Shot' } }, bobToken)).status === 201, 'Upgraded Editor can add shot to shared project');
 
   // Revoke User B access -> immediate 403
-  const removeB = await apiReq(`/collaborators/${aliceScriptId}/bob@e2e.studio`, { method: 'DELETE' }, aliceToken);
+  const removeB = await apiReq(`/collaborators/${aliceScriptId}/${BOB_EMAIL}`, { method: 'DELETE' }, aliceToken);
   check(removeB.status === 200 && removeB.body?.success === true, 'Owner removes User B collaborator');
   check((await apiReq(`/scripts/${aliceScriptId}`, {}, bobToken)).status === 403, 'Removed User B immediately loses access to script (403)');
   check((await apiReq(`/production/${aliceScriptId}/storyboards`, {}, bobToken)).status === 403, 'Removed User B immediately loses access to storyboards (403)');
@@ -299,12 +305,12 @@ try {
   // Reject test/dev/mock tokens in production
   check((await apiReq('/scripts', {}, 'test-token')).status === 401, 'Production rejects legacy test-token (401)');
   check((await apiReq('/scripts', {}, 'dev-token')).status === 401, 'Production rejects legacy dev-token (401)');
-  check((await apiReq('/scripts', {}, 'mock-user:alice:alice@e2e.studio:Alice')).status === 401, 'Production rejects mock-user token (401)');
+  check((await apiReq('/scripts', {}, `mock-user:alice:${ALICE_EMAIL}:Alice`)).status === 401, 'Production rejects mock-user token (401)');
 
   // Tampered & expired JWTs
   const tamperedJwt = `${aliceToken.split('.')[0]}.${aliceToken.split('.')[1]}.tamperedSig123`;
   const expiredJwt = makeCustomJwt({
-    sub: aliceId, uid: aliceId, email: 'alice@e2e.studio', name: 'Alice',
+    sub: aliceId, uid: aliceId, email: ALICE_EMAIL, name: 'Alice',
     iss: 'scriptora-api', iat: Math.floor(Date.now() / 1000) - 7200, exp: Math.floor(Date.now() / 1000) - 3600
   });
   check((await apiReq('/scripts', {}, tamperedJwt)).status === 401, 'Production rejects tampered JWT signature (401)');
