@@ -765,7 +765,7 @@ export function getUserProductionRecycleBin(user, moduleType = null, checkAccess
     .map(annotateProductionBinEntry);
 }
 
-function restoreSingleEntryIntoModule(scriptId, entry) {
+async function restoreSingleEntryIntoModule(scriptId, entry) {
   const snap = JSON.parse(JSON.stringify(entry.snapshot || {}));
   snap.scriptId = scriptId;
 
@@ -798,12 +798,12 @@ function restoreSingleEntryIntoModule(scriptId, entry) {
     }
     db.productionDocuments.unshift(snap);
   } else if (entry.moduleType === 'planning') {
-    return restorePlanningBeatFromBin(scriptId, snap);
+    return await restorePlanningBeatFromBin(scriptId, snap);
   }
   return { restored, duplicateSkipped: false };
 }
 
-export function restoreProductionRecycleBinItem(scriptId, binId, { restoreParent = false, entityId = null, moduleType = null } = {}) {
+export async function restoreProductionRecycleBinItem(scriptId, binId, { restoreParent = false, entityId = null, moduleType = null } = {}) {
   if (!db.productionRecycleBin) db.productionRecycleBin = [];
   let idx = db.productionRecycleBin.findIndex(item => item.scriptId === scriptId && item.id === binId);
   if (idx === -1 && entityId) {
@@ -841,7 +841,7 @@ export function restoreProductionRecycleBinItem(scriptId, binId, { restoreParent
   }
 
   const entry = db.productionRecycleBin.splice(idx, 1)[0];
-  const { restored } = restoreSingleEntryIntoModule(scriptId, entry);
+  const { restored } = await restoreSingleEntryIntoModule(scriptId, entry);
 
   logProductionAudit(scriptId, {
     action: "RESTORE_FROM_RECYCLE_BIN",
@@ -849,6 +849,7 @@ export function restoreProductionRecycleBinItem(scriptId, binId, { restoreParent
     details: `Restored "${entry.title}" (${entry.moduleType}) from Recycle Bin`,
     sourceVersion: "Draft 1.0"
   });
+  await persistScriptState(scriptId, { throwOnError: true });
   return {
     success: true,
     moduleType: entry.moduleType,
@@ -859,7 +860,7 @@ export function restoreProductionRecycleBinItem(scriptId, binId, { restoreParent
   };
 }
 
-export function restoreAllProductionRecycleBin({ user = null, scriptId = null, moduleType = null, restoreParent = false, checkAccessFn = null } = {}) {
+export async function restoreAllProductionRecycleBin({ user = null, scriptId = null, moduleType = null, restoreParent = false, checkAccessFn = null } = {}) {
   if (!moduleType || !VALID_PRODUCTION_BIN_MODULES.has(moduleType)) {
     const err = new Error('Valid moduleType is required');
     err.status = 400;
@@ -931,18 +932,18 @@ export function restoreAllProductionRecycleBin({ user = null, scriptId = null, m
       failures.push({ binId: item.id, error: 'Parent screenplay unavailable' });
       continue;
     }
-    restoreSingleEntryIntoModule(item.scriptId, item);
+    await restoreSingleEntryIntoModule(item.scriptId, item);
     restoredCount += 1;
     touchedScripts.add(item.scriptId);
   }
   db.productionRecycleBin = remaining;
   for (const sid of touchedScripts) {
-    persistScriptState(sid);
+    await persistScriptState(sid, { throwOnError: true });
   }
   return { success: true, moduleType, restoredCount, restoredParents, failures };
 }
 
-export function bulkDeleteProductionRecycleBinItems(items = [], { user = null, checkAccessFn = null } = {}) {
+export async function bulkDeleteProductionRecycleBinItems(items = [], { user = null, checkAccessFn = null } = {}) {
   if (!db.productionRecycleBin) db.productionRecycleBin = [];
   const normalized = Array.isArray(items) ? items : [];
   const deletedIds = [];
@@ -972,12 +973,12 @@ export function bulkDeleteProductionRecycleBinItems(items = [], { user = null, c
   }
 
   for (const sid of touchedScripts) {
-    persistScriptState(sid);
+    await persistScriptState(sid, { throwOnError: true });
   }
   return { success: true, deletedCount: deletedIds.length, deletedIds, deniedIds };
 }
 
-export function permanentlyDeleteProductionRecycleBinItem(scriptId, binId, { entityId = null, moduleType = null } = {}) {
+export async function permanentlyDeleteProductionRecycleBinItem(scriptId, binId, { entityId = null, moduleType = null } = {}) {
   if (!db.productionRecycleBin) db.productionRecycleBin = [];
   let idx = db.productionRecycleBin.findIndex(item => item.scriptId === scriptId && item.id === binId);
   if (idx === -1 && entityId) {
@@ -996,10 +997,11 @@ export function permanentlyDeleteProductionRecycleBinItem(scriptId, binId, { ent
     details: `Permanently deleted "${removed.title}" from ${removed.moduleType} Recycle Bin`,
     sourceVersion: "Draft 1.0"
   });
+  await persistScriptState(scriptId, { throwOnError: true });
   return { success: true, removedId: binId, moduleType: removed.moduleType };
 }
 
-export function emptyProductionRecycleBin(scriptId, moduleType, { user = null, checkAccessFn = null } = {}) {
+export async function emptyProductionRecycleBin(scriptId, moduleType, { user = null, checkAccessFn = null } = {}) {
   if (!moduleType || !VALID_PRODUCTION_BIN_MODULES.has(moduleType)) {
     throw new Error('Valid moduleType is required to empty Recycle Bin');
   }
@@ -1027,6 +1029,7 @@ export function emptyProductionRecycleBin(scriptId, moduleType, { user = null, c
       details: `Emptied ${moduleType} Recycle Bin (parent screenplay preserved)`,
       sourceVersion: "Draft 1.0"
     });
+    await persistScriptState(sid, { throwOnError: true });
   }
   return { success: true, moduleType, removedCount };
 }

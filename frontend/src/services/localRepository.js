@@ -2076,6 +2076,21 @@ export async function resetLocalWorkspace() {
 }
 
 
+const localLockChains = new Map();
+
+async function withLocalLock(lockKey, fn) {
+  const run = async () => {
+    if (typeof navigator !== 'undefined' && navigator.locks && typeof navigator.locks.request === 'function') {
+      return await navigator.locks.request(lockKey, async () => await fn());
+    }
+    return await fn();
+  };
+  const prev = localLockChains.get(lockKey) || Promise.resolve();
+  const next = prev.catch(() => {}).then(run);
+  localLockChains.set(lockKey, next.catch(() => {}));
+  return next;
+}
+
 export async function getPlanningBeats(scriptId) {
   await initLocalRepository();
   const section = await getProductionSection(scriptId, 'planningBeats', null);
@@ -2094,119 +2109,133 @@ async function savePlanningBeatsList(scriptId, beats) {
 }
 
 export async function replacePlanningBeats(scriptId, beats = []) {
-  const normalized = (Array.isArray(beats) ? beats : [])
-    .map((b, i) => ({
-      ...b,
-      scriptId,
-      order: Number.isFinite(Number(b.order)) ? Number(b.order) : i
-    }))
-    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-  return await savePlanningBeatsList(scriptId, normalized);
+  return withLocalLock(`scriptora:prod:${scriptId}`, async () => {
+    const normalized = (Array.isArray(beats) ? beats : [])
+      .map((b, i) => ({
+        ...b,
+        scriptId,
+        order: Number.isFinite(Number(b.order)) ? Number(b.order) : i
+      }))
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    return await savePlanningBeatsList(scriptId, normalized);
+  });
 }
 
 export async function createPlanningBeat(scriptId, data = {}) {
-  const list = await getPlanningBeats(scriptId);
-  const now = new Date().toISOString();
-  const beat = {
-    id: data.id || `beat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-    scriptId,
-    title: String(data.title || '').trim().slice(0, 160),
-    description: String(data.description || '').slice(0, 4000),
-    act: data.act ? String(data.act).slice(0, 80) : '',
-    sceneId: data.sceneId || null,
-    sceneNumber: data.sceneNumber != null ? Number(data.sceneNumber) : null,
-    order: Number.isFinite(Number(data.order)) ? Number(data.order) : list.length,
-    color: data.color ? String(data.color).slice(0, 32) : 'blue',
-    tags: Array.isArray(data.tags) ? data.tags.map(t => String(t).trim()).filter(Boolean).slice(0, 12) : [],
-    pending_sync: Boolean(data.pending_sync),
-    createdAt: now,
-    updatedAt: now
-  };
-  const existingIdx = beat.id ? list.findIndex(b => b.id === beat.id) : -1;
-  if (existingIdx !== -1) {
-    list[existingIdx] = { ...list[existingIdx], ...beat, order: list[existingIdx].order };
-  } else {
-    list.push(beat);
-  }
-  await savePlanningBeatsList(scriptId, list);
-  return beat;
+  return withLocalLock(`scriptora:prod:${scriptId}`, async () => {
+    const list = await getPlanningBeats(scriptId);
+    const now = new Date().toISOString();
+    const beat = {
+      id: data.id || `beat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      scriptId,
+      title: String(data.title || '').trim().slice(0, 160),
+      description: String(data.description || '').slice(0, 4000),
+      act: data.act ? String(data.act).slice(0, 80) : '',
+      sceneId: data.sceneId || null,
+      sceneNumber: data.sceneNumber != null ? Number(data.sceneNumber) : null,
+      order: Number.isFinite(Number(data.order)) ? Number(data.order) : list.length,
+      color: data.color ? String(data.color).slice(0, 32) : 'blue',
+      tags: Array.isArray(data.tags) ? data.tags.map(t => String(t).trim()).filter(Boolean).slice(0, 12) : [],
+      pending_sync: Boolean(data.pending_sync),
+      createdAt: data.createdAt || now,
+      updatedAt: data.updatedAt || now
+    };
+    const existingIdx = beat.id ? list.findIndex(b => b.id === beat.id) : -1;
+    if (existingIdx !== -1) {
+      list[existingIdx] = { ...list[existingIdx], ...beat, order: list[existingIdx].order };
+    } else {
+      list.push(beat);
+    }
+    await savePlanningBeatsList(scriptId, list);
+    return beat;
+  });
 }
 
 export async function updatePlanningBeat(scriptId, beatId, updates = {}) {
-  const list = await getPlanningBeats(scriptId);
-  const idx = list.findIndex(b => b.id === beatId);
-  if (idx === -1) return null;
-  list[idx] = {
-    ...list[idx],
-    ...updates,
-    updatedAt: new Date().toISOString()
-  };
-  await savePlanningBeatsList(scriptId, list);
-  return list[idx];
+  return withLocalLock(`scriptora:prod:${scriptId}`, async () => {
+    const list = await getPlanningBeats(scriptId);
+    const idx = list.findIndex(b => b.id === beatId);
+    if (idx === -1) return null;
+    list[idx] = {
+      ...list[idx],
+      ...updates,
+      updatedAt: updates.updatedAt || new Date().toISOString()
+    };
+    await savePlanningBeatsList(scriptId, list);
+    return list[idx];
+  });
 }
 
 export async function duplicatePlanningBeat(scriptId, beatId) {
-  const list = await getPlanningBeats(scriptId);
-  const orig = list.find(b => b.id === beatId);
-  if (!orig) return null;
-  const now = new Date().toISOString();
-  const copy = {
-    ...orig,
-    id: `beat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-    title: `${orig.title} (Copy)`.slice(0, 160),
-    order: (orig.order ?? 0) + 0.5,
-    createdAt: now,
-    updatedAt: now
-  };
-  list.push(copy);
-  list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).forEach((b, i) => { b.order = i; });
-  await savePlanningBeatsList(scriptId, list);
-  return copy;
+  return withLocalLock(`scriptora:prod:${scriptId}`, async () => {
+    const list = await getPlanningBeats(scriptId);
+    const orig = list.find(b => b.id === beatId);
+    if (!orig) return null;
+    const now = new Date().toISOString();
+    const copy = {
+      ...orig,
+      id: `beat_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      title: `${orig.title} (Copy)`.slice(0, 160),
+      order: (orig.order ?? 0) + 0.5,
+      createdAt: now,
+      updatedAt: now
+    };
+    list.push(copy);
+    list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).forEach((b, i) => { b.order = i; });
+    await savePlanningBeatsList(scriptId, list);
+    return copy;
+  });
 }
 
 export async function reorderPlanningBeats(scriptId, orderedIds = []) {
-  const list = await getPlanningBeats(scriptId);
-  const byId = new Map(list.map(b => [b.id, b]));
-  const next = [];
-  for (const id of orderedIds) {
-    if (byId.has(id)) {
-      next.push(byId.get(id));
-      byId.delete(id);
+  return withLocalLock(`scriptora:prod:${scriptId}`, async () => {
+    const list = await getPlanningBeats(scriptId);
+    const byId = new Map(list.map(b => [b.id, b]));
+    const next = [];
+    for (const id of orderedIds) {
+      if (byId.has(id)) {
+        next.push(byId.get(id));
+        byId.delete(id);
+      }
     }
-  }
-  for (const rem of byId.values()) next.push(rem);
-  next.forEach((b, i) => { b.order = i; });
-  await savePlanningBeatsList(scriptId, next);
-  return next;
+    for (const rem of byId.values()) next.push(rem);
+    next.forEach((b, i) => { b.order = i; });
+    await savePlanningBeatsList(scriptId, next);
+    return next;
+  });
 }
 
 export async function deletePlanningBeat(scriptId, beatId) {
-  const list = await getPlanningBeats(scriptId);
-  const removed = list.find(b => b.id === beatId) || null;
-  const filtered = list.filter(b => b.id !== beatId);
-  filtered.forEach((b, i) => { b.order = i; });
-  await savePlanningBeatsList(scriptId, filtered);
-
-  if (removed) {
+  return withLocalLock(`scriptora:prod:${scriptId}`, async () => {
+    await initLocalRepository();
     const bucket = await getProductionBucket(scriptId);
-    const bin = Array.isArray(bucket.recycleBin) ? bucket.recycleBin : [];
-    if (!bin.some(item => item.moduleType === 'planning' && item.entityId === removed.id)) {
-      bin.unshift({
-        id: `prb-planning-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        scriptId,
-        moduleType: 'planning',
-        entityId: removed.id,
-        title: String(removed.title || 'Beat Card'),
-        subtitle: String(removed.act || (removed.sceneNumber ? `Scene #${removed.sceneNumber}` : 'Beat Card')),
-        deletedAt: new Date().toISOString(),
-        snapshot: { ...removed }
-      });
-      bucket.recycleBin = bin;
-      await saveProductionBucket(scriptId, bucket);
-    }
-  }
+    const list = Array.isArray(bucket.planningBeats) ? [...bucket.planningBeats] : (Array.isArray(bucket.beats) ? [...bucket.beats] : []);
+    const sorted = list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const removed = sorted.find(b => b.id === beatId) || null;
+    const filtered = sorted.filter(b => b.id !== beatId);
+    filtered.forEach((b, i) => { b.order = i; });
+    bucket.planningBeats = filtered;
 
-  return { deleted: true, beatId };
+    if (removed) {
+      const bin = Array.isArray(bucket.recycleBin) ? bucket.recycleBin : [];
+      if (!bin.some(item => item.moduleType === 'planning' && item.entityId === removed.id)) {
+        bin.unshift({
+          id: `prb-planning-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          scriptId,
+          moduleType: 'planning',
+          entityId: removed.id,
+          title: String(removed.title || 'Beat Card'),
+          subtitle: String(removed.act || (removed.sceneNumber ? `Scene #${removed.sceneNumber}` : 'Beat Card')),
+          deletedAt: new Date().toISOString(),
+          snapshot: { ...removed }
+        });
+        bucket.recycleBin = bin;
+      }
+    }
+
+    await saveProductionBucket(scriptId, bucket);
+    return { deleted: true, beatId };
+  });
 }
 
 
@@ -2218,49 +2247,54 @@ export async function getPlanningSyncQueue(ownerId = 'local_offline_user') {
 }
 
 export async function enqueuePlanningSyncOp(ownerId = 'local_offline_user', op) {
-  const queue = await getPlanningSyncQueue(ownerId);
-  // Coalesce duplicate CREATE+UPDATE on same beatId if still pending, otherwise append
-  if (op.type === 'UPDATE') {
-    const pendingCreateIdx = queue.findIndex(q => q.status === 'pending' && q.type === 'CREATE' && q.beatId === op.beatId && q.scriptId === op.scriptId);
-    if (pendingCreateIdx !== -1) {
-      queue[pendingCreateIdx] = {
-        ...queue[pendingCreateIdx],
-        payload: { ...queue[pendingCreateIdx].payload, ...op.payload },
-        updatedAt: new Date().toISOString()
-      };
-      await setKv(`planning_sync_queue:${ownerId}`, { ops: queue });
-      return queue[pendingCreateIdx];
+  return withLocalLock(`scriptora:planning_queue:${ownerId}`, async () => {
+    const queue = await getPlanningSyncQueue(ownerId);
+    if (op.type === 'UPDATE') {
+      const pendingCreateIdx = queue.findIndex(q => q.status === 'pending' && q.type === 'CREATE' && q.beatId === op.beatId && q.scriptId === op.scriptId);
+      if (pendingCreateIdx !== -1) {
+        queue[pendingCreateIdx] = {
+          ...queue[pendingCreateIdx],
+          payload: { ...queue[pendingCreateIdx].payload, ...op.payload },
+          updatedAt: new Date().toISOString()
+        };
+        await setKv(`planning_sync_queue:${ownerId}`, { ops: queue });
+        return queue[pendingCreateIdx];
+      }
+      const pendingUpdIdx = queue.findIndex(q => q.status === 'pending' && q.type === 'UPDATE' && q.beatId === op.beatId && q.scriptId === op.scriptId);
+      if (pendingUpdIdx !== -1) {
+        queue[pendingUpdIdx] = {
+          ...queue[pendingUpdIdx],
+          payload: { ...queue[pendingUpdIdx].payload, ...op.payload },
+          updatedAt: new Date().toISOString()
+        };
+        await setKv(`planning_sync_queue:${ownerId}`, { ops: queue });
+        return queue[pendingUpdIdx];
+      }
     }
-    const pendingUpdIdx = queue.findIndex(q => q.status === 'pending' && q.type === 'UPDATE' && q.beatId === op.beatId && q.scriptId === op.scriptId);
-    if (pendingUpdIdx !== -1) {
-      queue[pendingUpdIdx] = {
-        ...queue[pendingUpdIdx],
-        payload: { ...queue[pendingUpdIdx].payload, ...op.payload },
-        updatedAt: new Date().toISOString()
-      };
-      await setKv(`planning_sync_queue:${ownerId}`, { ops: queue });
-      return queue[pendingUpdIdx];
-    }
-  }
-  queue.push({ ...op, ownerId, status: op.status || 'pending', attempts: op.attempts || 0 });
-  await setKv(`planning_sync_queue:${ownerId}`, { ops: queue });
-  return op;
+    queue.push({ ...op, ownerId, status: op.status || 'pending', attempts: op.attempts || 0 });
+    await setKv(`planning_sync_queue:${ownerId}`, { ops: queue });
+    return op;
+  });
 }
 
 export async function updatePlanningSyncOp(ownerId = 'local_offline_user', operationId, updates = {}) {
-  const queue = await getPlanningSyncQueue(ownerId);
-  const idx = queue.findIndex(q => q.operationId === operationId);
-  if (idx === -1) return null;
-  queue[idx] = { ...queue[idx], ...updates };
-  await setKv(`planning_sync_queue:${ownerId}`, { ops: queue });
-  return queue[idx];
+  return withLocalLock(`scriptora:planning_queue:${ownerId}`, async () => {
+    const queue = await getPlanningSyncQueue(ownerId);
+    const idx = queue.findIndex(q => q.operationId === operationId);
+    if (idx === -1) return null;
+    queue[idx] = { ...queue[idx], ...updates };
+    await setKv(`planning_sync_queue:${ownerId}`, { ops: queue });
+    return queue[idx];
+  });
 }
 
 export async function removePlanningSyncOp(ownerId = 'local_offline_user', operationId) {
-  const queue = await getPlanningSyncQueue(ownerId);
-  const next = queue.filter(q => q.operationId !== operationId);
-  await setKv(`planning_sync_queue:${ownerId}`, { ops: next });
-  return true;
+  return withLocalLock(`scriptora:planning_queue:${ownerId}`, async () => {
+    const queue = await getPlanningSyncQueue(ownerId);
+    const next = queue.filter(q => q.operationId !== operationId);
+    await setKv(`planning_sync_queue:${ownerId}`, { ops: next });
+    return true;
+  });
 }
 
 export async function getPlanningTombstones(ownerId = 'local_offline_user', scriptId) {
@@ -2270,17 +2304,21 @@ export async function getPlanningTombstones(ownerId = 'local_offline_user', scri
 }
 
 export async function addPlanningTombstone(ownerId = 'local_offline_user', scriptId, beatId) {
-  const tombs = await getPlanningTombstones(ownerId, scriptId);
-  if (!tombs.some(t => t.beatId === beatId)) {
-    tombs.push({ beatId, deletedAt: new Date().toISOString() });
-    await setKv(`planning_tombstones:${ownerId}:${scriptId}`, { tombstones: tombs });
-  }
-  return tombs;
+  return withLocalLock(`scriptora:planning_tombs:${ownerId}:${scriptId}`, async () => {
+    const tombs = await getPlanningTombstones(ownerId, scriptId);
+    if (!tombs.some(t => t.beatId === beatId)) {
+      tombs.push({ beatId, deletedAt: new Date().toISOString() });
+      await setKv(`planning_tombstones:${ownerId}:${scriptId}`, { tombstones: tombs });
+    }
+    return tombs;
+  });
 }
 
 export async function removePlanningTombstone(ownerId = 'local_offline_user', scriptId, beatId) {
-  const tombs = await getPlanningTombstones(ownerId, scriptId);
-  const next = tombs.filter(t => t.beatId !== beatId);
-  await setKv(`planning_tombstones:${ownerId}:${scriptId}`, { tombstones: next });
-  return true;
+  return withLocalLock(`scriptora:planning_tombs:${ownerId}:${scriptId}`, async () => {
+    const tombs = await getPlanningTombstones(ownerId, scriptId);
+    const next = tombs.filter(t => t.beatId !== beatId);
+    await setKv(`planning_tombstones:${ownerId}:${scriptId}`, { tombstones: next });
+    return true;
+  });
 }

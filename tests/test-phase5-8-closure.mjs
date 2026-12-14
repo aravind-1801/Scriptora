@@ -8,7 +8,7 @@ import {
   mergeCloudAndLocalBeats,
   replayPlanningQueue,
   resolvePlanningConflictOp,
-  MAX_SYNC_RETRIES
+  MAX_BACKOFF_MS
 } from '../frontend/src/utils/planningSync.js';
 import {
   buildPdfExportBytes,
@@ -207,12 +207,18 @@ await checkAsync('Sync lifecycle: offline create/edit/reorder/delete, tombstones
     assert.equal(crossReplay.processed, 0);
     assert.equal(queues.get(uidA).length, 1);
 
-    // Terminal retry cap stops after MAX_SYNC_RETRIES
-    queues.set(uidA, [{ operationId: makeOperationId('fail'), ownerId: uidA, scriptId, type: 'CREATE', beatId: 'beat_fail', status: 'pending', attempts: MAX_SYNC_RETRIES - 1, createdAt: '2026-12-08T05:00:00Z', payload: { title: 'Fail' } }]);
+    // Transient failures beyond 4 retries remain pending with capped exponential backoff and eventually recover automatically
+    queues.set(uidA, [{ operationId: makeOperationId('recover'), ownerId: uidA, scriptId, type: 'CREATE', beatId: 'beat_recover', status: 'pending', attempts: 4, createdAt: '2026-12-08T05:00:00Z', payload: { title: 'Recover After 5xx' } }]);
     simulateTemp500 = true;
-    const termRes = await replayPlanningQueue({ ownerId: uidA, scriptId, storage, transport: makeTransport(tokA) });
-    assert.equal(termRes.failed, 1);
-    assert.equal(queues.get(uidA)[0].status, 'failed');
+    const retryRes = await replayPlanningQueue({ ownerId: uidA, scriptId, storage, transport: makeTransport(tokA), ignoreBackoff: true });
+    assert.equal(retryRes.pending, 1);
+    assert.equal(queues.get(uidA)[0].status, 'pending');
+    assert.equal(queues.get(uidA)[0].attempts, 5);
+    assert.ok(queues.get(uidA)[0].nextRetryAt - Date.now() <= MAX_BACKOFF_MS + 1000);
+    simulateTemp500 = false;
+    const recoveredRes = await replayPlanningQueue({ ownerId: uidA, scriptId, storage, transport: makeTransport(tokA), ignoreBackoff: true });
+    assert.equal(recoveredRes.processed, 1);
+    assert.equal(queues.get(uidA).length, 0);
   } finally {
     server.close();
   }

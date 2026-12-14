@@ -6,51 +6,63 @@
  * one user's queue under another user's credentials.
  */
 
-export const MAX_SYNC_RETRIES = 4;
+export const MAX_BACKOFF_MS = 60000;
 
 export function makeOperationId(prefix = 'op') {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
 export function computeSyncStatus(queue = [], isSyncing = false) {
-  if (isSyncing) return { code: 'syncing', label: 'Synchronizing...' };
+  if (isSyncing) return { code: 'syncing', label: 'Synchronising...' };
   const conflicts = queue.filter(q => q.status === 'conflict');
   if (conflicts.length > 0) {
-    return { code: 'conflict', label: `Conflict needs attention (${conflicts.length})` };
+    return { code: 'conflict', label: 'Sync needs attention' };
   }
-  const failed = queue.filter(q => q.status === 'failed');
-  if (failed.length > 0) {
-    return { code: 'failed', label: `Synchronization failed (${failed.length})` };
+  const attention = queue.filter(q => q.status === 'attention');
+  if (attention.length > 0) {
+    return { code: 'attention', label: 'Sync needs attention' };
   }
-  const pending = queue.filter(q => q.status === 'pending');
+  const pending = queue.filter(q => q.status === 'pending' || q.status === 'failed');
   if (pending.length > 0) {
-    return { code: 'pending', label: `Pending synchronization (${pending.length})` };
+    return { code: 'pending', label: 'Saving locally' };
   }
   return { code: 'synced', label: 'Synced' };
 }
 
-export function mergeCloudAndLocalBeats(cloudBeats = [], localBeats = [], queueOps = [], tombstones = []) {
+export function mergeCloudAndLocalBeats(cloudBeats = [], localBeats = [], queueOps = [], tombstones = [], { authoritativeCloud = true } = {}) {
   const tombIds = new Set((tombstones || []).map(t => t.beatId));
   const pendingByBeatId = new Map();
+  let hasPendingReorder = false;
   for (const op of queueOps) {
-    if (op.beatId && (op.type === 'CREATE' || op.type === 'UPDATE' || op.type === 'DUPLICATE')) {
+    if (op.status === 'conflict' || op.status === 'attention') continue;
+    if (op.type === 'REORDER') hasPendingReorder = true;
+    if (op.beatId && (op.type === 'CREATE' || op.type === 'UPDATE' || op.type === 'DUPLICATE' || op.type === 'BIN_RESTORE')) {
       pendingByBeatId.set(op.beatId, op);
     }
   }
 
   const byId = new Map();
   for (const cb of (cloudBeats || [])) {
-    if (tombIds.has(cb.id)) continue;
+    if (!cb?.id || tombIds.has(cb.id)) continue;
     byId.set(cb.id, cb);
   }
 
   for (const lb of (localBeats || [])) {
-    if (tombIds.has(lb.id)) continue;
+    if (!lb?.id || tombIds.has(lb.id)) continue;
     const pendingOp = pendingByBeatId.get(lb.id);
+    const cloudMatch = byId.get(lb.id);
     if (pendingOp) {
       byId.set(lb.id, { ...lb, pending_sync: true });
-    } else if (!byId.has(lb.id) && lb.pending_sync) {
-      byId.set(lb.id, { ...lb, pending_sync: true });
+    } else if (!cloudMatch && (lb.pending_sync || !authoritativeCloud)) {
+      byId.set(lb.id, { ...lb });
+    } else if (cloudMatch && lb.pending_sync) {
+      const lbTime = Date.parse(lb.updatedAt || 0) || 0;
+      const cbTime = Date.parse(cloudMatch.updatedAt || 0) || 0;
+      if (lbTime >= cbTime) {
+        byId.set(lb.id, { ...lb, pending_sync: true });
+      }
+    } else if (cloudMatch && hasPendingReorder) {
+      byId.set(lb.id, { ...cloudMatch, order: lb.order });
     }
   }
 
@@ -59,23 +71,38 @@ export function mergeCloudAndLocalBeats(cloudBeats = [], localBeats = [], queueO
 
 const OP_PRIORITY = { CREATE: 1, DUPLICATE: 2, UPDATE: 3, REORDER: 4, DELETE: 5, BIN_RESTORE: 5, BIN_DELETE: 6 };
 
+function computeBackoffWithJitter(attempts, nowMs) {
+  const exp = Math.min(6, Math.max(0, attempts - 1));
+  const baseMs = Math.min(MAX_BACKOFF_MS, 1000 * Math.pow(2, exp));
+  const jitterMs = Math.floor(Math.random() * 500);
+  return nowMs + baseMs + jitterMs;
+}
+
 export async function replayPlanningQueue({
   ownerId,
   scriptId = null,
   storage,
   transport,
   nowMs = Date.now(),
-  maxRetries = MAX_SYNC_RETRIES,
   ignoreBackoff = false
 }) {
-  if (!ownerId) return { status: 'blocked_no_owner', processed: 0, conflicts: 0, failed: 0 };
+  if (!ownerId) return { status: 'blocked_no_owner', processed: 0, conflicts: 0, attention: 0, pending: 0 };
 
   const reachable = await transport.checkReachable();
   if (!reachable) {
-    return { status: 'unreachable', processed: 0, conflicts: 0, failed: 0 };
+    return { status: 'unreachable', processed: 0, conflicts: 0, attention: 0, pending: 0 };
   }
 
   const rawQueue = await storage.getQueue(ownerId);
+  // Migrate any legacy ops previously marked 'failed' back into the retryable 'pending' lifecycle
+  for (const op of rawQueue) {
+    if (op.ownerId === ownerId && op.status === 'failed' && !op.requiresAttention) {
+      await storage.updateOp(ownerId, op.operationId, { status: 'pending', nextRetryAt: 0 });
+      op.status = 'pending';
+      op.nextRetryAt = 0;
+    }
+  }
+
   const eligible = rawQueue
     .filter(op => op.ownerId === ownerId) // Strict cross-account isolation
     .filter(op => !scriptId || op.scriptId === scriptId)
@@ -84,7 +111,9 @@ export async function replayPlanningQueue({
 
   let processed = 0;
   let conflicts = 0;
-  let failed = 0;
+  let attention = 0;
+  let pending = 0;
+  let authRefreshed = false;
 
   for (const op of eligible) {
     try {
@@ -95,6 +124,24 @@ export async function replayPlanningQueue({
       }
       processed++;
     } catch (err) {
+      if (err?.status === 401 && !authRefreshed && typeof transport.refreshAuth === 'function') {
+        authRefreshed = true;
+        const refreshed = await transport.refreshAuth().catch(() => false);
+        if (refreshed) {
+          try {
+            await transport.executeOp(op);
+            await storage.removeOp(ownerId, op.operationId);
+            if (op.type === 'DELETE' && op.beatId) {
+              await storage.removeTombstone(ownerId, op.scriptId, op.beatId);
+            }
+            processed++;
+            continue;
+          } catch (retryErr) {
+            err = retryErr;
+          }
+        }
+      }
+
       if (err?.status === 409) {
         conflicts++;
         await storage.updateOp(ownerId, op.operationId, {
@@ -107,22 +154,27 @@ export async function replayPlanningQueue({
             localPayload: op.payload || null
           }
         });
+      } else if (err?.status === 403 || err?.status === 400 || err?.status === 422) {
+        attention++;
+        await storage.updateOp(ownerId, op.operationId, {
+          status: 'attention',
+          requiresAttention: true,
+          lastError: err.message || `Permission or validation error (${err.status})`
+        });
       } else {
+        pending++;
         const attempts = (op.attempts || 0) + 1;
-        const isTerminal = attempts >= maxRetries || (err?.status >= 400 && err?.status < 500 && err?.status !== 408 && err?.status !== 429);
-        if (isTerminal) failed++;
-        const backoffMs = Math.min(60000, 1000 * Math.pow(2, attempts));
         await storage.updateOp(ownerId, op.operationId, {
           attempts,
-          nextRetryAt: nowMs + backoffMs,
-          status: isTerminal ? 'failed' : 'pending',
-          lastError: err?.message || 'Network or server error'
+          nextRetryAt: computeBackoffWithJitter(attempts, nowMs),
+          status: 'pending',
+          lastError: err?.message || 'Transient network or server error'
         });
       }
     }
   }
 
-  return { status: 'completed', processed, conflicts, failed };
+  return { status: 'completed', processed, conflicts, attention, pending };
 }
 
 export async function resolvePlanningConflictOp({

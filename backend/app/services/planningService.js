@@ -50,7 +50,7 @@ export function getPlanningTombstones(scriptId) {
   return [...ensureScriptTombstones(scriptId)];
 }
 
-export function createPlanningBeat(scriptId, userId, data = {}) {
+export async function createPlanningBeat(scriptId, userId, data = {}) {
   if (data.operationId) {
     const prev = findProcessedOp(scriptId, data.operationId);
     if (prev) return { ...prev.result, idempotentReplay: true };
@@ -85,11 +85,11 @@ export function createPlanningBeat(scriptId, userId, data = {}) {
   };
   list.push(beat);
   recordProcessedOp(scriptId, data.operationId, beat);
-  persistScriptState(scriptId);
+  await persistScriptState(scriptId, { throwOnError: true });
   return beat;
 }
 
-export function updatePlanningBeat(scriptId, beatId, updates = {}) {
+export async function updatePlanningBeat(scriptId, beatId, updates = {}) {
   if (updates.operationId) {
     const prev = findProcessedOp(scriptId, updates.operationId);
     if (prev) return { ...prev.result, idempotentReplay: true };
@@ -108,7 +108,7 @@ export function updatePlanningBeat(scriptId, beatId, updates = {}) {
     if (tomb && updates.forceResurrect) {
       // Explicit user conflict resolution ("Keep Local"): remove tombstone & recreate
       db.planningTombstones[scriptId] = ensureScriptTombstones(scriptId).filter(t => t.beatId !== beatId);
-      return createPlanningBeat(scriptId, updates.ownerId || 'resolved', { ...updates, id: beatId });
+      return await createPlanningBeat(scriptId, updates.ownerId || 'resolved', { ...updates, id: beatId });
     }
     const err = new Error('Beat not found.');
     err.status = 404;
@@ -142,11 +142,11 @@ export function updatePlanningBeat(scriptId, beatId, updates = {}) {
   }
   list[idx] = next;
   recordProcessedOp(scriptId, updates.operationId, next);
-  persistScriptState(scriptId);
+  await persistScriptState(scriptId, { throwOnError: true });
   return next;
 }
 
-export function duplicatePlanningBeat(scriptId, userId, beatId, options = {}) {
+export async function duplicatePlanningBeat(scriptId, userId, beatId, options = {}) {
   if (options.operationId) {
     const prev = findProcessedOp(scriptId, options.operationId);
     if (prev) return { ...prev.result, idempotentReplay: true };
@@ -173,11 +173,11 @@ export function duplicatePlanningBeat(scriptId, userId, beatId, options = {}) {
   sorted.forEach((b, i) => { b.order = i; });
   db.planningBeats[scriptId] = sorted;
   recordProcessedOp(scriptId, options.operationId, copy);
-  persistScriptState(scriptId);
+  await persistScriptState(scriptId, { throwOnError: true });
   return copy;
 }
 
-export function reorderPlanningBeats(scriptId, orderedIds = [], options = {}) {
+export async function reorderPlanningBeats(scriptId, orderedIds = [], options = {}) {
   if (options.operationId) {
     const prev = findProcessedOp(scriptId, options.operationId);
     if (prev) return prev.result;
@@ -202,11 +202,11 @@ export function reorderPlanningBeats(scriptId, orderedIds = [], options = {}) {
   });
   db.planningBeats[scriptId] = reordered;
   recordProcessedOp(scriptId, options.operationId, reordered);
-  persistScriptState(scriptId);
+  await persistScriptState(scriptId, { throwOnError: true });
   return reordered;
 }
 
-export function deletePlanningBeat(scriptId, beatId, options = {}) {
+export async function deletePlanningBeat(scriptId, beatId, options = {}) {
   if (options.operationId) {
     const prev = findProcessedOp(scriptId, options.operationId);
     if (prev) return { ...prev.result, idempotentReplay: true };
@@ -254,11 +254,11 @@ export function deletePlanningBeat(scriptId, beatId, options = {}) {
 
   const res = { deleted: true, beatId };
   recordProcessedOp(scriptId, options.operationId, res);
-  persistScriptState(scriptId);
+  await persistScriptState(scriptId, { throwOnError: true });
   return res;
 }
 
-export function restorePlanningBeatFromBin(scriptId, snap) {
+export async function restorePlanningBeatFromBin(scriptId, snap) {
   const list = ensureScriptBeats(scriptId);
   const tombs = ensureScriptTombstones(scriptId);
   const tIdx = tombs.findIndex(t => t.beatId === snap.id);
@@ -275,6 +275,6 @@ export function restorePlanningBeatFromBin(scriptId, snap) {
   };
   list.push(restored);
   list.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).forEach((b, i) => { b.order = i; });
-  persistScriptState(scriptId);
+  await persistScriptState(scriptId, { throwOnError: true });
   return { restored, duplicateSkipped: false };
 }

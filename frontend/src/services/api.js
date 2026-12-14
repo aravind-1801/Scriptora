@@ -4053,8 +4053,16 @@ export async function restoreAllProductionRecycleBin({ scriptId = null, moduleTy
       body: JSON.stringify({ scriptId, moduleType, restoreParent }),
       moduleName: 'production-recycle-bin'
     });
-    if (scriptId && moduleType) {
-      await localRepo.emptyProductionRecycleBin(scriptId, moduleType).catch(() => {});
+    if (moduleType) {
+      if (scriptId) {
+        await localRepo.emptyProductionRecycleBin(scriptId, moduleType).catch(() => {});
+      } else {
+        const localItems = await localRepo.getAllUserProductionRecycleBin(moduleType).catch(() => []);
+        const sids = new Set(localItems.map(it => it.scriptId).filter(Boolean));
+        for (const sid of sids) {
+          await localRepo.emptyProductionRecycleBin(sid, moduleType).catch(() => {});
+        }
+      }
     }
     return res;
   } catch (err) {
@@ -4180,8 +4188,16 @@ export async function emptyProductionRecycleBin(scriptId, moduleType, { scope = 
           body: JSON.stringify({ moduleType }),
           moduleName: 'production-recycle-bin'
         });
-    if (scriptId && moduleType) {
-      await localRepo.emptyProductionRecycleBin(scriptId, moduleType).catch(() => {});
+    if (moduleType) {
+      if (scriptId) {
+        await localRepo.emptyProductionRecycleBin(scriptId, moduleType).catch(() => {});
+      } else {
+        const localItems = await localRepo.getAllUserProductionRecycleBin(moduleType).catch(() => []);
+        const sids = new Set(localItems.map(it => it.scriptId).filter(Boolean));
+        for (const sid of sids) {
+          await localRepo.emptyProductionRecycleBin(sid, moduleType).catch(() => {});
+        }
+      }
     }
     return res;
   } catch (err) {
@@ -6044,6 +6060,13 @@ function buildPlanningSyncTransport() {
         });
       }
       throw new Error(`Unknown planning op type: ${op.type}`);
+    },
+    refreshAuth: async () => {
+      try {
+        return await refreshAccessSession();
+      } catch {
+        return false;
+      }
     }
   };
 }
@@ -6058,20 +6081,28 @@ const planningCloudReachableByScript = new Map();
 
 export async function getPlanningSyncStatus(scriptId = null) {
   const ownerId = getPlanningOwnerId();
-  if (!ownerId || isLocalMode()) return { code: 'local', label: 'Saved locally', queue: [] };
+  if (!ownerId || isLocalMode()) return { code: 'local', label: 'Saved Locally', queue: [] };
   const all = await localRepo.getPlanningSyncQueue(ownerId);
   const filtered = scriptId ? all.filter(q => q.scriptId === scriptId) : all;
   const base = computeSyncStatus(filtered, false);
-  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (base.code === 'conflict' || base.code === 'attention') {
+    return { ...base, label: 'Sync needs attention', queue: filtered };
+  }
+  const isOffline = (typeof navigator !== 'undefined' && navigator.onLine === false)
+    || (scriptId && planningCloudReachableByScript.get(scriptId) === false);
   if (isOffline) {
     return {
-      code: filtered.length > 0 ? 'pending' : 'offline',
-      label: filtered.length > 0 ? `Offline (${filtered.length} pending)` : 'Offline',
+      code: 'offline',
+      label: 'Offline — saved locally',
       queue: filtered
     };
   }
-  if (base.code === 'synced' && scriptId && planningCloudReachableByScript.get(scriptId) === false) {
-    return { code: 'failed', label: 'Sync Failed', queue: filtered };
+  if (base.code === 'pending') {
+    return {
+      code: 'pending',
+      label: 'Saving locally',
+      queue: filtered
+    };
   }
   return { ...base, queue: filtered };
 }
@@ -6114,10 +6145,10 @@ export async function syncPlanningQueueNow(scriptId = null, { ignoreBackoff = fa
       );
       if (scriptId) affectedScripts.add(scriptId);
 
-      emitPlanningSyncChanged(scriptId, { code: 'syncing', label: 'Synchronizing...' });
+      emitPlanningSyncChanged(scriptId, { code: 'syncing', label: 'Synchronising...' });
       for (const sid of affectedScripts) {
         if (sid !== scriptId) {
-          emitPlanningSyncChanged(sid, { code: 'syncing', label: 'Synchronizing...' });
+          emitPlanningSyncChanged(sid, { code: 'syncing', label: 'Synchronising...' });
         }
       }
 
@@ -6217,13 +6248,13 @@ export async function getPlanningBeats(scriptId, { skipAutoSync = false } = {}) 
   try {
     const res = await request(`/scripts/${scriptId}/planning`, { moduleName: 'planning', skipDedup: true });
     const cloudBeats = Array.isArray(res?.beats) ? res.beats : [];
-    const merged = mergeCloudAndLocalBeats(cloudBeats, localBeats, queueOps, tombstones);
+    const merged = mergeCloudAndLocalBeats(cloudBeats, localBeats, queueOps, tombstones, { authoritativeCloud: true });
     planningCloudReachableByScript.set(scriptId, true);
     await localRepo.replacePlanningBeats(scriptId, merged).catch(() => {});
     return merged;
   } catch (err) {
     planningCloudReachableByScript.set(scriptId, false);
-    return mergeCloudAndLocalBeats(localBeats, localBeats, queueOps, tombstones);
+    return mergeCloudAndLocalBeats(localBeats, localBeats, queueOps, tombstones, { authoritativeCloud: false });
   }
 }
 

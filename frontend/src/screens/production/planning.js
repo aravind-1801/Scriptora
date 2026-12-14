@@ -9,13 +9,23 @@ import { openModal, closeModal } from '../../utils/popupPosition.js';
 import { mountProductionRecycleBin } from '../../components/productionRecycleBinModal.js';
 import { renderRecycleBinIcon } from '../../utils/recycleBinInteractions.js';
 
-const COLOR_BADGE = {
-  blue: 'bg-blue-50 text-blue-700 border-blue-200',
-  emerald: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  amber: 'bg-amber-50 text-amber-800 border-amber-200',
-  rose: 'bg-rose-50 text-rose-700 border-rose-200',
-  slate: 'bg-slate-100 text-slate-700 border-slate-200'
-};
+const BEAT_COLORS = [
+  { id: 'blue', label: 'Blue', hex: '#2563eb', badge: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800/60' },
+  { id: 'emerald', label: 'Emerald', hex: '#10b981', badge: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60' },
+  { id: 'amber', label: 'Amber', hex: '#f59e0b', badge: 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60' },
+  { id: 'rose', label: 'Rose', hex: '#f43f5e', badge: 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800/60' },
+  { id: 'violet', label: 'Violet', hex: '#8b5cf6', badge: 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-950/40 dark:text-violet-300 dark:border-violet-800/60' },
+  { id: 'indigo', label: 'Indigo', hex: '#6366f1', badge: 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800/60' },
+  { id: 'cyan', label: 'Cyan', hex: '#06b6d4', badge: 'bg-cyan-50 text-cyan-700 border-cyan-200 dark:bg-cyan-950/40 dark:text-cyan-300 dark:border-cyan-800/60' },
+  { id: 'orange', label: 'Orange', hex: '#f97316', badge: 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-800/60' },
+  { id: 'slate', label: 'Slate', hex: '#64748b', badge: 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700' }
+];
+
+const COLOR_MAP = Object.fromEntries(BEAT_COLORS.map(c => [c.id, c]));
+function normalizeBeatColor(val) {
+  const key = String(val || '').trim().toLowerCase();
+  return COLOR_MAP[key] ? key : 'blue';
+}
 
 export function renderPlanningScreen(fromParam = null, scriptParam = null) {
   const urlParams = new URLSearchParams(window.location.search || '');
@@ -41,7 +51,10 @@ export function renderPlanningScreen(fromParam = null, scriptParam = null) {
               <span class="hidden sm:inline">Recycle Bin</span>
               <span id="planning-rb-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
             </button>
-            <button type="button" id="btn-planning-view-mode" class="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer">Cards View</button>
+            <div id="planning-view-toggle" class="inline-flex items-center rounded-xl border border-slate-200 bg-white p-0.5 shadow-2xs" role="group" aria-label="Beat view mode">
+              <button type="button" id="btn-view-cards" class="px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer bg-blue-600 text-white" aria-pressed="true">Card View</button>
+              <button type="button" id="btn-view-sheet" class="px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-slate-600 hover:bg-slate-50" aria-pressed="false">Beat Sheet</button>
+            </div>
             <button type="button" id="btn-add-beat" class="inline-flex items-center justify-center gap-1 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">
               <span class="material-symbols-outlined text-[16px]">add</span>
               <span>Add Beat</span>
@@ -53,14 +66,13 @@ export function renderPlanningScreen(fromParam = null, scriptParam = null) {
           <div class="flex items-center gap-2 flex-wrap">
             <strong class="text-slate-900">${activeScript?.title || 'Screenplay'}</strong>
             <span class="text-slate-400">·</span>
-            <span id="planning-sync-pill" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">Loading...</span>
-            <button type="button" id="btn-sync-planning-now" class="hidden px-2 py-0.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 text-[10px] font-semibold hover:bg-blue-100 cursor-pointer">Sync Now</button>
+            <span id="planning-sync-pill" class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">Saving locally</span>
           </div>
           <a href="/editor/${scriptId}" class="text-blue-600 hover:text-blue-700 font-semibold no-underline">Open Editor →</a>
         </div>
 
         <div id="planning-conflict-banner" class="hidden bg-rose-50 border border-rose-200 rounded-2xl p-3 text-xs text-rose-900 flex flex-wrap items-center justify-between gap-2">
-          <div><strong>Sync conflict needs attention:</strong> One or more offline edits conflict with newer cloud changes.</div>
+          <div id="planning-conflict-msg"><strong>Sync needs attention:</strong> One or more offline edits conflict with newer cloud changes.</div>
           <button type="button" id="btn-open-conflict-modal" class="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer">Resolve Conflicts</button>
         </div>
 
@@ -89,8 +101,25 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
   const scenes = Array.isArray(screenplay.scenes) ? screenplay.scenes : [];
 
   const container = document.getElementById('planning-container');
-  const viewBtn = document.getElementById('btn-planning-view-mode');
+  const cardsViewBtn = document.getElementById('btn-view-cards');
+  const sheetViewBtn = document.getElementById('btn-view-sheet');
   const addBtn = document.getElementById('btn-add-beat');
+
+  function syncViewToggleUI() {
+    const isSheet = viewMode === 'list';
+    if (cardsViewBtn) {
+      cardsViewBtn.setAttribute('aria-pressed', String(!isSheet));
+      cardsViewBtn.className = !isSheet
+        ? 'px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer bg-blue-600 text-white'
+        : 'px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-slate-600 hover:bg-slate-50';
+    }
+    if (sheetViewBtn) {
+      sheetViewBtn.setAttribute('aria-pressed', String(isSheet));
+      sheetViewBtn.className = isSheet
+        ? 'px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer bg-blue-600 text-white'
+        : 'px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-slate-600 hover:bg-slate-50';
+    }
+  }
 
   const recycleBinCtl = mountProductionRecycleBin({
     buttonId: 'btn-planning-recycle-bin',
@@ -106,27 +135,37 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
   });
 
   const syncPill = document.getElementById('planning-sync-pill');
-  const syncNowBtn = document.getElementById('btn-sync-planning-now');
   const conflictBanner = document.getElementById('planning-conflict-banner');
+  const conflictMsg = document.getElementById('planning-conflict-msg');
   const openConflictBtn = document.getElementById('btn-open-conflict-modal');
 
   async function refreshSyncIndicator() {
     const st = await api.getPlanningSyncStatus(scriptId);
     if (syncPill) {
       syncPill.textContent = st.label;
-      if (st.code === 'conflict' || st.code === 'failed') {
+      if (st.code === 'conflict' || st.code === 'attention') {
         syncPill.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-700 border border-rose-200';
       } else if (st.code === 'pending' || st.code === 'syncing' || st.code === 'offline') {
         syncPill.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200';
+      } else if (st.code === 'local') {
+        syncPill.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200';
       } else {
         syncPill.className = 'px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200';
       }
     }
-    if (syncNowBtn) {
-      syncNowBtn.classList.toggle('hidden', st.code !== 'pending' && st.code !== 'failed');
-    }
     if (conflictBanner) {
-      conflictBanner.classList.toggle('hidden', st.code !== 'conflict');
+      const showBanner = st.code === 'conflict' || st.code === 'attention';
+      conflictBanner.classList.toggle('hidden', !showBanner);
+      if (showBanner && conflictMsg) {
+        if (st.code === 'attention') {
+          const attOp = (st.queue || []).find(q => q.status === 'attention');
+          conflictMsg.innerHTML = `<strong>Sync needs attention:</strong> ${attOp?.lastError || 'Permission or validation issue prevented cloud sync.'}`;
+          if (openConflictBtn) openConflictBtn.classList.add('hidden');
+        } else {
+          conflictMsg.innerHTML = '<strong>Sync needs attention:</strong> One or more offline edits conflict with newer cloud changes.';
+          if (openConflictBtn) openConflictBtn.classList.remove('hidden');
+        }
+      }
     }
     return st;
   }
@@ -182,12 +221,6 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
     });
   }
 
-  if (syncNowBtn) {
-    syncNowBtn.onclick = async () => {
-      await api.syncPlanningQueueNow(scriptId);
-      await reloadBeats();
-    };
-  }
   if (openConflictBtn) {
     openConflictBtn.onclick = () => openConflictResolutionModal();
   }
@@ -211,6 +244,10 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
       })
     ).join('');
 
+    const selectedColorId = normalizeBeatColor(existing?.color);
+    let currentColor = selectedColorId;
+    const activeColorObj = COLOR_MAP[currentColor];
+
     const html = `
       <div id="beat-editor-modal" class="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
         <form id="beat-editor-form" class="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-5 flex flex-col gap-3">
@@ -226,15 +263,24 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
           <label class="text-xs font-semibold text-slate-700">Description
             <textarea id="beat-input-desc" rows="3" class="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" placeholder="Optional beat summary or dramatic turn...">${existing?.description || ''}</textarea>
           </label>
-          <div class="grid grid-cols-2 gap-2">
-            <label class="text-xs font-semibold text-slate-700">Act / Sequence (Optional)
-              <input id="beat-input-act" maxlength="80" value="${existing?.act || ''}" class="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs" placeholder="e.g. Sequence B">
-            </label>
-            <label class="text-xs font-semibold text-slate-700">Color Label
-              <select id="beat-input-color" class="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white">
-                ${['blue', 'emerald', 'amber', 'rose', 'slate'].map(c => `<option value="${c}" ${(existing?.color || 'blue') === c ? 'selected' : ''}>${c}</option>`).join('')}
-              </select>
-            </label>
+          <div class="relative">
+            <span class="block text-xs font-semibold text-slate-700 mb-1">Color Label</span>
+            <input type="hidden" id="beat-input-color" value="${currentColor}">
+            <button type="button" id="beat-color-trigger" aria-haspopup="listbox" aria-expanded="false" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-50 transition-colors">
+              <span class="flex items-center gap-2">
+                <span id="beat-color-trigger-swatch" class="w-4 h-4 rounded-full shrink-0 border border-black/10" style="background-color:${activeColorObj.hex}"></span>
+                <span id="beat-color-trigger-label" class="font-medium text-slate-800">${activeColorObj.label}</span>
+              </span>
+              <span class="material-symbols-outlined text-[16px] text-slate-400">expand_more</span>
+            </button>
+            <div id="beat-color-popover" role="listbox" aria-label="Color Label Palette" class="hidden absolute left-0 right-0 mt-1.5 z-[60] rounded-2xl border border-slate-200 bg-white shadow-xl p-2.5 grid grid-cols-3 gap-2">
+              ${BEAT_COLORS.map((c, idx) => `
+                <button type="button" role="option" data-color-id="${c.id}" data-color-idx="${idx}" aria-selected="${c.id === currentColor}" class="beat-color-option flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl border transition-all cursor-pointer ${c.id === currentColor ? 'border-blue-500 bg-blue-50/70 ring-1 ring-blue-500' : 'border-transparent hover:bg-slate-100'}">
+                  <span class="w-5 h-5 rounded-full border border-black/15 shrink-0" style="background-color:${c.hex}"></span>
+                  <span class="text-[11px] font-medium text-slate-700 leading-tight">${c.label}</span>
+                </button>
+              `).join('')}
+            </div>
           </div>
           <label class="text-xs font-semibold text-slate-700">Linked Scene (Optional)
             <select id="beat-input-scene" class="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white">${sceneOpts}</select>
@@ -253,7 +299,96 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
     wrap.innerHTML = html;
     const overlay = wrap.firstElementChild;
     openModal(overlay);
+
+    const colorInput = overlay.querySelector('#beat-input-color');
+    const colorTrigger = overlay.querySelector('#beat-color-trigger');
+    const colorPopover = overlay.querySelector('#beat-color-popover');
+    const triggerSwatch = overlay.querySelector('#beat-color-trigger-swatch');
+    const triggerLabel = overlay.querySelector('#beat-color-trigger-label');
+    const colorOptions = Array.from(overlay.querySelectorAll('.beat-color-option'));
+
+    const closeColorPopover = () => {
+      if (!colorPopover.classList.contains('hidden')) {
+        colorPopover.classList.add('hidden');
+        colorTrigger.setAttribute('aria-expanded', 'false');
+      }
+    };
+    const selectColor = (id) => {
+      const normalized = normalizeBeatColor(id);
+      const col = COLOR_MAP[normalized];
+      currentColor = normalized;
+      colorInput.value = normalized;
+      triggerSwatch.style.backgroundColor = col.hex;
+      triggerLabel.textContent = col.label;
+      colorOptions.forEach(opt => {
+        const isSel = opt.getAttribute('data-color-id') === normalized;
+        opt.setAttribute('aria-selected', String(isSel));
+        opt.className = `beat-color-option flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl border transition-all cursor-pointer ${isSel ? 'border-blue-500 bg-blue-50/70 ring-1 ring-blue-500' : 'border-transparent hover:bg-slate-100'}`;
+      });
+      closeColorPopover();
+      colorTrigger.focus();
+    };
+
+    colorTrigger.onclick = (e) => {
+      e.stopPropagation();
+      const willOpen = colorPopover.classList.contains('hidden');
+      colorPopover.classList.toggle('hidden', !willOpen);
+      colorTrigger.setAttribute('aria-expanded', String(willOpen));
+      if (willOpen) {
+        const selBtn = colorOptions.find(o => o.getAttribute('data-color-id') === currentColor) || colorOptions[0];
+        selBtn?.focus();
+      }
+    };
+
+    colorOptions.forEach((opt, idx) => {
+      opt.onclick = (e) => {
+        e.stopPropagation();
+        selectColor(opt.getAttribute('data-color-id'));
+      };
+      opt.onkeydown = (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          closeColorPopover();
+          colorTrigger.focus();
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          colorOptions[(idx + 1) % colorOptions.length]?.focus();
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          colorOptions[(idx - 1 + colorOptions.length) % colorOptions.length]?.focus();
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          colorOptions[(idx + 3) % colorOptions.length]?.focus();
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          colorOptions[(idx - 3 + colorOptions.length) % colorOptions.length]?.focus();
+        } else if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          selectColor(opt.getAttribute('data-color-id'));
+        }
+      };
+    });
+
+    const onOutsideClick = (e) => {
+      if (!colorPopover.contains(e.target) && !colorTrigger.contains(e.target)) {
+        closeColorPopover();
+      }
+    };
+    const onEscapeKey = (e) => {
+      if (e.key === 'Escape' && !colorPopover.classList.contains('hidden')) {
+        e.stopPropagation();
+        closeColorPopover();
+        colorTrigger.focus();
+      }
+    };
+    overlay.addEventListener('click', onOutsideClick);
+    overlay.addEventListener('keydown', onEscapeKey);
+
     const close = () => {
+      closeColorPopover();
+      overlay.removeEventListener('click', onOutsideClick);
+      overlay.removeEventListener('keydown', onEscapeKey);
       closeModal(overlay);
       overlay.remove();
     };
@@ -266,8 +401,8 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
       const payload = {
         title: overlay.querySelector('#beat-input-title').value.trim(),
         description: overlay.querySelector('#beat-input-desc').value,
-        act: overlay.querySelector('#beat-input-act').value.trim(),
-        color: overlay.querySelector('#beat-input-color').value,
+        ...(existing?.act ? { act: existing.act } : {}),
+        color: normalizeBeatColor(colorInput.value),
         sceneId: scSel.value || null,
         sceneNumber: opt?.getAttribute('data-snum') ? Number(opt.getAttribute('data-snum')) : null,
         tags: overlay.querySelector('#beat-input-tags').value.split(',').map(s => s.trim()).filter(Boolean)
@@ -316,7 +451,8 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
       : 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3';
     targetContainer.innerHTML = `<div class="${wrapperCls}">
       ${beats.map((b, idx) => {
-        const cCls = COLOR_BADGE[b.color] || COLOR_BADGE.blue;
+        const cObj = COLOR_MAP[normalizeBeatColor(b.color)];
+        const cCls = cObj.badge;
         if (isSheet) {
           return `
             <article class="p-3.5 sm:px-4 flex flex-col gap-2 hover:bg-slate-50/60 transition-colors" data-beat-id="${b.id}">
@@ -325,7 +461,6 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
                   <span class="px-1.5 py-0.5 rounded text-[10px] font-bold border ${cCls} shrink-0">#${idx + 1}</span>
                   <h4 class="font-heading font-bold text-sm text-slate-900 leading-snug">${b.title}</h4>
                   ${b.act ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700">${b.act}</span>` : ''}
-                  ${b.pending_sync ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">Offline Sync Pending</span>` : ''}
                 </div>
                 <div class="flex items-center gap-1 shrink-0">
                   <button type="button" class="beat-move-up w-6 h-6 rounded hover:bg-slate-100 text-slate-500 text-xs cursor-pointer" data-idx="${idx}" title="Move Up" ${idx === 0 ? 'disabled' : ''}>↑</button>
@@ -354,7 +489,6 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
               <div class="flex items-center gap-1.5 flex-wrap">
                 <span class="px-1.5 py-0.5 rounded text-[10px] font-bold border ${cCls}">#${idx + 1}</span>
                 ${b.act ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700">${b.act}</span>` : ''}
-                ${b.pending_sync ? `<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-700 border border-amber-200">Offline Sync Pending</span>` : ''}
               </div>
               <div class="flex items-center gap-1 shrink-0">
                 <button type="button" class="beat-move-up w-6 h-6 rounded hover:bg-slate-100 text-slate-500 text-xs cursor-pointer" data-idx="${idx}" title="Move Up" ${idx === 0 ? 'disabled' : ''}>↑</button>
@@ -423,13 +557,23 @@ export async function attachPlanningEvents(navigate, fromParam = null, scriptPar
     });
   }
 
-  if (viewBtn) {
-    viewBtn.onclick = () => {
-      viewMode = viewMode === 'cards' ? 'list' : 'cards';
-      viewBtn.textContent = viewMode === 'cards' ? 'Cards View' : 'Beat Sheet View';
+  if (cardsViewBtn) {
+    cardsViewBtn.onclick = () => {
+      if (viewMode === 'cards') return;
+      viewMode = 'cards';
+      syncViewToggleUI();
       renderBeats();
     };
   }
+  if (sheetViewBtn) {
+    sheetViewBtn.onclick = () => {
+      if (viewMode === 'list') return;
+      viewMode = 'list';
+      syncViewToggleUI();
+      renderBeats();
+    };
+  }
+  syncViewToggleUI();
   if (addBtn) addBtn.onclick = () => openBeatModal(null);
 
   await reloadBeats();

@@ -198,42 +198,55 @@ export function persistUserState(userOrId) {
   });
 }
 
-export function persistScriptState(scriptId) {
+const scriptPersistQueues = new Map();
+
+export function persistScriptState(scriptId, { throwOnError = false } = {}) {
   if (!scriptId) return Promise.resolve(false);
-  const script = db.scripts.find(s => s.id === scriptId);
-  if (!script) return Promise.resolve(false);
+  const prev = scriptPersistQueues.get(scriptId) || Promise.resolve();
+  const next = prev.catch(() => {}).then(async () => {
+    const script = db.scripts.find(s => s.id === scriptId);
+    if (!script) return false;
 
-  const payload = {
-    script,
-    screenplay: db.screenplays[scriptId] || null,
-    versions: db.versions[scriptId] || [],
-    collaborators: db.collaborators[scriptId] || [],
-    joinCode: db.joinCodes[scriptId] || null,
-    accessRequests: db.accessRequests[scriptId] || [],
-    invitations: db.invitations[scriptId] || [],
-    securityActivity: db.securityActivity[scriptId] || [],
-    e2ee: db.e2ee[scriptId] || null,
-    planningBeats: db.planningBeats[scriptId] || [],
-    production: {
-      workspace: db.productionWorkspaces.find(w => w.scriptId === scriptId) || null,
-      resources: db.productionResources.filter(r => r.scriptId === scriptId),
-      documents: db.productionDocuments.filter(d => d.scriptId === scriptId),
-      proposals: db.productionProposals.filter(p => p.scriptId === scriptId),
-      audit: db.productionAudit.filter(a => a.scriptId === scriptId),
-      scenes: db.productionScenes.filter(s => s.scriptId === scriptId),
-      breakdown: db.productionBreakdown.filter(b => b.scriptId === scriptId),
-      callSheets: db.productionCallSheets.filter(c => c.scriptId === scriptId),
-      schedule: db.productionSchedule.filter(s => s.scriptId === scriptId),
-      readiness: db.productionReadiness.filter(r => r.scriptId === scriptId),
-      recycleBin: (db.productionRecycleBin || []).filter(r => r.scriptId === scriptId)
-    },
-    updatedAt: new Date().toISOString()
-  };
+    const payload = {
+      script,
+      screenplay: db.screenplays[scriptId] || null,
+      versions: db.versions[scriptId] || [],
+      collaborators: db.collaborators[scriptId] || [],
+      joinCode: db.joinCodes[scriptId] || null,
+      accessRequests: db.accessRequests[scriptId] || [],
+      invitations: db.invitations[scriptId] || [],
+      securityActivity: db.securityActivity[scriptId] || [],
+      e2ee: db.e2ee[scriptId] || null,
+      planningBeats: db.planningBeats[scriptId] || [],
+      planningTombstones: db.planningTombstones?.[scriptId] || [],
+      planningOpLog: db.planningOpLog?.[scriptId] || [],
+      production: {
+        workspace: db.productionWorkspaces.find(w => w.scriptId === scriptId) || null,
+        resources: db.productionResources.filter(r => r.scriptId === scriptId),
+        documents: db.productionDocuments.filter(d => d.scriptId === scriptId),
+        proposals: db.productionProposals.filter(p => p.scriptId === scriptId),
+        audit: db.productionAudit.filter(a => a.scriptId === scriptId),
+        scenes: db.productionScenes.filter(s => s.scriptId === scriptId),
+        breakdown: db.productionBreakdown.filter(b => b.scriptId === scriptId),
+        callSheets: db.productionCallSheets.filter(c => c.scriptId === scriptId),
+        schedule: db.productionSchedule.filter(s => s.scriptId === scriptId),
+        readiness: db.productionReadiness.filter(r => r.scriptId === scriptId),
+        recycleBin: (db.productionRecycleBin || []).filter(r => r.scriptId === scriptId)
+      },
+      updatedAt: new Date().toISOString()
+    };
 
-  return saveShard('scripts', scriptId, payload, script.ownerId || null).catch(err => {
-    console.warn(`[DB] Failed persisting script ${scriptId}:`, err.message);
-    return false;
+    try {
+      await saveShard('scripts', scriptId, payload, script.ownerId || null);
+      return true;
+    } catch (err) {
+      console.warn(`[DB] Failed persisting script ${scriptId}:`, err.message);
+      if (throwOnError) throw err;
+      return false;
+    }
   });
+  scriptPersistQueues.set(scriptId, next.catch(() => {}));
+  return next;
 }
 
 export function deleteScriptCloudState(scriptId) {
@@ -316,6 +329,14 @@ export function hydrateScriptPayload(payload) {
   if (Array.isArray(payload.securityActivity)) db.securityActivity[scriptId] = payload.securityActivity;
   if (payload.e2ee) db.e2ee[scriptId] = payload.e2ee;
   if (Array.isArray(payload.planningBeats)) db.planningBeats[scriptId] = payload.planningBeats;
+  if (Array.isArray(payload.planningTombstones)) {
+    if (!db.planningTombstones) db.planningTombstones = {};
+    db.planningTombstones[scriptId] = payload.planningTombstones;
+  }
+  if (Array.isArray(payload.planningOpLog)) {
+    if (!db.planningOpLog) db.planningOpLog = {};
+    db.planningOpLog[scriptId] = payload.planningOpLog;
+  }
 
   const prod = payload.production;
   if (!prod) return;

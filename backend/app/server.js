@@ -1411,7 +1411,7 @@ export const server = http.createServer(async (req, res) => {
       const scriptId = body?.scriptId;
       const access = authService.checkScriptAccess(user, scriptId, 'Editor');
       if (!access.allowed) return sendJson(res, access.status, { error: access.error });
-      const result = productionService.restoreProductionRecycleBinItem(scriptId, body.binId, {
+      const result = await productionService.restoreProductionRecycleBinItem(scriptId, body.binId, {
         restoreParent: Boolean(body?.restoreParent)
       });
       return sendJson(res, 200, result);
@@ -1425,7 +1425,7 @@ export const server = http.createServer(async (req, res) => {
         const access = authService.checkScriptAccess(user, body.scriptId, 'Editor');
         if (!access.allowed) return sendJson(res, access.status, { error: access.error });
       }
-      const result = productionService.restoreAllProductionRecycleBin({
+      const result = await productionService.restoreAllProductionRecycleBin({
         user,
         scriptId: body?.scriptId || null,
         moduleType: body?.moduleType || null,
@@ -1449,7 +1449,7 @@ export const server = http.createServer(async (req, res) => {
           }
         }
       }
-      const result = productionService.bulkDeleteProductionRecycleBinItems(pairs, {
+      const result = await productionService.bulkDeleteProductionRecycleBinItems(pairs, {
         user,
         checkAccessFn: authService.checkScriptAccess
       });
@@ -1464,7 +1464,7 @@ export const server = http.createServer(async (req, res) => {
         const access = authService.checkScriptAccess(user, body.scriptId, 'Editor');
         if (!access.allowed) return sendJson(res, access.status, { error: access.error });
       }
-      const result = productionService.emptyProductionRecycleBin(
+      const result = await productionService.emptyProductionRecycleBin(
         body?.scriptId || null,
         body?.moduleType || url.searchParams.get('moduleType'),
         { user, checkAccessFn: authService.checkScriptAccess }
@@ -1490,7 +1490,7 @@ export const server = http.createServer(async (req, res) => {
       const access = authService.checkScriptAccess(user, scriptId, 'Editor');
       if (!access.allowed) return sendJson(res, access.status, { error: access.error });
       const body = await readBody(req);
-      const result = productionService.restoreProductionRecycleBinItem(scriptId, body.binId, {
+      const result = await productionService.restoreProductionRecycleBinItem(scriptId, body.binId, {
         restoreParent: Boolean(body?.restoreParent),
         entityId: body?.entityId || null,
         moduleType: body?.moduleType || null
@@ -1505,7 +1505,7 @@ export const server = http.createServer(async (req, res) => {
       const access = authService.checkScriptAccess(user, scriptId, 'Editor');
       if (!access.allowed) return sendJson(res, access.status, { error: access.error });
       const body = await readBody(req);
-      const result = productionService.emptyProductionRecycleBin(scriptId, body.moduleType || url.searchParams.get('moduleType'));
+      const result = await productionService.emptyProductionRecycleBin(scriptId, body.moduleType || url.searchParams.get('moduleType'));
       return sendJson(res, 200, result);
     }
 
@@ -1518,7 +1518,7 @@ export const server = http.createServer(async (req, res) => {
       if (!access.allowed) return sendJson(res, access.status, { error: access.error });
       const entityId = url.searchParams.get('entityId') || null;
       const moduleType = url.searchParams.get('moduleType') || null;
-      const result = productionService.permanentlyDeleteProductionRecycleBinItem(scriptId, binId, { entityId, moduleType });
+      const result = await productionService.permanentlyDeleteProductionRecycleBinItem(scriptId, binId, { entityId, moduleType });
       return sendJson(res, 200, result);
     }
 
@@ -1599,7 +1599,7 @@ export const server = http.createServer(async (req, res) => {
       if (method === 'POST') {
         const body = await readBody(req);
         const opId = req.headers['x-idempotency-key'] || body.operationId;
-        const beat = planningService.createPlanningBeat(scriptId, user.uid, { ...body, operationId: opId });
+        const beat = await planningService.createPlanningBeat(scriptId, user.uid, { ...body, operationId: opId });
         return sendJson(res, beat.idempotentReplay ? 200 : 201, { beat });
       }
     }
@@ -1615,7 +1615,7 @@ export const server = http.createServer(async (req, res) => {
       }
       const body = await readBody(req);
       const opId = req.headers['x-idempotency-key'] || body.operationId;
-      const beats = planningService.reorderPlanningBeats(scriptId, Array.isArray(body.orderedIds) ? body.orderedIds : [], { operationId: opId });
+      const beats = await planningService.reorderPlanningBeats(scriptId, Array.isArray(body.orderedIds) ? body.orderedIds : [], { operationId: opId });
       return sendJson(res, 200, { beats });
     }
 
@@ -1631,7 +1631,7 @@ export const server = http.createServer(async (req, res) => {
       }
       const body = await readBody(req).catch(() => ({}));
       const opId = req.headers['x-idempotency-key'] || body?.operationId;
-      const beat = planningService.duplicatePlanningBeat(scriptId, user.uid, beatId, { operationId: opId, newBeatId: body?.newBeatId });
+      const beat = await planningService.duplicatePlanningBeat(scriptId, user.uid, beatId, { operationId: opId, newBeatId: body?.newBeatId });
       return sendJson(res, beat.idempotentReplay ? 200 : 201, { beat });
     }
 
@@ -1649,7 +1649,7 @@ export const server = http.createServer(async (req, res) => {
         const body = await readBody(req);
         const opId = req.headers['x-idempotency-key'] || body.operationId;
         try {
-          const beat = planningService.updatePlanningBeat(scriptId, beatId, { ...body, ownerId: user.uid, operationId: opId });
+          const beat = await planningService.updatePlanningBeat(scriptId, beatId, { ...body, ownerId: user.uid, operationId: opId });
           return sendJson(res, 200, { beat });
         } catch (err) {
           if (err.status === 409) {
@@ -1668,7 +1668,7 @@ export const server = http.createServer(async (req, res) => {
         const expectedUpdatedAt = url.searchParams.get('expectedUpdatedAt') || undefined;
         const forceDelete = url.searchParams.get('forceDelete') === 'true';
         try {
-          const result = planningService.deletePlanningBeat(scriptId, beatId, { operationId: opId, expectedUpdatedAt, forceDelete });
+          const result = await planningService.deletePlanningBeat(scriptId, beatId, { operationId: opId, expectedUpdatedAt, forceDelete });
           return sendJson(res, 200, result);
         } catch (err) {
           if (err.status === 409) {
