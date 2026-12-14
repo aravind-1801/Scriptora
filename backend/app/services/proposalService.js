@@ -86,6 +86,8 @@ function stripProposalForList(p) {
     baseRevision: p.baseRevision,
     resultingRevision: p.resultingRevision ?? null,
     parentProposalId: p.parentProposalId ?? null,
+    currentSnapshotVersion: p.currentSnapshotVersion || (Array.isArray(p.snapshotVersions) ? p.snapshotVersions.length : 1),
+    snapshotCount: Array.isArray(p.snapshotVersions) ? p.snapshotVersions.length : 1,
     summary: p.summary || '',
     changeSummary: p.changeSummary || sanitizeChangeSummary(null),
     encrypted: Boolean(p.encrypted),
@@ -371,6 +373,188 @@ export async function saveProposalDraft(scriptId, user, data = {}) {
   return draft;
 }
 
+function computeSnapshotContentKey(compliance) {
+  if (compliance.encrypted && compliance.encryptedPayload) {
+    return `enc:${compliance.encryptedPayload.ciphertext}`;
+  }
+  return `plain:${computeScreenplayHashSync(compliance.payload || {})}`;
+}
+
+function upsertOwnerPendingNotification(scriptId, proposal, actorUser) {
+  const script = db.scripts.find(s => s.id === scriptId);
+  const uid = actorUser?.id || actorUser?.uid;
+  if (!script?.ownerId || script.ownerId === uid) return;
+  if (!db.notificationsByUser) db.notificationsByUser = {};
+  if (!Array.isArray(db.notificationsByUser[script.ownerId])) {
+    db.notificationsByUser[script.ownerId] = [];
+  }
+  const ownerNotifs = db.notificationsByUser[script.ownerId];
+  const existing = ownerNotifs.find(n =>
+    n.scriptId === scriptId &&
+    n.proposalId === proposal.id &&
+    n.type === 'proposal_submitted'
+  );
+  const snapVer = proposal.currentSnapshotVersion || 1;
+  const route = `/profile/collaborators?scriptId=${encodeURIComponent(scriptId)}&tab=review&proposalId=${encodeURIComponent(proposal.id)}`;
+  const nowIso = new Date().toISOString();
+  if (existing) {
+    existing.title = `Updated proposal from ${proposal.authorName}`;
+    existing.message = `${proposal.authorName} updated proposed changes (v${snapVer}) on "${script.title || 'Screenplay'}".`;
+    existing.snapshotVersion = snapVer;
+    existing.read = false;
+    existing.createdAt = nowIso;
+    existing.timestamp = 'Just now';
+    existing.route = route;
+    return;
+  }
+  addNotificationForUser(script.ownerId, {
+    type: 'proposal_submitted',
+    title: `New proposal from ${proposal.authorName}`,
+    message: `${proposal.authorName} has changes awaiting review (v${snapVer}) on "${script.title || 'Screenplay'}".`,
+    scriptId,
+    proposalId: proposal.id,
+    snapshotVersion: snapVer,
+    actorId: uid,
+    route
+  });
+}
+
+/**
+ * Authoritative automatic pending-review save operation for Editors.
+ * Creates an active 'pending' proposal on the first real edit and appends
+ * immutable snapshotVersions[] on subsequent autosaves without manual submission.
+ */
+export async function saveAutoPendingProposal(scriptId, user, data = {}) {
+  const role = getUserRole(scriptId, user);
+  if (role !== 'Editor' && role !== 'Owner') {
+    const err = new Error('Only Editors or Owners can save proposal changes.');
+    err.status = 403;
+    throw err;
+  }
+  const uid = user?.id || user?.uid;
+  const opId = data.operationId || null;
+  const prev = findProcessedProposalOp(scriptId, opId);
+  if (prev) return { ...prev.result, idempotentReplay: true };
+
+  const compliance = assertE2EEPayloadCompliance(scriptId, {
+    encryptedPayload: data.encryptedPayload || null,
+    payload: data.payload || null
+  });
+  const contentKey = computeSnapshotContentKey(compliance);
+  const list = ensureScriptProposals(scriptId);
+  const nowIso = new Date().toISOString();
+
+  // Reuse only an active 'pending' proposal for this author (never mutate accepted/rejected/withdrawn)
+  let active = data.proposalId
+    ? list.find(p => p.id === data.proposalId && p.authorId === uid && p.status === 'pending')
+    : null;
+  if (!active) {
+    active = list.find(p => p.authorId === uid && p.status === 'pending') || null;
+  }
+
+  // If a draft exists from legacy flow, promote it seamlessly into this pending session
+  if (!active && data.proposalId) {
+    const draft = list.find(p => p.id === data.proposalId && p.authorId === uid && p.status === 'draft');
+    if (draft) {
+      draft.status = 'pending';
+      draft.submittedAt = draft.submittedAt || nowIso;
+      if (!Array.isArray(draft.snapshotVersions)) draft.snapshotVersions = [];
+      active = draft;
+    }
+  }
+
+  if (active) {
+    if (!Array.isArray(active.snapshotVersions)) active.snapshotVersions = [];
+    const latestSnap = active.snapshotVersions[active.snapshotVersions.length - 1] || null;
+    const latestKey = latestSnap?.contentKey || (active.encryptedPayload || active.payload
+      ? computeSnapshotContentKey({ encrypted: active.encrypted, encryptedPayload: active.encryptedPayload, payload: active.payload })
+      : null);
+
+    if (latestKey === contentKey) {
+      const unchangedRes = { proposal: stripProposalForList(active), unchanged: true, idempotentReplay: false };
+      recordProcessedProposalOp(scriptId, opId, unchangedRes);
+      return unchangedRes;
+    }
+
+    const nextVer = (active.currentSnapshotVersion || active.snapshotVersions.length || 0) + 1;
+    const snapEntry = {
+      version: nextVer,
+      baseRevision: Number.isFinite(Number(data.baseRevision)) ? Number(data.baseRevision) : active.baseRevision,
+      encrypted: compliance.encrypted,
+      encryptedPayload: compliance.encryptedPayload,
+      payload: compliance.payload,
+      contentKey,
+      changeSummary: sanitizeChangeSummary(data.changeSummary),
+      operationId: opId,
+      createdAt: nowIso
+    };
+    active.snapshotVersions.push(snapEntry);
+    active.currentSnapshotVersion = nextVer;
+    active.encrypted = compliance.encrypted;
+    active.encryptedPayload = compliance.encryptedPayload;
+    active.payload = compliance.payload;
+    if (data.summary !== undefined) active.summary = String(data.summary || '').trim().slice(0, 280);
+    if (data.changeSummary !== undefined) active.changeSummary = sanitizeChangeSummary(data.changeSummary);
+    active.updatedAt = nowIso;
+
+    upsertOwnerPendingNotification(scriptId, active, user);
+    const result = { proposal: stripProposalForList(active), snapshotVersion: nextVer, idempotentReplay: false };
+    recordProcessedProposalOp(scriptId, opId, result);
+    await persistScriptState(scriptId, { throwOnError: true });
+    return result;
+  }
+
+  // Starting a brand-new pending session: link parentProposalId to most recent rejected proposal if any
+  const latestRejected = list.find(p => p.authorId === uid && p.status === 'rejected') || null;
+  const baseRev = Number.isFinite(Number(data.baseRevision))
+    ? Number(data.baseRevision)
+    : getCurrentOfficialRevisionNumber(scriptId);
+
+  const snap1 = {
+    version: 1,
+    baseRevision: baseRev,
+    encrypted: compliance.encrypted,
+    encryptedPayload: compliance.encryptedPayload,
+    payload: compliance.payload,
+    contentKey,
+    changeSummary: sanitizeChangeSummary(data.changeSummary),
+    operationId: opId,
+    createdAt: nowIso
+  };
+  const proposal = {
+    id: data.id || `prop_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    scriptId,
+    authorId: uid,
+    authorName: user?.name || user?.email || 'Collaborator',
+    authorEmail: user?.email || '',
+    status: 'pending',
+    baseRevision: baseRev,
+    resultingRevision: null,
+    parentProposalId: data.parentProposalId || latestRejected?.id || null,
+    currentSnapshotVersion: 1,
+    snapshotVersions: [snap1],
+    summary: String(data.summary || 'Screenplay edits').trim().slice(0, 280),
+    changeSummary: sanitizeChangeSummary(data.changeSummary),
+    encrypted: compliance.encrypted,
+    encryptedPayload: compliance.encryptedPayload,
+    payload: compliance.payload,
+    feedback: null,
+    reviewedBy: null,
+    reviewedByName: null,
+    reviewedAt: null,
+    submittedAt: nowIso,
+    withdrawnAt: null,
+    createdAt: nowIso,
+    updatedAt: nowIso
+  };
+  list.unshift(proposal);
+  upsertOwnerPendingNotification(scriptId, proposal, user);
+  const result = { proposal: stripProposalForList(proposal), snapshotVersion: 1, created: true, idempotentReplay: false };
+  recordProcessedProposalOp(scriptId, opId, result);
+  await persistScriptState(scriptId, { throwOnError: true });
+  return result;
+}
+
 export async function submitProposal(scriptId, proposalId, user, data = {}) {
   const uid = user?.id || user?.uid;
   const opId = data.operationId || null;
@@ -496,6 +680,15 @@ export async function acceptProposal(scriptId, proposalId, ownerUser, data = {})
     throw err;
   }
 
+  const currentSnapVer = p.currentSnapshotVersion || (Array.isArray(p.snapshotVersions) ? p.snapshotVersions.length : 1) || 1;
+  if (data.expectedSnapshotVersion !== undefined && data.expectedSnapshotVersion !== null && Number(data.expectedSnapshotVersion) !== currentSnapVer) {
+    const err = new Error('The Editor saved newer changes during review. Refreshing comparison to the latest snapshot.');
+    err.status = 409;
+    err.code = 'STALE_SNAPSHOT_VERSION';
+    err.currentSnapshotVersion = currentSnapVer;
+    throw err;
+  }
+
   const currentRev = getCurrentOfficialRevisionNumber(scriptId);
   if (data.expectedOfficialRevision !== undefined && data.expectedOfficialRevision !== null && Number(data.expectedOfficialRevision) !== currentRev) {
     const err = new Error('Official screenplay revision changed during review. Refresh conflict analysis.');
@@ -523,8 +716,11 @@ export async function acceptProposal(scriptId, proposalId, ownerUser, data = {})
     scriptId,
     authorId: p.authorId,
     authorName: p.authorName,
+    approvedBy: ownerUser.id || ownerUser.uid,
+    approvedByName: ownerUser.name || ownerUser.email || 'Owner',
     source: 'Accepted Collaborator Proposal',
     proposalId: p.id,
+    acceptedSnapshotVersion: currentSnapVer,
     changeSummary: sanitizeChangeSummary(data.changeSummary || p.changeSummary),
     encrypted: compliance.encrypted,
     encryptedPayload: compliance.encryptedPayload,
@@ -675,8 +871,12 @@ export function listOfficialRevisions(scriptId, user) {
       scriptId: r.scriptId,
       authorId: r.authorId,
       authorName: r.authorName,
+      approvedBy: r.approvedBy || null,
+      approvedByName: r.approvedByName || null,
       source: r.source,
       proposalId: r.proposalId || null,
+      acceptedSnapshotVersion: r.acceptedSnapshotVersion || null,
+      restoredFromRevision: r.restoredFromRevision || null,
       changeSummary: r.changeSummary || null,
       encrypted: Boolean(r.encrypted),
       createdAt: r.createdAt

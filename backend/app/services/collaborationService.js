@@ -862,15 +862,70 @@ export function getE2EESettings(scriptId, user = db.currentUser) {
     wrappedKeys: {}
   };
 
-  const userEmail = user?.email || 'owner@scriptora.studio';
-  const hasWrappedKey = Boolean(current.wrappedKeys?.[userEmail] || current.wrappedKeys?.[user?.id]);
-  const userWrappedKey = current.wrappedKeys?.[userEmail] || current.wrappedKeys?.[user?.id] || null;
+  const userEmail = String(user?.email || '').toLowerCase();
+  const userId = user?.id || user?.uid || null;
+  const wrappedMap = current.wrappedKeys || {};
+  const userWrappedKey =
+    (userEmail && wrappedMap[userEmail]) ||
+    (user?.email && wrappedMap[user.email]) ||
+    (userId && wrappedMap[userId]) ||
+    null;
+  const hasWrappedKey = Boolean(userWrappedKey);
 
+  const owner = isScriptOwner(scriptId, user);
+  const pendingKeyUserIds = [];
+  if (owner && current.enabled) {
+    const collabs = (db.collaborators?.[scriptId] || []).filter(c => c.status === 'active');
+    for (const c of collabs) {
+      const cEmail = String(c.email || '').toLowerCase();
+      const cUid = c.userId || c.id;
+      const pkg = (cEmail && wrappedMap[cEmail]) || (cUid && wrappedMap[cUid]) || null;
+      const isProperlyWrapped = Boolean(pkg && typeof pkg === 'object' && pkg.wrappedKey && pkg.iv && pkg.senderPublicKeyJwk);
+      if (!isProperlyWrapped) {
+        pendingKeyUserIds.push({ userId: cUid, email: cEmail, role: c.role });
+      }
+    }
+  }
+
+  // Strictly never expose another user's wrappedKeys map or raw master key
   return {
-    ...current,
+    enabled: Boolean(current.enabled),
+    algorithm: current.algorithm || 'AES-GCM-256',
+    keyVersion: current.keyVersion || 1,
+    keyFingerprint: current.keyFingerprint || null,
+    lastRotated: current.lastRotated || null,
+    disabledAt: current.disabledAt || null,
     hasWrappedKey,
-    userWrappedKey: userWrappedKey ? { keyVersion: current.keyVersion, data: userWrappedKey } : null
+    userWrappedKey: userWrappedKey ? { keyVersion: current.keyVersion || 1, data: userWrappedKey } : null,
+    ...(owner ? { pendingKeyUsers: pendingKeyUserIds } : {})
   };
+}
+
+export function updateE2EEWrappedKeys(scriptId, { wrappedKeys = {}, keyFingerprint = null }, user = db.currentUser) {
+  if (!isScriptOwner(scriptId, user)) {
+    throw new Error('Unauthorized: Only the screenplay owner can distribute wrapped E2EE keys.');
+  }
+  if (!db.e2ee || !db.e2ee[scriptId] || !db.e2ee[scriptId].enabled) {
+    throw new Error('E2EE is not enabled on this screenplay.');
+  }
+  const current = db.e2ee[scriptId];
+  if (!current.wrappedKeys || typeof current.wrappedKeys !== 'object') {
+    current.wrappedKeys = {};
+  }
+  for (const [k, v] of Object.entries(wrappedKeys || {})) {
+    if (k && v && typeof v === 'object' && v.wrappedKey && v.iv && v.senderPublicKeyJwk) {
+      current.wrappedKeys[String(k).toLowerCase()] = v;
+    }
+  }
+  if (keyFingerprint) current.keyFingerprint = keyFingerprint;
+  logSecurityEvent(scriptId, {
+    type: 'e2ee_keys_distributed',
+    title: 'E2EE Wrapped Keys Updated',
+    actor: user,
+    target: null,
+    details: 'Updated ECDH-wrapped screenplay key packages for authorized collaborators.'
+  });
+  return getE2EESettings(scriptId, user);
 }
 
 export function enableE2EE(scriptId, { keyFingerprint, wrappedKeys }, user = db.currentUser) {

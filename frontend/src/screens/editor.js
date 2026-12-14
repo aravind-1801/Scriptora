@@ -1245,7 +1245,11 @@ export async function attachEditorEvents(scriptId, navigate) {
     editorHistoryBtn.onclick = () => openHistoryPopup({ scriptId, activeScript: resolveEditorScriptObj(), navigate });
   }
 
-  // 2. Load Screenplay Model
+  // 2. Ensure E2EE key unwrapped on this device before loading screenplay
+  const e2eeKeyState = await api.ensureE2EEScreenplayKey(scriptId, store.state.currentUser).catch(() => ({ enabled: false, hasKey: false }));
+  const isE2EEEnabledForScript = Boolean(e2eeKeyState?.enabled);
+
+  // Load Screenplay Model
   currentScreenplay = await api.getScreenplay(scriptId);
   try {
     const editorParams = new URLSearchParams(window.location.search || '');
@@ -1254,13 +1258,13 @@ export async function attachEditorEvents(scriptId, navigate) {
     if (!targetDraftId) {
       const propListRes = await api.getProposals(scriptId).catch(() => null);
       if (propListRes?.role === 'Editor' && Array.isArray(propListRes.proposals)) {
-        const activeDraft = propListRes.proposals.find(p => p.status === 'draft');
-        if (activeDraft?.id) targetDraftId = activeDraft.id;
+        const activeProposal = propListRes.proposals.find(p => p.status === 'pending' || p.status === 'draft');
+        if (activeProposal?.id) targetDraftId = activeProposal.id;
       }
     }
     if (targetDraftId) {
       const dRes = await api.getProposalDetail(scriptId, targetDraftId).catch(() => null);
-      if (dRes?.proposal?.status === 'draft' && Array.isArray(dRes?.proposal?.payload?.scenes)) {
+      if ((dRes?.proposal?.status === 'pending' || dRes?.proposal?.status === 'draft') && Array.isArray(dRes?.proposal?.payload?.scenes)) {
         currentScreenplay = { ...currentScreenplay, ...dRes.proposal.payload, id: scriptId, revision: dRes.proposal.baseRevision || currentScreenplay?.revision };
       }
     }
@@ -1328,16 +1332,39 @@ export async function attachEditorEvents(scriptId, navigate) {
     }
   }
 
-  // Screenplay permissions & role enforcement
+  // Screenplay permissions & role enforcement (fail closed if lookup fails)
   try {
     const userPerms = await api.getUserPermissions(scriptId);
-    if (userPerms) {
-      currentUserRole = userPerms.role || 'Owner';
-      canEditScreenplay = userPerms.permissions ? Boolean(userPerms.permissions['screenplay.edit']) : true;
+    if (userPerms && !userPerms.permissionLookupFailed && userPerms.role) {
+      currentUserRole = userPerms.role;
+      canEditScreenplay = userPerms.permissions ? Boolean(userPerms.permissions['screenplay.edit']) : false;
+    } else {
+      currentUserRole = 'Read-Only';
+      canEditScreenplay = false;
     }
   } catch {
-    canEditScreenplay = true;
-    currentUserRole = 'Owner';
+    canEditScreenplay = false;
+    currentUserRole = 'Read-Only';
+  }
+  if (currentUserRole === 'Editor') {
+    autoSaveEnabled = true;
+  }
+
+  // E2EE key-missing notice or non-Owner export & capture deterrence policy
+  if (isE2EEEnabledForScript && !e2eeKeyState?.hasKey && !isLocalMode()) {
+    canEditScreenplay = false;
+    showToast('E2EE is enabled for this screenplay, but your device does not have the unwrapped key yet. Ask the Owner to open Collaborators.', 'warning');
+  }
+  if (isE2EEEnabledForScript && currentUserRole !== 'Owner') {
+    const expBtn = document.getElementById('exportModalBtn');
+    const menuExpBtn = document.getElementById('menu-btn-export');
+    [expBtn, menuExpBtn].forEach(b => {
+      if (b) {
+        b.setAttribute('aria-disabled', 'true');
+        b.classList.add('opacity-50');
+        b.title = 'Export restricted to screenplay Owner under E2EE policy';
+      }
+    });
   }
 
   // If user role does not have edit permission, display read-only indicator
@@ -5343,7 +5370,7 @@ async function performSave(isManual = false) {
   isSaving = true;
   pendingSaveRequested = false;
   const saveStartRevision = modelRevision;
-  updateSaveStatus('Saving...');
+  updateSaveStatus('Syncing changes...');
 
   // Ensure all action and dialogue blocks have sentence capitalization before save, and all blocks are cleaned
   if (currentScreenplay.scenes) {
@@ -5376,7 +5403,7 @@ async function performSave(isManual = false) {
     const activeSceneNum = Number(navSceneObj?.number || store.state.currentSceneId || 1);
     const validSceneNum = (currentScreenplay.scenes || []).some(s => Number(s.number) === activeSceneNum) ? activeSceneNum : 1;
     currentScreenplay.currentScene = `Scene ${validSceneNum}`;
-    const res = await api.saveScreenplay(targetScriptId, currentScreenplay);
+    const res = await api.saveScreenplay(targetScriptId, currentScreenplay, { role: currentUserRole });
     if (targetScriptId && Array.isArray(store.state.scripts)) {
       const idx = store.state.scripts.findIndex(s => s.id === targetScriptId);
       if (idx !== -1) {
@@ -5392,9 +5419,16 @@ async function performSave(isManual = false) {
       currentScreenplay.revision = res.screenplay.revision;
     }
     if (res?.offlineQueued) {
-      updateSaveStatus('Saved offline');
+      updateSaveStatus('Saved locally');
       if (isManual) showToast('Saved locally — will sync when back online');
       saveResult = { success: true, offlineQueued: true };
+    } else if (res?.isProposalPending) {
+      hasUnsavedChanges = false;
+      lastSavedDiagnosticsHash = computeScreenplayHashSync(currentScreenplay);
+      updateSaveStatus('Saved · Awaiting Owner Review');
+      triggerImmediateDiagnosticsRefresh();
+      if (isManual) showToast('Saved · Awaiting Owner Review');
+      saveResult = { success: true, isProposalPending: true };
     } else if (syncedCleanly) {
       hasUnsavedChanges = false;
       lastSavedDiagnosticsHash = computeScreenplayHashSync(currentScreenplay);
@@ -5510,7 +5544,7 @@ function scheduleAutosave() {
   saveDebounceTimer = setTimeout(async () => {
     if (hasUnsavedChanges && autoSaveEnabled) {
       const res = await performSave(false);
-      if (res?.success && !res?.offlineQueued && !hasUnsavedChanges) {
+      if (res?.success && !res?.offlineQueued && !res?.isProposalPending && !hasUnsavedChanges) {
         updateSaveStatus('Autosaved just now');
       }
     }
@@ -7695,6 +7729,10 @@ function generateScreenplayPdfBlob(screenplay, targetPageNumbers, options = {}) 
 
   function toggleExport(open) {
     if (!exportModal) return;
+    if (open && isE2EEEnabledForScript && currentUserRole !== 'Owner') {
+      showToast('Export is restricted to the screenplay Owner while End-to-End Encryption is enabled.', 'error');
+      return;
+    }
     if (open) {
       exportModal.classList.remove('hidden');
       exportModal.classList.add('flex');

@@ -899,6 +899,22 @@ export const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { e2ee: settings });
     }
 
+    const e2eeKeysMatch = pathname.match(/^\/collaborators\/([a-zA-Z0-9_-]+)\/e2ee\/keys$/);
+    if (e2eeKeysMatch && method === 'POST') {
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, e2eeKeysMatch[1], 'Owner');
+      if (!access.allowed) {
+        return sendJson(res, access.status, { error: access.error });
+      }
+      const body = await readBody(req);
+      try {
+        const result = collaborationService.updateE2EEWrappedKeys(e2eeKeysMatch[1], body, user);
+        return sendJson(res, 200, { success: true, e2ee: result });
+      } catch (err) {
+        return sendError(res, err, 400);
+      }
+    }
+
     const e2eeEnableMatch = pathname.match(/^\/collaborators\/([a-zA-Z0-9_-]+)\/e2ee\/enable$/);
     if (e2eeEnableMatch && method === 'POST') {
       const user = await getAuthUser(req, true);
@@ -1585,6 +1601,12 @@ export const server = http.createServer(async (req, res) => {
       if (!access.allowed) {
         return sendJson(res, access.status, { error: access.error });
       }
+      if (db.e2ee?.[scriptId]?.enabled && !collaborationService.isScriptOwner(scriptId, user)) {
+        return sendJson(res, 403, {
+          error: 'Export is restricted to the screenplay Owner while End-to-End Encryption is enabled.',
+          code: 'E2EE_EXPORT_RESTRICTED'
+        });
+      }
       const exportFormat = (url.searchParams.get('format') || 'pdf').toLowerCase();
       const exportType = (url.searchParams.get('type') || 'complete_breakdown').toLowerCase();
       try {
@@ -1721,6 +1743,18 @@ export const server = http.createServer(async (req, res) => {
       const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
       if (!access.allowed) return sendJson(res, access.status, { error: access.error });
       return sendJson(res, 200, proposalService.listProposals(scriptId, user));
+    }
+
+    const proposalAutoSaveMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/proposals\/auto-save$/);
+    if (proposalAutoSaveMatch && method === 'POST') {
+      const scriptId = proposalAutoSaveMatch[1];
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, scriptId, 'Editor');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const body = await readBody(req);
+      const opId = req.headers['x-idempotency-key'] || body?.operationId || null;
+      const result = await proposalService.saveAutoPendingProposal(scriptId, user, { ...body, operationId: opId });
+      return sendJson(res, 200, result);
     }
 
     const proposalDraftMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/proposals\/draft$/);

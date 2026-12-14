@@ -18,7 +18,9 @@ import {
   importRawKeyFromBase64,
   computeKeyFingerprint,
   encryptScreenplayContent,
-  decryptScreenplayContent
+  decryptScreenplayContent,
+  wrapScreenplayKeyForRecipient,
+  unwrapScreenplayKey
 } from '../services/crypto.js';
 
 export function renderCollaboratorsScreen(fromParam = null, scriptParam = null) {
@@ -1221,8 +1223,9 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
         btnToggle.innerHTML = `<span class="material-symbols-outlined text-[15px] animate-spin">progress_activity</span><span>Generating AES-256 Key...</span>`;
 
         try {
-          const currentUserEmail = store.state.currentUser?.email || (store.state.currentUser?.id ? `${store.state.currentUser.id}@scriptora.studio` : 'writer@scriptora.studio');
-          await getOrCreateUserDeviceKeyPair(currentUserEmail);
+          const currentUserEmail = (store.state.currentUser?.email || (store.state.currentUser?.id ? `${store.state.currentUser.id}@scriptora.studio` : 'writer@scriptora.studio')).toLowerCase();
+          const ownerKp = await getOrCreateUserDeviceKeyPair(currentUserEmail);
+          await api.registerUserPublicKey(ownerKp.publicKeyJwk).catch(() => {});
 
           btnToggle.innerHTML = `<span class="material-symbols-outlined text-[15px] animate-spin">progress_activity</span><span>Encrypting Screenplay Content...</span>`;
           const masterKey = await generateScreenplayKey();
@@ -1233,6 +1236,23 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
             await localRepo.setCryptoValue(`screenplay_key_${scriptId}`, rawBase64).catch(() => {});
           } else {
             try { localStorage.setItem(api.getUserStorageKey(`screenplay_key_${scriptId}`), rawBase64); } catch {}
+          }
+
+          const wrappedKeys = {};
+          const ownerPkg = await wrapScreenplayKeyForRecipient(rawBase64, ownerKp.publicKeyJwk, ownerKp.privateKeyJwk);
+          wrappedKeys[currentUserEmail] = { ...ownerPkg, senderPublicKeyJwk: ownerKp.publicKeyJwk, keyVersion: 1 };
+
+          const collabs = await api.getCollaborators(scriptId).catch(() => []);
+          for (const c of (collabs || [])) {
+            if (c.status !== 'active' || !c.email) continue;
+            const cEmail = c.email.toLowerCase();
+            if (cEmail === currentUserEmail) continue;
+            const pubRes = await api.getUserPublicKey(cEmail).catch(() => null);
+            const recPubJwk = pubRes?.publicKeyJwk || pubRes?.key?.publicKeyJwk || null;
+            if (recPubJwk) {
+              const pkg = await wrapScreenplayKeyForRecipient(rawBase64, recPubJwk, ownerKp.privateKeyJwk);
+              wrappedKeys[cEmail] = { ...pkg, senderPublicKeyJwk: ownerKp.publicKeyJwk, keyVersion: 1 };
+            }
           }
 
           const currentSp = await api.getScreenplay(scriptId);
@@ -1249,7 +1269,7 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
 
           await api.enableE2EE(scriptId, {
             keyFingerprint: fingerprint,
-            wrappedKeys: { [currentUserEmail]: rawBase64 }
+            wrappedKeys
           });
 
           showToast('Zero-knowledge End-to-End Encryption activated!');
@@ -1266,6 +1286,44 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
   }
 
   function attachActiveE2EEHandlers(e2eeData) {
+    // Auto-distribute/migrate ECDH-wrapped keys for Owner & newly joined active collaborators
+    (async () => {
+      try {
+        if (isLocalMode() || !e2eeData?.enabled) return;
+        const currentUserEmail = (store.state.currentUser?.email || '').toLowerCase();
+        if (!currentUserEmail) return;
+        const rawBase64 = localStorage.getItem(api.getUserStorageKey(`screenplay_key_${scriptId}`)) ||
+          await localRepo.getCryptoValue(`screenplay_key_${scriptId}`, null).catch(() => null);
+        if (!rawBase64) return;
+        const pending = Array.isArray(e2eeData.pendingKeyUsers) ? e2eeData.pendingKeyUsers : [];
+        const ownerNeedsWrap = typeof e2eeData?.userWrappedKey?.data === 'string';
+        if (pending.length === 0 && !ownerNeedsWrap) return;
+
+        const ownerKp = await getOrCreateUserDeviceKeyPair(currentUserEmail);
+        await api.registerUserPublicKey(ownerKp.publicKeyJwk).catch(() => {});
+        const newWrapped = {};
+        if (ownerNeedsWrap) {
+          const pkg = await wrapScreenplayKeyForRecipient(rawBase64, ownerKp.publicKeyJwk, ownerKp.privateKeyJwk);
+          const testUnwrap = await unwrapScreenplayKey(pkg, ownerKp.publicKeyJwk, ownerKp.privateKeyJwk);
+          if (testUnwrap === rawBase64) {
+            newWrapped[currentUserEmail] = { ...pkg, senderPublicKeyJwk: ownerKp.publicKeyJwk, keyVersion: e2eeData.keyVersion || 1 };
+          }
+        }
+        for (const p of pending) {
+          if (!p?.email) continue;
+          const pubRes = await api.getUserPublicKey(p.email).catch(() => null);
+          const recPubJwk = pubRes?.publicKeyJwk || pubRes?.key?.publicKeyJwk || null;
+          if (recPubJwk) {
+            const pkg = await wrapScreenplayKeyForRecipient(rawBase64, recPubJwk, ownerKp.privateKeyJwk);
+            newWrapped[p.email.toLowerCase()] = { ...pkg, senderPublicKeyJwk: ownerKp.publicKeyJwk, keyVersion: e2eeData.keyVersion || 1 };
+          }
+        }
+        if (Object.keys(newWrapped).length > 0) {
+          await api.updateE2EEWrappedKeys(scriptId, { wrappedKeys: newWrapped });
+        }
+      } catch (_) {}
+    })();
+
     const rotateBtn = document.getElementById('btn-rotate-e2ee');
     const disableBtn = document.getElementById('btn-disable-e2ee');
     const closeBtn2 = document.getElementById('closeSecModalBtn2');
@@ -1307,9 +1365,29 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
             }
           }
 
+          const ownerEmailLower = currentUserEmail.toLowerCase();
+          const ownerKp = await getOrCreateUserDeviceKeyPair(ownerEmailLower);
+          await api.registerUserPublicKey(ownerKp.publicKeyJwk).catch(() => {});
+          const rotatedWrappedKeys = {};
+          const ownerPkg = await wrapScreenplayKeyForRecipient(newRawBase64, ownerKp.publicKeyJwk, ownerKp.privateKeyJwk);
+          rotatedWrappedKeys[ownerEmailLower] = { ...ownerPkg, senderPublicKeyJwk: ownerKp.publicKeyJwk, keyVersion: nextVersion };
+
+          const collabs = await api.getCollaborators(scriptId).catch(() => []);
+          for (const c of (collabs || [])) {
+            if (c.status !== 'active' || !c.email) continue;
+            const cEmail = c.email.toLowerCase();
+            if (cEmail === ownerEmailLower) continue;
+            const pubRes = await api.getUserPublicKey(cEmail).catch(() => null);
+            const recPubJwk = pubRes?.publicKeyJwk || pubRes?.key?.publicKeyJwk || null;
+            if (recPubJwk) {
+              const pkg = await wrapScreenplayKeyForRecipient(newRawBase64, recPubJwk, ownerKp.privateKeyJwk);
+              rotatedWrappedKeys[cEmail] = { ...pkg, senderPublicKeyJwk: ownerKp.publicKeyJwk, keyVersion: nextVersion };
+            }
+          }
+
           const res = await api.rotateE2EEKey(scriptId, {
             newKeyFingerprint: newFingerprint,
-            wrappedKeys: { [currentUserEmail]: newRawBase64 }
+            wrappedKeys: rotatedWrappedKeys
           });
 
           showToast(`Master encryption key rotated to v${res.e2ee?.keyVersion || nextVersion}!`);

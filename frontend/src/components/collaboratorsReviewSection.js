@@ -216,9 +216,11 @@ async function openReviewHistoryPopup({ mode, scriptId, activeScript, navigate, 
   };
   document.addEventListener('keydown', onKeyDown);
   window.addEventListener('popstate', closeReviewHistoryPopup);
+  let pollController = null;
   activePopupCleanup = () => {
     document.removeEventListener('keydown', onKeyDown);
     window.removeEventListener('popstate', closeReviewHistoryPopup);
+    if (pollController && typeof pollController.stop === 'function') pollController.stop();
   };
 
   overlay.addEventListener('click', (e) => {
@@ -240,7 +242,8 @@ async function openReviewHistoryPopup({ mode, scriptId, activeScript, navigate, 
     initialTab,
     initialProposalId: proposalId,
     initialRevision: revision,
-    embeddedInPopup: true
+    embeddedInPopup: true,
+    onRegisterPollController: (ctrl) => { pollController = ctrl; }
   });
 }
 
@@ -253,7 +256,8 @@ export async function mountCollaboratorsReviewSection({
   initialTab = null,
   initialProposalId = null,
   initialRevision = null,
-  embeddedInPopup = false
+  embeddedInPopup = false,
+  onRegisterPollController = null
 }) {
   const mount = document.getElementById(containerId);
   if (!mount || !scriptId) return;
@@ -306,6 +310,7 @@ export async function mountCollaboratorsReviewSection({
   const bodyEl = mount.querySelector('#cr-body');
 
   async function loadAllData() {
+    await api.ensureE2EEScreenplayKey(scriptId).catch(() => {});
     try {
       const revRes = await api.getOfficialRevisions(scriptId);
       role = revRes?.role || role;
@@ -600,6 +605,7 @@ export async function mountCollaboratorsReviewSection({
 
       await api.acceptProposal(scriptId, proposal.id, {
         expectedOfficialRevision: latestRevNum,
+        expectedSnapshotVersion: proposal.currentSnapshotVersion || 1,
         payload: mergeRes.mergedScreenplay,
         changeSummary: finalDiff.summary
       });
@@ -608,6 +614,10 @@ export async function mountCollaboratorsReviewSection({
       activeProposalId = null;
       await loadAllData();
     } catch (err) {
+      if (err?.status === 409 && err?.code === 'STALE_SNAPSHOT_VERSION') {
+        showToast('Editor saved newer changes during review. Refreshing comparison...', 'warning');
+        return openProposalWorkspace(proposal.id);
+      }
       if (err?.status === 409 && err?.code === 'STALE_OFFICIAL_REVISION') {
         showToast('Official screenplay updated during review. Re-running conflict check...', 'warning');
         return handleAcceptProposal(proposal);
@@ -675,6 +685,7 @@ export async function mountCollaboratorsReviewSection({
       try {
         await api.acceptProposal(scriptId, proposal.id, {
           expectedOfficialRevision: latestRevNum,
+          expectedSnapshotVersion: proposal.currentSnapshotVersion || 1,
           payload: resolvedSp,
           changeSummary: finalDiff.summary || mergeRes.summary
         });
@@ -683,6 +694,10 @@ export async function mountCollaboratorsReviewSection({
         activeProposalId = null;
         await loadAllData();
       } catch (err) {
+        if (err?.status === 409 && err?.code === 'STALE_SNAPSHOT_VERSION') {
+          showToast('Editor saved newer changes during conflict resolution. Refreshing comparison...', 'warning');
+          return openProposalWorkspace(proposal.id);
+        }
         if (err?.status === 409 && err?.code === 'STALE_OFFICIAL_REVISION') {
           showToast('Official screenplay updated during conflict resolution. Re-running conflict check...', 'warning');
           return handleAcceptProposal(proposal);
@@ -883,16 +898,22 @@ export async function mountCollaboratorsReviewSection({
         bodyEl.innerHTML = `<div class="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-slate-200/70">No official revisions recorded yet.</div>`;
         return;
       }
-      bodyEl.innerHTML = `<div class="flex flex-col gap-2">${revisions.map(r => `
+      bodyEl.innerHTML = `<div class="flex flex-col gap-2">${revisions.map(r => {
+        const attribution = r.source === 'Accepted Collaborator Proposal'
+          ? `Proposed by ${esc(r.authorName || 'Editor')} · Approved by ${esc(r.approvedByName || 'Owner')}`
+          : (r.source === 'Historical Restore'
+            ? `Restored by ${esc(r.authorName || 'Owner')}${r.restoredFromRevision ? ` (from Revision ${esc(r.restoredFromRevision)})` : ''}`
+            : `Changed by ${esc(r.authorName || 'Owner')}`);
+        return `
         <article class="rounded-xl border border-slate-200/80 bg-white p-3 flex flex-wrap items-center justify-between gap-2" data-revision="${esc(r.revision)}">
           <div>
             <div class="flex items-center gap-2 flex-wrap">
               <span class="px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold">Revision ${esc(r.revision)}</span>
-              <span class="text-xs font-semibold text-slate-800">Updated by ${esc(r.authorName || 'Owner')}</span>
+              <span class="text-xs font-semibold text-slate-800">${attribution}</span>
               <span class="text-[11px] text-slate-500">· ${esc(fmtDate(r.createdAt))}</span>
             </div>
             <div class="text-[11px] text-slate-500 mt-1">
-              Source: <strong>${esc(r.source || 'Owner Edit')}</strong>
+              Source: <strong>${esc(r.source || 'Owner Edit')}</strong>${r.acceptedSnapshotVersion ? ` (Proposal v${esc(r.acceptedSnapshotVersion)})` : ''}
               ${r.changeSummary ? ` · ${esc(fmtChangeSummary(r.changeSummary))}` : ''}
             </div>
           </div>
@@ -903,7 +924,7 @@ export async function mountCollaboratorsReviewSection({
             ` : ''}
           </div>
         </article>
-      `).join('')}</div>`;
+      `; }).join('')}</div>`;
 
       bodyEl.querySelectorAll('.cr-view-rev').forEach(btn => {
         btn.onclick = () => openHistoryCompare(Number(btn.getAttribute('data-view-rev')));
@@ -925,4 +946,77 @@ export async function mountCollaboratorsReviewSection({
   }
 
   await loadAllData();
+
+  // Cross-device incremental live refresh (2.5s when visible, paused when hidden, refreshes on focus/online)
+  let pollInFlight = false;
+  let stopped = false;
+  async function pollForUpdates() {
+    if (stopped || pollInFlight || (typeof document !== 'undefined' && document.hidden)) return;
+    if (!document.body.contains(mount)) {
+      stopPolling();
+      return;
+    }
+    pollInFlight = true;
+    try {
+      const revRes = await api.getOfficialRevisions(scriptId).catch(() => null);
+      const nextRevNum = revRes?.currentOfficialRevision || currentOfficialRevision;
+      const revChanged = Array.isArray(revRes?.revisions) && (revRes.revisions.length !== revisions.length || nextRevNum !== currentOfficialRevision);
+
+      let propChanged = false;
+      let updatedOpenSnap = false;
+      if (role === 'Owner' || role === 'Editor') {
+        const propRes = await api.getProposals(scriptId).catch(() => null);
+        if (Array.isArray(propRes?.proposals)) {
+          const prevKey = proposals.map(p => `${p.id}:${p.status}:${p.currentSnapshotVersion || 1}:${p.updatedAt}`).join('|');
+          const nextKey = propRes.proposals.map(p => `${p.id}:${p.status}:${p.currentSnapshotVersion || 1}:${p.updatedAt}`).join('|');
+          if (prevKey !== nextKey) {
+            propChanged = true;
+            if (reviewMode?.kind === 'proposal' && reviewMode.proposal?.id) {
+              const match = propRes.proposals.find(p => p.id === reviewMode.proposal.id);
+              if (match && (match.currentSnapshotVersion || 1) !== (reviewMode.proposal.currentSnapshotVersion || 1)) {
+                updatedOpenSnap = true;
+              }
+            }
+            proposals = propRes.proposals;
+          }
+        }
+      }
+
+      if (revChanged) {
+        currentOfficialRevision = nextRevNum;
+        revisions = revRes.revisions;
+      }
+
+      if (updatedOpenSnap && reviewMode?.proposal?.id && !document.getElementById('cr-3way-panel')) {
+        await openProposalWorkspace(reviewMode.proposal.id);
+        showToast(`Updated to latest changes (v${reviewMode?.proposal?.currentSnapshotVersion || 1})`);
+      } else if (!reviewMode && (revChanged || propChanged)) {
+        renderTabs();
+        renderBody();
+      }
+    } catch (_) {
+    } finally {
+      pollInFlight = false;
+    }
+  }
+
+  const onVisibleOrOnline = () => { pollForUpdates(); };
+  const pollTimer = setInterval(pollForUpdates, 2500);
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibleOrOnline);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('focus', onVisibleOrOnline);
+    window.addEventListener('online', onVisibleOrOnline);
+  }
+  function stopPolling() {
+    stopped = true;
+    clearInterval(pollTimer);
+    if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibleOrOnline);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('focus', onVisibleOrOnline);
+      window.removeEventListener('online', onVisibleOrOnline);
+    }
+  }
+  if (typeof onRegisterPollController === 'function') {
+    onRegisterPollController({ stop: stopPolling });
+  }
 }

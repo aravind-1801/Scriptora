@@ -69,6 +69,37 @@ async function bootstrap() {
       showToast('Connection interrupted. Your account stays signed in locally.', 'info');
     });
 
+    // 3b. Cross-device incremental notification polling (3s when visible, paused when hidden)
+    let notifPollBusy = false;
+    const pollNotificationsIfVisible = async () => {
+      if (notifPollBusy || isLocalMode() || !store.state.currentUser?.id) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      notifPollBusy = true;
+      try {
+        const prevUnread = store.state.unreadNotifications;
+        await store.refreshNotifications().catch(() => {});
+        if (store.state.unreadNotifications !== prevUnread) {
+          const bellBtn = document.getElementById('header-notif-btn');
+          if (bellBtn) {
+            const dot = bellBtn.querySelector('span.bg-blue-600');
+            if (store.state.unreadNotifications > 0 && !dot) {
+              const badge = document.createElement('span');
+              badge.className = 'absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-blue-600 ring-2 ring-white animate-pulse';
+              bellBtn.appendChild(badge);
+            } else if (store.state.unreadNotifications === 0 && dot) {
+              dot.remove();
+            }
+          }
+        }
+      } finally {
+        notifPollBusy = false;
+      }
+    };
+    setInterval(pollNotificationsIfVisible, 3000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) pollNotificationsIfVisible(); });
+    window.addEventListener('focus', pollNotificationsIfVisible);
+
     window.addEventListener('unhandledrejection', (event) => {
       const reason = event?.reason;
       if (reason?.isAborted) {

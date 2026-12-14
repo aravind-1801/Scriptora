@@ -4,7 +4,9 @@
 import {
   encryptScreenplayContent,
   decryptScreenplayContent,
-  importRawKeyFromBase64
+  importRawKeyFromBase64,
+  getOrCreateUserDeviceKeyPair,
+  unwrapScreenplayKey
 } from './crypto.js';
 import {
   isCloudConfigured,
@@ -1786,6 +1788,28 @@ export async function saveScreenplay(scriptId, screenplay, options = {}) {
   }
   localStorage.setItem(getUserStorageKey(`screenplay_${scriptId}`), JSON.stringify(screenplay));
 
+  // If caller already knows user is an Editor (not Owner), go straight to automatic pending-review save
+  const knownRole = options.role || (() => {
+    try {
+      const cachedPerms = JSON.parse(localStorage.getItem(getUserStorageKey(`perms_${scriptId}`)) || 'null');
+      return cachedPerms?.role || null;
+    } catch { return null; }
+  })();
+  if (knownRole === 'Editor') {
+    try {
+      const pendingRes = await saveAutoPendingProposal(scriptId, {
+        payload: screenplay,
+        baseRevision: Number.isInteger(screenplay?.revision) ? screenplay.revision : 1
+      });
+      clearQueuedScreenplaySync(scriptId);
+      return { success: true, isProposalPending: true, isProposalDraft: true, proposal: pendingRes?.proposal || pendingRes, screenplay };
+    } catch (err) {
+      if (!shouldFallbackToOfflineCache(err)) throw err;
+      queuePendingScreenplaySync(scriptId, screenplay, { isEditorProposal: true });
+      return { success: true, isProposalPending: true, offlineQueued: true };
+    }
+  }
+
   // If E2EE is enabled, encrypt content locally with the master key
   const { e2ee, rawKey } = await getE2EEConfigAndKey(scriptId);
   let e2eeEncryptedPayload = null;
@@ -1821,12 +1845,12 @@ export async function saveScreenplay(scriptId, screenplay, options = {}) {
     return res;
   } catch (err) {
     if (err?.status === 403 && (err?.code === 'EDITOR_PROPOSAL_REQUIRED' || String(err?.message || '').includes('proposal draft'))) {
-      const draftRes = await saveProposalDraft(scriptId, {
+      const pendingRes = await saveAutoPendingProposal(scriptId, {
         payload: screenplay,
         baseRevision: Number.isInteger(screenplay?.revision) ? screenplay.revision : 1
       });
       clearQueuedScreenplaySync(scriptId);
-      return { success: true, isProposalDraft: true, proposal: draftRes?.proposal || draftRes, screenplay };
+      return { success: true, isProposalPending: true, isProposalDraft: true, proposal: pendingRes?.proposal || pendingRes, screenplay };
     }
     if (err?.status === 409) {
       throw err;
@@ -1834,12 +1858,12 @@ export async function saveScreenplay(scriptId, screenplay, options = {}) {
     if (!shouldFallbackToOfflineCache(err)) {
       throw err;
     }
-    queuePendingScreenplaySync(scriptId, screenplay);
+    queuePendingScreenplaySync(scriptId, screenplay, { isEditorProposal: knownRole === 'Editor' });
     return { success: true, offlineQueued: true };
   }
 }
 
-function queuePendingScreenplaySync(scriptId, screenplay) {
+function queuePendingScreenplaySync(scriptId, screenplay, meta = {}) {
   if (typeof localStorage === 'undefined' || !scriptId || !screenplay) return;
   try {
     const queueKey = getUserStorageKey('pending_sync');
@@ -1847,6 +1871,7 @@ function queuePendingScreenplaySync(scriptId, screenplay) {
     existing[scriptId] = {
       scriptId,
       screenplay,
+      isEditorProposal: Boolean(meta.isEditorProposal),
       updatedAt: Date.now()
     };
     localStorage.setItem(queueKey, JSON.stringify(existing));
@@ -1885,15 +1910,33 @@ export async function flushPendingCloudSync() {
   for (const item of entries) {
     if (!item?.scriptId || !item?.screenplay) continue;
     try {
-      await request(`/screenplay/${item.scriptId}`, {
-        method: 'PUT',
-        body: JSON.stringify({ screenplay: item.screenplay })
-      });
+      if (item.isEditorProposal) {
+        await saveAutoPendingProposal(item.scriptId, {
+          payload: item.screenplay,
+          baseRevision: Number.isInteger(item.screenplay?.revision) ? item.screenplay.revision : 1
+        });
+      } else {
+        await request(`/screenplay/${item.scriptId}`, {
+          method: 'PUT',
+          body: JSON.stringify({ screenplay: item.screenplay })
+        });
+      }
       delete queue[item.scriptId];
       synced++;
     } catch (err) {
+      if (err?.status === 403 && (err?.code === 'EDITOR_PROPOSAL_REQUIRED' || String(err?.message || '').includes('proposal draft'))) {
+        try {
+          await saveAutoPendingProposal(item.scriptId, {
+            payload: item.screenplay,
+            baseRevision: Number.isInteger(item.screenplay?.revision) ? item.screenplay.revision : 1
+          });
+          delete queue[item.scriptId];
+          synced++;
+          continue;
+        } catch (_) {}
+      }
       if (!shouldFallbackToOfflineCache(err)) {
-        // Drop entries that failed due to permanent authorization errors
+        // Drop entries only for genuine permanent unauthorized/missing errors (never EDITOR_PROPOSAL_REQUIRED)
         if (err?.status === 401 || err?.status === 403 || err?.status === 404) {
           delete queue[item.scriptId];
         }
@@ -1996,28 +2039,18 @@ export async function getUserPermissions(scriptId) {
   }
   try {
     const data = await request(`/collaborators/${scriptId}/permissions`);
+    if (data && typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem(getUserStorageKey(`perms_${scriptId}`), JSON.stringify(data));
+      } catch (_) {}
+    }
     return data;
   } catch {
+    // Fail closed: never fabricate Owner permissions when verification fails
     return {
-      role: 'Owner',
-      permissions: {
-        'screenplay.read': true,
-        'screenplay.edit': true,
-        'scene.create': true,
-        'scene.delete': true,
-        'character.manage': true,
-        'dialogue.edit': true,
-        'storyboard.view': true,
-        'storyboard.edit': true,
-        'analysis.run': true,
-        'comments.create': true,
-        'production.view': true,
-        'production.manage': true,
-        'collaborators.invite': true,
-        'collaborators.manage': true,
-        'screenplay.export': true,
-        'security.manage': true
-      }
+      role: null,
+      permissions: {},
+      permissionLookupFailed: true
     };
   }
 }
@@ -6610,6 +6643,103 @@ export async function withdrawProposal(scriptId, proposalId) {
   });
 }
 
+export async function saveAutoPendingProposal(scriptId, data = {}) {
+  const opId = data.operationId || makeOperationId('prop_auto');
+  const plainPayload = data.payload || null;
+  const encInfo = await encryptScreenplayPayloadIfE2EE(scriptId, plainPayload);
+  const bodyObj = {
+    operationId: opId,
+    proposalId: data.proposalId || undefined,
+    parentProposalId: data.parentProposalId || undefined,
+    baseRevision: data.baseRevision,
+    summary: data.summary,
+    changeSummary: data.changeSummary,
+    encryptedPayload: encInfo.encryptedPayload,
+    payload: encInfo.encrypted ? null : encInfo.payload
+  };
+
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const draftKey = getUserStorageKey(`proposal_draft_${scriptId}`);
+      localStorage.setItem(draftKey, JSON.stringify({
+        ...bodyObj,
+        status: 'pending',
+        payload: encInfo.encrypted ? null : plainPayload,
+        updatedAt: new Date().toISOString()
+      }));
+    } catch (_) {}
+  }
+
+  return await request(`/scripts/${scriptId}/proposals/auto-save`, {
+    method: 'POST',
+    headers: { 'X-Idempotency-Key': opId },
+    body: JSON.stringify(bodyObj),
+    moduleName: 'proposals'
+  });
+}
+
+export async function updateE2EEWrappedKeys(scriptId, data = {}) {
+  return await request(`/collaborators/${scriptId}/e2ee/keys`, {
+    method: 'POST',
+    body: JSON.stringify(data),
+    moduleName: 'e2ee'
+  });
+}
+
+export async function ensureE2EEScreenplayKey(scriptId, user = null) {
+  if (!scriptId || isLocalMode()) return { enabled: false, hasKey: false };
+  try {
+    const e2ee = await getE2EESettings(scriptId);
+    if (!e2ee?.enabled) return { enabled: false, hasKey: false };
+    if (typeof localStorage !== 'undefined') {
+      try { localStorage.setItem(getUserStorageKey(`e2ee_${scriptId}`), JSON.stringify(e2ee)); } catch {}
+    }
+    const existingRawKey = (typeof localStorage !== 'undefined' ? localStorage.getItem(getUserStorageKey(`screenplay_key_${scriptId}`)) : null) ||
+      await localRepo.getCryptoValue(`screenplay_key_${scriptId}`, null).catch(() => null);
+    if (existingRawKey) return { enabled: true, hasKey: true, e2ee };
+
+    const pkg = e2ee?.userWrappedKey?.data;
+    if (!pkg) return { enabled: true, hasKey: false, pendingKey: true, e2ee };
+
+    if (typeof pkg === 'string') {
+      if (typeof localStorage !== 'undefined') {
+        try { localStorage.setItem(getUserStorageKey(`screenplay_key_${scriptId}`), pkg); } catch {}
+      }
+      await localRepo.setCryptoValue(`screenplay_key_${scriptId}`, pkg).catch(() => {});
+      return { enabled: true, hasKey: true, e2ee };
+    }
+
+    if (pkg && typeof pkg === 'object' && pkg.wrappedKey && pkg.iv && pkg.senderPublicKeyJwk) {
+      const email = user?.email || getCurrentUserEmailSafe();
+      if (email) {
+        const kp = await getOrCreateUserDeviceKeyPair(email);
+        const rawBase64 = await unwrapScreenplayKey(pkg, pkg.senderPublicKeyJwk, kp.privateKeyJwk);
+        if (rawBase64) {
+          if (typeof localStorage !== 'undefined') {
+            try { localStorage.setItem(getUserStorageKey(`screenplay_key_${scriptId}`), rawBase64); } catch {}
+          }
+          await localRepo.setCryptoValue(`screenplay_key_${scriptId}`, rawBase64).catch(() => {});
+          return { enabled: true, hasKey: true, e2ee };
+        }
+      }
+    }
+    return { enabled: true, hasKey: false, pendingKey: true, e2ee };
+  } catch (err) {
+    console.warn('ensureE2EEScreenplayKey failed:', err);
+    return { enabled: false, hasKey: false };
+  }
+}
+
+function getCurrentUserEmailSafe() {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const u = JSON.parse(localStorage.getItem('scriptora_user') || 'null');
+    return u?.email || null;
+  } catch {
+    return null;
+  }
+}
+
 export async function acceptProposal(scriptId, proposalId, data = {}) {
   const opId = data.operationId || makeOperationId('prop_acc');
   const encInfo = data.payload ? await encryptScreenplayPayloadIfE2EE(scriptId, data.payload) : { encrypted: false, payload: null, encryptedPayload: null };
@@ -6619,6 +6749,7 @@ export async function acceptProposal(scriptId, proposalId, data = {}) {
     body: JSON.stringify({
       operationId: opId,
       expectedOfficialRevision: data.expectedOfficialRevision,
+      expectedSnapshotVersion: data.expectedSnapshotVersion,
       changeSummary: data.changeSummary,
       ...(data.payload ? { encryptedPayload: encInfo.encryptedPayload, payload: encInfo.encrypted ? null : encInfo.payload } : {})
     }),
