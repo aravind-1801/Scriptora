@@ -127,3 +127,43 @@ export function confirmRestoreWithParent(err, { isBulk = false } = {}) {
     : `Parent screenplay "${title}" is currently in the Recycle Bin.\n\nTo avoid orphaned production records, "${title}" must also be restored.\nRestore "${title}" together with this item?`;
   return confirm(msg);
 }
+
+/**
+ * Shared Workspace-style Recycle Bin header with non-truncating subtitle
+ * and independent Back navigation control.
+ */
+export function renderRecycleBinHeader({
+  title = 'Recycle Bin',
+  subtitle = '',
+  backButtonId = '',
+  backLabel = 'Back',
+  countText = ''
+} = {}) {
+  const safeTitle = String(title || 'Recycle Bin').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const safeSub = String(subtitle || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const safeBack = String(backLabel || 'Back').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const safeCount = String(countText || '').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+  return `
+    <div class="flex flex-col gap-2.5 pb-3 border-b border-slate-200/70 min-w-0">
+      ${backButtonId ? `
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+          <button type="button" id="${backButtonId}" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer transition-colors shrink-0">
+            <span class="material-symbols-outlined text-[15px]">arrow_back</span>
+            <span>${safeBack}</span>
+          </button>
+          ${safeCount ? `<span class="text-[11px] font-medium text-slate-500">${safeCount}</span>` : ''}
+        </div>
+      ` : ''}
+      <div class="flex items-start gap-2.5 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0 border border-red-100">
+          ${renderRecycleBinIcon('w-5 h-5', 'text-red-600')}
+        </div>
+        <div class="flex flex-col min-w-0 flex-1">
+          <h2 class="font-bold text-base text-slate-900 leading-snug" style="overflow-wrap:anywhere;">${safeTitle}</h2>
+          ${safeSub ? `<p class="text-xs text-slate-500 mt-0.5 leading-relaxed" style="overflow-wrap:anywhere;">${safeSub}</p>` : ''}
+        </div>
+      </div>
+    </div>
+  `;
+}

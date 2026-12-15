@@ -5,6 +5,7 @@ import * as api from '../services/api.js';
 import { showToast } from '../components/toast.js';
 import { LOGO_URL } from '../utils/brand.js';
 import { setupPopupToggle } from '../utils/popupPosition.js';
+import { renderRecycleBinIcon, renderRecycleBinHeader } from '../utils/recycleBinInteractions.js';
 
 function escNotif(val) {
   return String(val ?? '')
@@ -52,8 +53,8 @@ export function renderNotificationsScreen() {
         <div class="flex flex-col w-full max-w-2xl lg:max-w-[1120px] mx-auto px-4 sm:px-6 lg:px-8 pt-1 space-y-4 fade-in">
           
           <!-- Contextual Sub-bar: Back Navigation and Mark All Read Action -->
-          <div class="flex items-center justify-between gap-3 pb-2 border-b border-slate-200/70">
-            <div class="flex items-center gap-2.5 min-w-0">
+          <div id="notif-main-header" class="flex items-center justify-between gap-2 sm:gap-3 pb-2 border-b border-slate-200/70">
+            <div class="flex items-center gap-2.5 min-w-0 flex-1">
               <button aria-label="Back" id="btn-back-notif" data-scriptora-back="true" data-back-fallback="/workspace" class="w-8 h-8 rounded-xl bg-slate-100 hover:bg-slate-200/80 text-slate-700 hover:text-slate-900 transition-colors flex items-center justify-center shrink-0 cursor-pointer" title="Back">
                 <span class="material-symbols-outlined text-[18px]">arrow_back</span>
               </button>
@@ -64,9 +65,9 @@ export function renderNotificationsScreen() {
             </div>
 
             <div class="flex items-center gap-1.5 shrink-0">
-              <button id="btn-notif-recycle-bin" class="px-2.5 py-1.5 text-xs text-slate-600 font-semibold hover:bg-slate-100 rounded-lg active:scale-95 transition-all flex items-center gap-1 cursor-pointer" title="Notifications Recycle Bin">
-                <span class="material-symbols-outlined text-[16px]">delete_outline</span>
-                <span class="hidden sm:inline">Recycle Bin</span>
+              <button id="btn-notif-recycle-bin" class="h-8 px-2.5 rounded-full border border-slate-200 bg-white hover:bg-rose-50/70 text-xs font-semibold text-slate-700 active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer" title="Notifications Recycle Bin" aria-label="Notifications Recycle Bin">
+                ${renderRecycleBinIcon('w-4 h-4', 'text-red-600')}
+                <span id="notif-rb-badge" class="hidden px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold leading-none">0</span>
               </button>
               <button id="btn-mark-all-read" class="px-2.5 py-1.5 text-xs text-blue-600 font-semibold hover:bg-blue-50 rounded-lg active:scale-95 transition-all flex items-center gap-1 cursor-pointer">
                 <span class="material-symbols-outlined text-[16px]">done_all</span>
@@ -76,7 +77,7 @@ export function renderNotificationsScreen() {
           </div>
           
           <!-- Top Meta Bar: Filter Tabs & State Simulator -->
-          <div class="flex items-center justify-between">
+          <div id="notif-filter-bar" class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-1.5">
               <button class="h-8 px-3 rounded-full bg-blue-600 text-white text-xs font-semibold shadow-xs flex items-center gap-1.5 transition-all cursor-pointer" id="filter-all-btn">
                 <span>All</span>
@@ -113,7 +114,7 @@ export function renderNotificationsScreen() {
           </div>
 
           <!-- Real-time sync feedback telemetry -->
-          <div class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-100/80 border border-slate-200/70 text-slate-600 text-xs">
+          <div id="notif-telemetry-bar" class="flex items-center justify-between px-3 py-1.5 rounded-lg bg-slate-100/80 border border-slate-200/70 text-slate-600 text-xs">
             <div class="flex items-center gap-1.5">
               <span class="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse"></span>
               <span class="text-[11px] font-medium">Local Workspace Activity Engine</span>
@@ -121,16 +122,22 @@ export function renderNotificationsScreen() {
             <span class="text-[10px] font-mono text-slate-400">v4.2.1</span>
           </div>
 
-          <!-- Notification Selection Action Bar (shown only during long-press multi-select) -->
-          <div id="notif-selection-bar" class="hidden items-center justify-between gap-2 px-3 py-2 rounded-xl bg-blue-50 border border-blue-200/80 text-xs">
-            <div class="flex items-center gap-2">
-              <span class="font-bold text-blue-700" id="notif-selection-count">0 selected</span>
-              <button id="btn-notif-select-all" class="px-2 py-1 rounded-lg bg-white border border-blue-200 text-blue-700 font-semibold hover:bg-blue-100/50 cursor-pointer">Select All</button>
-            </div>
-            <div class="flex items-center gap-1.5">
-              <button id="btn-notif-bulk-restore" class="hidden px-2.5 py-1 rounded-lg bg-blue-600 text-white font-semibold hover:bg-blue-700 cursor-pointer">Restore</button>
-              <button id="btn-notif-bulk-delete" class="px-2.5 py-1 rounded-lg bg-rose-600 text-white font-semibold hover:bg-rose-700 cursor-pointer">Move to Bin</button>
-              <button id="btn-notif-cancel-select" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-600 font-semibold hover:bg-slate-50 cursor-pointer">Cancel</button>
+          <!-- Full-Page Recycle Bin Header (shown only in Recycle Bin view) -->
+          <div id="notif-rb-header-mount" class="hidden"></div>
+
+          <!-- Notification Selection Action Bar (shown only when >= 1 item selected; max 3 buttons, no Cancel) -->
+          <div id="notif-selection-bar" class="hidden flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-50/90 border border-slate-200/80 text-xs min-w-0">
+            <span class="font-bold text-slate-700 shrink-0" id="notif-selection-count">0 selected</span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" id="btn-notif-select-all" class="h-8 px-2.5 rounded-lg bg-white border border-slate-200 text-slate-700 font-semibold hover:bg-slate-100 cursor-pointer whitespace-nowrap">Select All</button>
+              <button type="button" id="btn-notif-bulk-restore" class="hidden h-8 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-semibold inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap">
+                <span class="material-symbols-outlined text-[14px]">restore</span>
+                <span>Restore</span>
+              </button>
+              <button type="button" id="btn-notif-bulk-delete" class="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-semibold inline-flex items-center gap-1 cursor-pointer disabled:cursor-not-allowed whitespace-nowrap">
+                <span class="material-symbols-outlined text-[14px]">delete_forever</span>
+                <span>Delete</span>
+              </button>
             </div>
           </div>
 
@@ -168,15 +175,60 @@ export function attachNotificationsEvents(navigate) {
   let showingRecycleBin = false;
   let selectMode = false;
   const selectedIds = new Set();
-  const swipeArmedIds = new Set();
+  let revealedSwipeId = null;
+
+  function syncChromeForRecycleBin() {
+    const mainHeader = document.getElementById('notif-main-header');
+    const filterBar = document.getElementById('notif-filter-bar');
+    const telemetryBar = document.getElementById('notif-telemetry-bar');
+    const rbHeaderMount = document.getElementById('notif-rb-header-mount');
+    if (mainHeader) mainHeader.classList.toggle('hidden', showingRecycleBin);
+    if (filterBar) filterBar.classList.toggle('hidden', showingRecycleBin);
+    if (telemetryBar) telemetryBar.classList.toggle('hidden', showingRecycleBin);
+    if (rbHeaderMount) {
+      rbHeaderMount.classList.toggle('hidden', !showingRecycleBin);
+      if (showingRecycleBin) {
+        rbHeaderMount.innerHTML = renderRecycleBinHeader({
+          title: 'Recycle Bin',
+          subtitle: 'Restore deleted notifications or permanently remove them from your personal inbox.',
+          backButtonId: 'btn-notif-rb-back',
+          backLabel: 'Back to Notifications',
+          countText: `${trashedNotifications.length} deleted notification(s)`
+        });
+        document.getElementById('btn-notif-rb-back')?.addEventListener('click', () => {
+          showingRecycleBin = false;
+          exitSelectMode();
+          syncChromeForRecycleBin();
+          loadData();
+        });
+      }
+    }
+  }
+
+  function updateRecycleBinBadge(count) {
+    const badge = document.getElementById('notif-rb-badge');
+    if (!badge) return;
+    const n = Number(count) || 0;
+    badge.textContent = String(n);
+    badge.classList.toggle('hidden', n <= 0);
+  }
+
+  function getVisibleSelectionPool() {
+    if (showingRecycleBin) return trashedNotifications;
+    return filter === 'unread' ? notifications.filter(n => n.unread) : notifications;
+  }
 
   function updateSelectionBar() {
     const bar = document.getElementById('notif-selection-bar');
     const countEl = document.getElementById('notif-selection-count');
+    const selectAllBtn = document.getElementById('btn-notif-select-all');
     const bulkRestore = document.getElementById('btn-notif-bulk-restore');
     const bulkDelete = document.getElementById('btn-notif-bulk-delete');
     if (!bar) return;
-    if (!selectMode) {
+    if (selectedIds.size === 0) {
+      selectMode = false;
+    }
+    if (!selectMode || selectedIds.size === 0) {
       bar.classList.add('hidden');
       bar.classList.remove('flex');
       return;
@@ -184,8 +236,16 @@ export function attachNotificationsEvents(navigate) {
     bar.classList.remove('hidden');
     bar.classList.add('flex');
     if (countEl) countEl.textContent = `${selectedIds.size} selected`;
-    if (bulkRestore) bulkRestore.classList.toggle('hidden', !showingRecycleBin);
-    if (bulkDelete) bulkDelete.textContent = showingRecycleBin ? 'Delete Forever' : 'Move to Bin';
+    const pool = getVisibleSelectionPool();
+    const allSelected = pool.length > 0 && pool.every(n => selectedIds.has(n.id));
+    if (selectAllBtn) selectAllBtn.textContent = allSelected ? 'Deselect All' : 'Select All';
+    if (bulkRestore) {
+      bulkRestore.classList.toggle('hidden', !showingRecycleBin);
+      bulkRestore.disabled = selectedIds.size === 0;
+    }
+    if (bulkDelete) {
+      bulkDelete.disabled = selectedIds.size === 0;
+    }
   }
 
   function exitSelectMode() {
@@ -228,6 +288,7 @@ export function attachNotificationsEvents(navigate) {
     }
 
     if (showingRecycleBin) {
+      syncChromeForRecycleBin();
       const trashData = await api.getTrashedNotifications();
       if (trashData?.error) {
         feedContainer.innerHTML = `
@@ -246,15 +307,17 @@ export function attachNotificationsEvents(navigate) {
         timeLabel: formatNotifTimestamp(n.deletedAt || n.updatedAt || n.createdAt, n.time || ''),
         body: n.body || n.message || ''
       }));
+      updateRecycleBinBadge(trashedNotifications.length);
+      syncChromeForRecycleBin();
 
       if (trashedNotifications.length === 0) {
         feedContainer.innerHTML = `
           <div class="p-8 bg-white border border-slate-200/80 rounded-2xl flex flex-col items-center text-center gap-2">
-            <div class="w-11 h-11 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center">
-              <span class="material-symbols-outlined text-2xl">delete_outline</span>
+            <div class="w-11 h-11 rounded-xl bg-red-50 text-red-600 border border-red-100 flex items-center justify-center">
+              ${renderRecycleBinIcon('w-5 h-5', 'text-red-600')}
             </div>
             <h3 class="font-bold text-sm text-slate-900">Recycle Bin is empty</h3>
-            <p class="text-xs text-slate-500 max-w-xs">Notifications you delete are kept here privately until you restore or permanently remove them.</p>
+            <p class="text-xs text-slate-500 max-w-xs" style="overflow-wrap:anywhere;">Notifications you delete are kept here privately until you restore or permanently remove them.</p>
           </div>
         `;
         updateSelectionBar();
@@ -262,27 +325,32 @@ export function attachNotificationsEvents(navigate) {
       }
 
       feedContainer.innerHTML = `
-        <div class="flex items-center justify-between px-1">
-          <span class="text-xs font-bold text-slate-500 uppercase tracking-wider">Deleted Notifications (${trashedNotifications.length})</span>
-          <span class="text-[11px] text-slate-400">Long-press to select multiple</span>
+        <div class="flex items-center justify-between gap-2 flex-wrap px-1">
+          <span class="text-[11px] font-semibold text-slate-500">Long-press an item to select multiple</span>
         </div>
         <div class="flex flex-col gap-2">
           ${trashedNotifications.map(n => {
             const isSel = selectedIds.has(n.id);
             return `
-              <div class="notif-trash-row relative flex items-start gap-2.5 p-3 rounded-xl bg-white border ${isSel ? 'border-blue-500 ring-2 ring-blue-500/20' : 'border-slate-200/80'} transition-all cursor-pointer select-none" data-id="${escNotif(n.id)}">
-                <div class="w-8 h-8 rounded-full ${isSel ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-500'} flex items-center justify-center shrink-0">
-                  <span class="material-symbols-outlined text-[16px]">${isSel ? 'check' : 'delete'}</span>
+              <div class="notif-trash-row relative flex items-start gap-2.5 p-3 rounded-xl bg-white border ${isSel ? 'border-blue-500 bg-blue-50/30 ring-2 ring-blue-500/20' : 'border-slate-200/80'} transition-all cursor-pointer select-none min-w-0" data-id="${escNotif(n.id)}">
+                <div class="w-8 h-8 rounded-lg ${isSel ? 'bg-blue-600 text-white' : 'bg-red-50 text-red-600 border border-red-100'} flex items-center justify-center shrink-0">
+                  ${isSel ? `<span class="material-symbols-outlined text-[16px]">check</span>` : renderRecycleBinIcon('w-4 h-4', 'text-red-600')}
                 </div>
                 <div class="flex flex-col flex-1 min-w-0">
-                  <div class="flex items-baseline justify-between gap-2">
-                    <h3 class="text-xs font-bold text-slate-900 truncate">${escNotif(n.title || 'Notification')}</h3>
+                  <div class="flex items-baseline justify-between gap-2 min-w-0">
+                    <h3 class="text-xs font-bold text-slate-900 min-w-0" style="overflow-wrap:anywhere;">${escNotif(n.title || 'Notification')}</h3>
                     <span class="text-[10px] text-slate-400 shrink-0" title="${escNotif(n.isoTime)}">${escNotif(n.timeLabel)}</span>
                   </div>
-                  <p class="text-xs text-slate-600 mt-0.5 line-clamp-2">${escNotif(n.body)}</p>
-                  <div class="mt-2 flex items-center gap-2 justify-end">
-                    <button class="btn-notif-restore-one px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] font-semibold cursor-pointer" data-id="${escNotif(n.id)}">Restore</button>
-                    <button class="btn-notif-perm-delete-one px-2.5 py-1 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 text-[11px] font-semibold cursor-pointer" data-id="${escNotif(n.id)}">Delete Forever</button>
+                  <p class="text-xs text-slate-600 mt-0.5 leading-snug" style="overflow-wrap:anywhere;">${escNotif(n.body)}</p>
+                  <div class="mt-2.5 flex items-center gap-2 flex-wrap">
+                    <button type="button" class="btn-notif-restore-one flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer" data-id="${escNotif(n.id)}">
+                      <span class="material-symbols-outlined text-[14px]">restore</span>
+                      <span>Restore</span>
+                    </button>
+                    <button type="button" class="btn-notif-perm-delete-one flex-1 sm:flex-initial px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer" data-id="${escNotif(n.id)}">
+                      <span class="material-symbols-outlined text-[14px]">delete_forever</span>
+                      <span>Delete</span>
+                    </button>
                   </div>
                 </div>
               </div>
@@ -295,20 +363,31 @@ export function attachNotificationsEvents(navigate) {
         const id = row.getAttribute('data-id');
         let pressTimer = null;
         let longPressed = false;
+        let startX = 0;
+        let startY = 0;
+        const cancelLP = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
         row.addEventListener('pointerdown', (e) => {
           if (e.target.closest('button')) return;
           longPressed = false;
+          startX = e.clientX;
+          startY = e.clientY;
           pressTimer = setTimeout(() => {
             longPressed = true;
             selectMode = true;
-            if (selectedIds.has(id)) selectedIds.delete(id);
-            else selectedIds.add(id);
+            if (id) {
+              if (selectedIds.has(id)) selectedIds.delete(id);
+              else selectedIds.add(id);
+            }
             updateSelectionBar();
             loadData();
           }, 420);
         });
-        row.addEventListener('pointerup', () => { if (pressTimer) clearTimeout(pressTimer); });
-        row.addEventListener('pointerleave', () => { if (pressTimer) clearTimeout(pressTimer); });
+        row.addEventListener('pointermove', (e) => {
+          if (pressTimer && Math.hypot(e.clientX - startX, e.clientY - startY) > 10) cancelLP();
+        });
+        row.addEventListener('pointerup', cancelLP);
+        row.addEventListener('pointercancel', cancelLP);
+        row.addEventListener('pointerleave', cancelLP);
         row.addEventListener('click', (e) => {
           if (e.target.closest('button')) return;
           if (longPressed) return;
@@ -326,8 +405,9 @@ export function attachNotificationsEvents(navigate) {
           e.stopPropagation();
           const id = btn.getAttribute('data-id');
           const res = await api.restoreTrashedNotifications([id]);
-          if (res?.error) showToast(res.error, 'error');
-          else showToast('Notification restored');
+          if (res?.error) { showToast(res.error, 'error'); return; }
+          selectedIds.delete(id);
+          showToast('Notification restored');
           await store.refreshNotifications().catch(() => {});
           loadData();
         };
@@ -337,9 +417,11 @@ export function attachNotificationsEvents(navigate) {
         btn.onclick = async (e) => {
           e.stopPropagation();
           const id = btn.getAttribute('data-id');
+          if (!confirm('Permanently delete this notification from your Recycle Bin?')) return;
           const res = await api.permanentlyDeleteTrashedNotifications([id]);
-          if (res?.error) showToast(res.error, 'error');
-          else showToast('Notification permanently deleted');
+          if (res?.error) { showToast(res.error, 'error'); return; }
+          selectedIds.delete(id);
+          showToast('Notification permanently deleted');
           loadData();
         };
       });
@@ -348,7 +430,11 @@ export function attachNotificationsEvents(navigate) {
       return;
     }
 
+    syncChromeForRecycleBin();
     const data = await api.getNotifications();
+    if (typeof data?.trashCount === 'number') {
+      updateRecycleBinBadge(data.trashCount);
+    }
     if (data?.error) {
       feedContainer.innerHTML = `
         <div class="p-8 bg-white border border-rose-200 rounded-2xl flex flex-col items-center text-center gap-2">
@@ -413,32 +499,35 @@ export function attachNotificationsEvents(navigate) {
           <div class="flex flex-col gap-1.5">
             ${items.map(n => {
               const isSel = selectedIds.has(n.id);
-              const isArmed = swipeArmedIds.has(n.id);
+              const isRevealed = revealedSwipeId === n.id;
               return `
-              <div class="notif-row group relative flex items-start gap-2.5 p-3 rounded-xl bg-white border ${isSel ? 'border-blue-500 ring-2 ring-blue-500/20' : isArmed ? 'border-rose-400 bg-rose-50/40' : n.unread ? 'border-l-4 border-l-blue-600 border-slate-200/80 shadow-xs' : 'border-slate-200/60 opacity-85'} hover:shadow-sm transition-all cursor-pointer select-none" data-id="${escNotif(n.id)}" data-route="${escNotif(n.actionRoute)}">
-                <div class="w-8 h-8 rounded-full ${isSel ? 'bg-blue-600 text-white' : 'bg-blue-50 text-blue-700'} flex items-center justify-center font-bold text-xs shrink-0 mt-0.5">
-                  ${isSel
-                    ? `<span class="material-symbols-outlined text-[16px]">check</span>`
-                    : (n.sender.startsWith('icon:') ? `<span class="material-symbols-outlined text-[16px] text-blue-600">${escNotif(n.sender.replace('icon:', ''))}</span>` : escNotif(n.sender))}
-                </div>
-                <div class="flex flex-col flex-1 min-w-0">
-                  <div class="flex items-baseline justify-between gap-2">
-                    <h3 class="text-xs font-bold text-slate-900 truncate">${escNotif(n.title || 'Notification')}</h3>
-                    <span class="text-[10px] text-slate-400 shrink-0" title="${escNotif(n.isoTime)}">${escNotif(n.time)}</span>
+              <div tabindex="0" class="notif-row relative overflow-hidden rounded-xl border ${isSel ? 'border-blue-500 bg-blue-50/30 ring-2 ring-blue-500/20' : isRevealed ? 'border-rose-300 bg-white' : n.unread ? 'border-l-4 border-l-blue-600 border-slate-200/80 bg-white shadow-xs' : 'border-slate-200/60 bg-white opacity-85'} hover:shadow-sm transition-all cursor-pointer select-none min-w-0" data-id="${escNotif(n.id)}" data-route="${escNotif(n.actionRoute)}">
+                <div class="flex items-stretch min-w-0">
+                  <div class="flex items-start gap-2.5 p-3 flex-1 min-w-0">
+                    <div class="w-8 h-8 rounded-full ${isSel ? 'bg-blue-600 text-white' : 'bg-blue-50 text-blue-700'} flex items-center justify-center font-bold text-xs shrink-0 mt-0.5">
+                      ${isSel
+                        ? `<span class="material-symbols-outlined text-[16px]">check</span>`
+                        : (n.sender.startsWith('icon:') ? `<span class="material-symbols-outlined text-[16px] text-blue-600">${escNotif(n.sender.replace('icon:', ''))}</span>` : escNotif(n.sender))}
+                    </div>
+                    <div class="flex flex-col flex-1 min-w-0">
+                      <div class="flex items-baseline justify-between gap-2 min-w-0">
+                        <h3 class="text-xs font-bold text-slate-900 truncate min-w-0">${escNotif(n.title || 'Notification')}</h3>
+                        <span class="text-[10px] text-slate-400 shrink-0" title="${escNotif(n.isoTime)}">${escNotif(n.time)}</span>
+                      </div>
+                      <p class="text-[11px] text-slate-600 mt-0.5 line-clamp-2 leading-snug" style="overflow-wrap:anywhere;">${escNotif(n.body)}</p>
+                      <div class="mt-1.5 flex items-center gap-1.5 flex-wrap">
+                        ${(n.tags || []).slice(0, 2).map(t => `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-medium">${escNotif(t)}</span>`).join('')}
+                        ${!isRevealed ? `<span class="text-blue-600 text-[11px] font-semibold ml-auto">${escNotif(n.actionLabel || 'View →')}</span>` : ''}
+                      </div>
+                    </div>
+                    ${n.unread && !isRevealed ? `<div class="w-2 h-2 rounded-full bg-blue-600 shrink-0 mt-1"></div>` : ''}
                   </div>
-                  <p class="text-[11px] text-slate-600 mt-0.5 line-clamp-2 leading-snug">${escNotif(n.body)}</p>
-                  <div class="mt-1.5 flex items-center gap-1.5 flex-wrap">
-                    ${(n.tags || []).slice(0, 2).map(t => `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-medium">${escNotif(t)}</span>`).join('')}
-                    ${isArmed
-                      ? `<button class="btn-confirm-swipe-delete ml-auto px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-semibold cursor-pointer" data-id="${escNotif(n.id)}">Confirm Move to Bin</button>`
-                      : `<span class="text-blue-600 text-[11px] font-semibold ml-auto">${escNotif(n.actionLabel || 'View →')}</span>`}
-                  </div>
-                </div>
-                <div class="flex flex-col items-center gap-1 shrink-0">
-                  ${n.unread ? `<div class="w-2 h-2 rounded-full bg-blue-600 mt-1"></div>` : ''}
-                  <button class="btn-notif-delete-one opacity-60 group-hover:opacity-100 p-1 rounded-md hover:bg-rose-50 text-slate-400 hover:text-rose-600 transition-colors cursor-pointer" data-id="${escNotif(n.id)}" title="Move to Recycle Bin" aria-label="Move to Recycle Bin">
-                    <span class="material-symbols-outlined text-[14px]">delete</span>
-                  </button>
+                  ${isRevealed ? `
+                    <button type="button" class="btn-confirm-swipe-delete shrink-0 px-4 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors" data-id="${escNotif(n.id)}" aria-label="Delete notification">
+                      <span class="material-symbols-outlined text-[18px]">delete</span>
+                      <span>Delete</span>
+                    </button>
+                  ` : ''}
                 </div>
               </div>
             `;
@@ -451,20 +540,52 @@ export function attachNotificationsEvents(navigate) {
     feedContainer.innerHTML = renderGroup('Today', todayItems) + renderGroup('Earlier', earlierItems);
     updateSelectionBar();
 
-    // Row interactions: click, long-press multi-select, and 2-stage swipe-up soft-delete
+    async function performSoftDelete(id) {
+      revealedSwipeId = null;
+      const res = await api.softDeleteNotification(id);
+      if (res?.error) {
+        showToast(res.error, 'error');
+        loadData();
+        return;
+      }
+      selectedIds.delete(id);
+      showToast('Moved to Recycle Bin');
+      await store.refreshNotifications().catch(() => {});
+      loadData();
+    }
+
+    // Row interactions: click, long-press multi-select, and 2-stage swipe delete (left/right/up)
     document.querySelectorAll('.notif-row').forEach(row => {
       const id = row.getAttribute('data-id');
       const route = row.getAttribute('data-route');
       let pressTimer = null;
       let longPressed = false;
-      let touchStartY = null;
+      let gestureStartX = null;
+      let gestureStartY = null;
+      let handledSwipe = false;
+
+      const clearPress = () => {
+        if (pressTimer) {
+          clearTimeout(pressTimer);
+          pressTimer = null;
+        }
+      };
+
+      const resetGesture = () => {
+        clearPress();
+        gestureStartX = null;
+        gestureStartY = null;
+      };
 
       row.addEventListener('pointerdown', (e) => {
         if (e.target.closest('button')) return;
         longPressed = false;
-        touchStartY = e.clientY;
+        handledSwipe = false;
+        gestureStartX = e.clientX;
+        gestureStartY = e.clientY;
         pressTimer = setTimeout(() => {
           longPressed = true;
+          revealedSwipeId = null;
           selectMode = true;
           if (id) {
             if (selectedIds.has(id)) selectedIds.delete(id);
@@ -476,51 +597,56 @@ export function attachNotificationsEvents(navigate) {
       });
 
       row.addEventListener('pointermove', (e) => {
-        if (touchStartY !== null && Math.abs(e.clientY - touchStartY) > 10 && pressTimer) {
-          clearTimeout(pressTimer);
-          pressTimer = null;
+        if (gestureStartX === null || gestureStartY === null) return;
+        if (Math.hypot(e.clientX - gestureStartX, e.clientY - gestureStartY) > 10) {
+          clearPress();
         }
       });
 
       row.addEventListener('pointerup', async (e) => {
-        if (pressTimer) {
-          clearTimeout(pressTimer);
-          pressTimer = null;
-        }
-        if (touchStartY !== null && !longPressed && id) {
-          const deltaY = touchStartY - e.clientY;
-          if (deltaY > 38) {
+        clearPress();
+        if (gestureStartX !== null && gestureStartY !== null && !longPressed && !selectMode && id) {
+          const dx = e.clientX - gestureStartX;
+          const dy = e.clientY - gestureStartY;
+          const isHorizontalSwipe = Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.25;
+          const isUpwardSwipe = dy <= -42 && Math.abs(dy) > Math.abs(dx) * 1.3;
+          if (isHorizontalSwipe || isUpwardSwipe) {
+            handledSwipe = true;
             e.stopPropagation();
-            if (!swipeArmedIds.has(id)) {
-              // Stage 1: arm delete
-              swipeArmedIds.add(id);
-              showToast('Swipe up again or tap confirm to move to Recycle Bin');
+            resetGesture();
+            if (revealedSwipeId !== id) {
+              revealedSwipeId = id;
               loadData();
             } else {
-              // Stage 2: soft-delete
-              swipeArmedIds.delete(id);
-              const res = await api.softDeleteNotification(id);
-              if (res?.error) showToast(res.error, 'error');
-              else showToast('Moved to Recycle Bin');
-              await store.refreshNotifications().catch(() => {});
-              loadData();
+              await performSoftDelete(id);
             }
-            touchStartY = null;
             return;
           }
         }
-        touchStartY = null;
+        resetGesture();
       });
 
-      row.addEventListener('pointerleave', () => {
-        if (pressTimer) {
-          clearTimeout(pressTimer);
-          pressTimer = null;
+      row.addEventListener('pointercancel', resetGesture);
+      row.addEventListener('pointerleave', clearPress);
+
+      row.addEventListener('keydown', async (e) => {
+        if (!id || selectMode) return;
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          if (revealedSwipeId !== id) {
+            revealedSwipeId = id;
+            loadData();
+          } else {
+            await performSoftDelete(id);
+          }
         }
       });
 
       row.onclick = async (e) => {
-        if (e.target.closest('button') || longPressed) return;
+        if (e.target.closest('button') || longPressed || handledSwipe) {
+          handledSwipe = false;
+          return;
+        }
         if (selectMode && id) {
           if (selectedIds.has(id)) selectedIds.delete(id);
           else selectedIds.add(id);
@@ -528,8 +654,13 @@ export function attachNotificationsEvents(navigate) {
           loadData();
           return;
         }
-        if (id && swipeArmedIds.has(id)) {
-          swipeArmedIds.delete(id);
+        if (revealedSwipeId && revealedSwipeId !== id) {
+          revealedSwipeId = null;
+          loadData();
+          return;
+        }
+        if (id && revealedSwipeId === id) {
+          revealedSwipeId = null;
           loadData();
           return;
         }
@@ -545,17 +676,12 @@ export function attachNotificationsEvents(navigate) {
       };
     });
 
-    document.querySelectorAll('.btn-confirm-swipe-delete, .btn-notif-delete-one').forEach(btn => {
+    document.querySelectorAll('.btn-confirm-swipe-delete').forEach(btn => {
       btn.onclick = async (e) => {
         e.stopPropagation();
         const id = btn.getAttribute('data-id');
         if (!id) return;
-        swipeArmedIds.delete(id);
-        const res = await api.softDeleteNotification(id);
-        if (res?.error) showToast(res.error, 'error');
-        else showToast('Moved to Recycle Bin');
-        await store.refreshNotifications().catch(() => {});
-        loadData();
+        await performSoftDelete(id);
       };
     });
   }
@@ -603,23 +729,23 @@ export function attachNotificationsEvents(navigate) {
   const recycleBtn = document.getElementById('btn-notif-recycle-bin');
   if (recycleBtn) {
     recycleBtn.onclick = () => {
-      showingRecycleBin = !showingRecycleBin;
+      showingRecycleBin = true;
+      revealedSwipeId = null;
       exitSelectMode();
-      recycleBtn.classList.toggle('bg-blue-50', showingRecycleBin);
-      recycleBtn.classList.toggle('text-blue-700', showingRecycleBin);
+      syncChromeForRecycleBin();
       loadData();
     };
   }
 
-  // Selection Bar Actions
-  document.getElementById('btn-notif-cancel-select')?.addEventListener('click', () => {
-    exitSelectMode();
-    loadData();
-  });
-
+  // Selection Bar Actions (Select All / Deselect All, Restore, Delete — no Cancel button)
   document.getElementById('btn-notif-select-all')?.addEventListener('click', () => {
-    const pool = showingRecycleBin ? trashedNotifications : notifications;
-    pool.forEach(n => { if (n.id) selectedIds.add(n.id); });
+    const pool = getVisibleSelectionPool();
+    const allSelected = pool.length > 0 && pool.every(n => selectedIds.has(n.id));
+    if (allSelected) {
+      selectedIds.clear();
+    } else {
+      pool.forEach(n => { if (n.id) selectedIds.add(n.id); });
+    }
     updateSelectionBar();
     loadData();
   });
@@ -628,8 +754,8 @@ export function attachNotificationsEvents(navigate) {
     const ids = [...selectedIds];
     if (ids.length === 0) return;
     const res = await api.restoreTrashedNotifications(ids);
-    if (res?.error) showToast(res.error, 'error');
-    else showToast(`Restored ${ids.length} notification(s)`);
+    if (res?.error) { showToast(res.error, 'error'); return; }
+    showToast(`Restored ${ids.length} notification(s)`);
     exitSelectMode();
     await store.refreshNotifications().catch(() => {});
     loadData();
@@ -638,11 +764,14 @@ export function attachNotificationsEvents(navigate) {
   document.getElementById('btn-notif-bulk-delete')?.addEventListener('click', async () => {
     const ids = [...selectedIds];
     if (ids.length === 0) return;
+    if (showingRecycleBin && !confirm(`Permanently delete ${ids.length} selected notification(s) from your Recycle Bin?`)) {
+      return;
+    }
     const res = showingRecycleBin
       ? await api.permanentlyDeleteTrashedNotifications(ids)
       : await api.trashNotifications(ids);
-    if (res?.error) showToast(res.error, 'error');
-    else showToast(showingRecycleBin ? `Permanently deleted ${ids.length} notification(s)` : `Moved ${ids.length} notification(s) to Recycle Bin`);
+    if (res?.error) { showToast(res.error, 'error'); return; }
+    showToast(showingRecycleBin ? `Permanently deleted ${ids.length} notification(s)` : `Moved ${ids.length} notification(s) to Recycle Bin`);
     exitSelectMode();
     await store.refreshNotifications().catch(() => {});
     loadData();
