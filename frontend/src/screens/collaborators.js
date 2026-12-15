@@ -542,12 +542,14 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
 
   // Load and render collaborators & invitations
   async function loadList() {
-    const [list, invitations, requests, e2ee] = await Promise.all([
+    const [list, invitations, requests, e2ee, perms] = await Promise.all([
       api.getCollaborators(scriptId),
       api.getPendingInvitations(scriptId),
       api.getAccessRequests(scriptId),
-      api.getE2EESettings(scriptId)
+      api.getE2EESettings(scriptId),
+      api.getUserPermissions(scriptId).catch(() => ({ role: null }))
     ]);
+    const isOwner = String(perms?.role || '').toLowerCase() === 'owner';
 
     const countBadge = document.getElementById('collab-count-badge');
     const membersCount = document.getElementById('team-members-count');
@@ -555,7 +557,7 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
     if (membersCount) membersCount.textContent = `(${list.length})`;
 
     // Update E2EE banner & controls
-    renderE2EEControls(e2ee);
+    renderE2EEControls(e2ee, isOwner);
 
     const container = document.getElementById('collaborators-list');
     if (!container) return;
@@ -1141,11 +1143,24 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
     };
   }
 
-  function renderE2EEControls(e2ee) {
+  function renderE2EEControls(e2ee, isOwner = false) {
     const e2eeBadge = document.getElementById('e2ee-badge');
     const e2eeDesc = document.getElementById('e2ee-desc');
     const e2eeIconBox = document.getElementById('e2ee-icon-box');
     const secModalActions = document.getElementById('secModalActions');
+
+    if (!isOwner && secModalActions) {
+      secModalActions.innerHTML = `
+        <div class="flex-1 text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+          End-to-End Encryption administration is restricted to the screenplay Owner.
+        </div>
+        <button type="button" id="closeSecModalBtn2" class="h-9 w-9 shrink-0 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center cursor-pointer transition-colors" aria-label="Close modal" title="Close">
+          <span class="material-symbols-outlined text-[18px]">close</span>
+        </button>
+      `;
+      const closeBtn2 = document.getElementById('closeSecModalBtn2');
+      if (closeBtn2 && secModal) closeBtn2.onclick = () => closeModal(secModal);
+    }
 
     if (e2ee?.enabled) {
       if (e2eeBadge) {
@@ -1160,7 +1175,7 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
         const fp = e2ee.keyFingerprint || 'sha256-1823e7fb29a9e3aa...58fa9b';
         e2eeDesc.textContent = `Zero-knowledge active. Fingerprint: ${fp}`;
       }
-      if (secModalActions) {
+      if (secModalActions && isOwner) {
         secModalActions.innerHTML = `
           <div class="flex items-center gap-2 flex-1">
             <button id="btn-rotate-e2ee" class="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white text-xs font-semibold cursor-pointer shadow-xs transition-all flex items-center gap-1.5">
@@ -1189,7 +1204,7 @@ export function attachCollaboratorsEvents(navigate, fromParam = null, scriptPara
       if (e2eeDesc) {
         e2eeDesc.textContent = 'Standard server storage. Tap Details to activate E2EE.';
       }
-      if (secModalActions) {
+      if (secModalActions && isOwner) {
         secModalActions.innerHTML = `
           <button id="btn-toggle-e2ee-enable" class="h-9 flex-1 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-xs font-semibold cursor-pointer shadow-xs transition-all flex items-center justify-center gap-1.5">
             <span class="material-symbols-outlined text-[15px]">lock</span>

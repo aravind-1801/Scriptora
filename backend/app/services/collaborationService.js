@@ -49,7 +49,7 @@ export const ROLE_PERMISSIONS = {
     'production.manage': false,
     'collaborators.invite': false,
     'collaborators.manage': false,
-    'screenplay.export': true,
+    'screenplay.export': false,
     'security.manage': false
   },
   [ROLES.VIEWER]: {
@@ -67,7 +67,7 @@ export const ROLE_PERMISSIONS = {
     'production.manage': false,
     'collaborators.invite': false,
     'collaborators.manage': false,
-    'screenplay.export': true,
+    'screenplay.export': false,
     'security.manage': false
   },
   [ROLES.SCRIPT_DOCTOR]: {
@@ -85,7 +85,7 @@ export const ROLE_PERMISSIONS = {
     'production.manage': false,
     'collaborators.invite': false,
     'collaborators.manage': false,
-    'screenplay.export': true,
+    'screenplay.export': false,
     'security.manage': false
   },
   [ROLES.PRODUCER]: {
@@ -103,7 +103,7 @@ export const ROLE_PERMISSIONS = {
     'production.manage': true,
     'collaborators.invite': false,
     'collaborators.manage': false,
-    'screenplay.export': true,
+    'screenplay.export': false,
     'security.manage': false
   }
 };

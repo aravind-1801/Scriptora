@@ -61,8 +61,9 @@ export function renderWorkspaceScreen() {
 
   const scripts = store.state.scripts || [];
   const hasScripts = scripts.length > 0;
-  // State B: Only display current draft spotlight if a screenplay exists with isCurrentDraft === true
-  const currentDraft = hasScripts ? (scripts.find(s => s && s.isCurrentDraft) || null) : null;
+  // Device-scoped spotlight: reflect this device's selected screenplay independently
+  const selectedId = store.state.selectedScriptId;
+  const currentDraft = hasScripts ? (scripts.find(s => s && s.id === selectedId) || scripts[0] || null) : null;
   const sceneMatch = String(currentDraft?.currentScene || '').trim().match(/^Scene\s*(\d+)$/i);
   const sceneNum = sceneMatch ? (parseInt(sceneMatch[1], 10) || 1) : 1;
   const sceneLabel = `Scene ${sceneNum}`;

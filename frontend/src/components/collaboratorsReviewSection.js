@@ -277,6 +277,10 @@ export async function mountCollaboratorsReviewSection({
   let selectedSceneKey = null;
   let reviewMode = null; // null | { kind: 'proposal', proposal, baseSp, propSp, diff } | { kind: 'history', revA, revB, spA, spB, diff }
   let loadError = null;
+  let historyTrashCount = 0;
+  let historySelectMode = false;
+  let selectedHistoryRevs = new Set();
+  let showingHistoryRecycleBin = false;
 
   if (embeddedInPopup) {
     mount.innerHTML = `
@@ -318,6 +322,7 @@ export async function mountCollaboratorsReviewSection({
       role = revRes?.role || role;
       currentOfficialRevision = revRes?.currentOfficialRevision || 1;
       revisions = Array.isArray(revRes?.revisions) ? revRes.revisions : [];
+      historyTrashCount = Number(revRes?.trashCount) || 0;
     } catch (err) {
       loadError = err?.message || 'Unable to reach server for revision history.';
     }
@@ -746,8 +751,9 @@ export async function mountCollaboratorsReviewSection({
   }
 
   function renderHistoryWorkspace() {
-    const { revA, revB, diff } = reviewMode;
+    const { revA, revB, spB, diff } = reviewMode;
     const sortedDesc = [...revisions].sort((a, b) => (b.revision || 0) - (a.revision || 0));
+    const canRestore = Number(revB) < currentOfficialRevision && (role === 'Owner' || role === 'Editor');
     bodyEl.innerHTML = `
       <div class="flex flex-col gap-3">
         <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200/80 rounded-xl p-3">
@@ -755,18 +761,26 @@ export async function mountCollaboratorsReviewSection({
             <button type="button" id="cr-back-history" class="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer">← Back</button>
             <strong class="text-xs sm:text-sm text-slate-900">Revision ${esc(revB)} ${revA ? `vs Revision ${esc(revA)}` : '(Initial)'}</strong>
           </div>
-          ${role === 'Owner' && sortedDesc.length > 1 ? `
-            <div class="flex items-center gap-1.5 text-xs">
-              <span class="text-slate-500">Compare:</span>
-              <select id="cr-hist-sel-a" class="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs">
-                ${sortedDesc.map(r => `<option value="${r.revision}" ${Number(r.revision) === Number(revA) ? 'selected' : ''}>Rev ${r.revision}</option>`).join('')}
-              </select>
-              <span>→</span>
-              <select id="cr-hist-sel-b" class="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs">
-                ${sortedDesc.map(r => `<option value="${r.revision}" ${Number(r.revision) === Number(revB) ? 'selected' : ''}>Rev ${r.revision}</option>`).join('')}
-              </select>
-            </div>
-          ` : ''}
+          <div class="flex flex-wrap items-center gap-2">
+            ${sortedDesc.length > 1 ? `
+              <div class="flex items-center gap-1.5 text-xs">
+                <span class="text-slate-500">Compare:</span>
+                <select id="cr-hist-sel-a" class="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs">
+                  ${sortedDesc.map(r => `<option value="${r.revision}" ${Number(r.revision) === Number(revA) ? 'selected' : ''}>Rev ${r.revision}</option>`).join('')}
+                </select>
+                <span>→</span>
+                <select id="cr-hist-sel-b" class="px-2 py-1 rounded-lg border border-slate-200 bg-white text-xs">
+                  ${sortedDesc.map(r => `<option value="${r.revision}" ${Number(r.revision) === Number(revB) ? 'selected' : ''}>Rev ${r.revision}</option>`).join('')}
+                </select>
+              </div>
+            ` : ''}
+            ${canRestore && role === 'Owner' ? `
+              <button type="button" id="cr-hist-restore-this" class="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold cursor-pointer">Restore this Revision</button>
+            ` : ''}
+            ${canRestore && role === 'Editor' ? `
+              <button type="button" id="cr-hist-propose-this" class="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">Propose this Revision</button>
+            ` : ''}
+          </div>
         </div>
         ${renderSplitComparison(diff)}
       </div>
@@ -789,6 +803,46 @@ export async function mountCollaboratorsReviewSection({
       const onChange = () => openHistoryCompare(Number(selB.value), Number(selA.value));
       selA.onchange = onChange;
       selB.onchange = onChange;
+    }
+    const restoreThisBtn = bodyEl.querySelector('#cr-hist-restore-this');
+    if (restoreThisBtn) {
+      restoreThisBtn.onclick = async () => {
+        if (!confirm(`Restore Revision ${revB} by publishing a new Official Revision? All existing revisions will be preserved.`)) return;
+        restoreThisBtn.disabled = true;
+        try {
+          await api.restoreOfficialRevision(scriptId, revB);
+          showToast(`Restored Revision ${revB} as a new Official Revision`);
+          reviewMode = null;
+          activeRevisionNum = null;
+          await loadAllData();
+        } catch (err) {
+          showToast(err?.message || 'Failed to restore revision', 'error');
+          restoreThisBtn.disabled = false;
+        }
+      };
+    }
+    const proposeThisBtn = bodyEl.querySelector('#cr-hist-propose-this');
+    if (proposeThisBtn) {
+      proposeThisBtn.onclick = async () => {
+        if (!Array.isArray(spB?.scenes)) {
+          showToast('Unable to decrypt this historical revision without an authorised E2EE key.', 'error');
+          return;
+        }
+        proposeThisBtn.disabled = true;
+        try {
+          await api.saveAutoPendingProposal(scriptId, {
+            payload: { scenes: spB.scenes, title: spB.title || activeScript?.title || 'Screenplay' },
+            summary: `Propose restore to Revision ${revB}`
+          });
+          showToast(`Proposed restore to Revision ${revB} — awaiting Owner Review`);
+          reviewMode = null;
+          activeRevisionNum = null;
+          await loadAllData();
+        } catch (err) {
+          showToast(err?.message || 'Failed to propose revision restore', 'error');
+          proposeThisBtn.disabled = false;
+        }
+      };
     }
   }
 
@@ -898,38 +952,181 @@ export async function mountCollaboratorsReviewSection({
       }
       bodyEl.innerHTML = `<div class="flex flex-col gap-2.5">${list.map(p => renderProposalCard(p, true)).join('')}</div>`;
     } else {
-      // Official History
-      if (revisions.length === 0) {
-        bodyEl.innerHTML = `<div class="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-slate-200/70">No official revisions recorded yet.</div>`;
+      // Official History (with Long-Press Multi-Select & Personal Recycle Bin)
+      if (showingHistoryRecycleBin) {
+        bodyEl.innerHTML = `<div class="text-xs text-slate-400 py-6 text-center">Loading personal History Recycle Bin...</div>`;
+        api.getTrashedRevisions(scriptId).then(res => {
+          const items = Array.isArray(res?.items) ? res.items : [];
+          bodyEl.innerHTML = `
+            <div id="cr-hist-recycle-bin" class="flex flex-col gap-3">
+              <div class="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200/80 rounded-xl p-3">
+                <div class="flex items-center gap-2">
+                  <button type="button" id="cr-hist-rb-back" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-700 cursor-pointer">← Back to History</button>
+                  <strong class="text-xs sm:text-sm text-slate-900">Personal History Recycle Bin</strong>
+                </div>
+                <span class="text-[11px] text-slate-500">Only affects your personal view</span>
+              </div>
+              ${items.length === 0 ? `
+                <div class="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-slate-200/70">Your personal History Recycle Bin is empty.</div>
+              ` : `<div class="flex flex-col gap-2">${items.map(it => `
+                <article class="rounded-xl border border-slate-200/80 bg-white p-3 flex flex-wrap items-center justify-between gap-2" data-rb-rev="${esc(it.revision)}">
+                  <div>
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <span class="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold">Revision ${esc(it.revision)}</span>
+                      <span class="text-xs font-semibold text-slate-800">${esc(it.scriptTitle || 'Screenplay')}</span>
+                      <span class="text-[11px] text-slate-500">by ${esc(it.authorName || 'Owner')}</span>
+                    </div>
+                    <div class="text-[11px] text-slate-500 mt-1">Created ${esc(fmtDate(it.revisionCreatedAt))} · Moved to Recycle Bin ${esc(fmtDate(it.deletedAt))}</div>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <button type="button" data-rb-restore="${esc(it.revision)}" class="cr-rb-restore px-2.5 py-1.5 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-xs font-semibold text-blue-700 cursor-pointer">Restore</button>
+                    <button type="button" data-rb-delete="${esc(it.revision)}" class="cr-rb-delete px-2.5 py-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-700 cursor-pointer">Delete</button>
+                  </div>
+                </article>
+              `).join('')}</div>`}
+            </div>
+          `;
+          bodyEl.querySelector('#cr-hist-rb-back').onclick = () => {
+            showingHistoryRecycleBin = false;
+            renderBody();
+          };
+          bodyEl.querySelectorAll('.cr-rb-restore').forEach(btn => {
+            btn.onclick = async () => {
+              const rev = Number(btn.getAttribute('data-rb-restore'));
+              await api.restoreTrashedRevisions(scriptId, [rev]);
+              showToast(`Restored Revision ${rev} to your History`);
+              await loadAllData();
+            };
+          });
+          bodyEl.querySelectorAll('.cr-rb-delete').forEach(btn => {
+            btn.onclick = async () => {
+              const rev = Number(btn.getAttribute('data-rb-delete'));
+              if (!confirm(`Permanently remove Revision ${rev} from your personal Recycle Bin? Collaborators will still see it.`)) return;
+              await api.permanentlyDeleteTrashedRevisions(scriptId, [rev]);
+              showToast(`Removed Revision ${rev} from your Recycle Bin`);
+              renderBody();
+            };
+          });
+        }).catch(err => {
+          bodyEl.innerHTML = `<div class="p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">${esc(err?.message || 'Unable to load Recycle Bin')}</div>`;
+        });
         return;
       }
-      bodyEl.innerHTML = `<div class="flex flex-col gap-2">${revisions.map(r => {
-        const attribution = r.source === 'Accepted Collaborator Proposal'
-          ? `Proposed by ${esc(r.authorName || 'Editor')} · Approved by ${esc(r.approvedByName || 'Owner')}`
-          : (r.source === 'Historical Restore'
-            ? `Restored by ${esc(r.authorName || 'Owner')}${r.restoredFromRevision ? ` (from Revision ${esc(r.restoredFromRevision)})` : ''}`
-            : `Changed by ${esc(r.authorName || 'Owner')}`);
-        return `
-        <article class="rounded-xl border border-slate-200/80 bg-white p-3 flex flex-wrap items-center justify-between gap-2" data-revision="${esc(r.revision)}">
-          <div>
-            <div class="flex items-center gap-2 flex-wrap">
-              <span class="px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold">Revision ${esc(r.revision)}</span>
-              <span class="text-xs font-semibold text-slate-800">${attribution}</span>
-              <span class="text-[11px] text-slate-500">· ${esc(fmtDate(r.createdAt))}</span>
-            </div>
-            <div class="text-[11px] text-slate-500 mt-1">
-              Source: <strong>${esc(r.source || 'Owner Edit')}</strong>${r.acceptedSnapshotVersion ? ` (Proposal v${esc(r.acceptedSnapshotVersion)})` : ''}
-              ${r.changeSummary ? ` · ${esc(fmtChangeSummary(r.changeSummary))}` : ''}
-            </div>
-          </div>
+
+      const topBarHtml = historySelectMode ? `
+        <div id="cr-hist-select-bar" class="flex flex-wrap items-center justify-between gap-2 bg-blue-50 border border-blue-200 rounded-xl px-3 py-2">
+          <span class="text-xs font-bold text-blue-900">${selectedHistoryRevs.size} selected</span>
           <div class="flex items-center gap-2">
-            <button type="button" data-view-rev="${esc(r.revision)}" class="cr-view-rev px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer">View Changes</button>
-            ${role === 'Owner' && Number(r.revision) < currentOfficialRevision ? `
-              <button type="button" data-restore-rev="${esc(r.revision)}" class="cr-restore-rev px-2.5 py-1.5 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-800 cursor-pointer">Restore</button>
-            ` : ''}
+            <button type="button" id="cr-hist-move-trash" class="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold cursor-pointer" ${selectedHistoryRevs.size === 0 ? 'disabled' : ''}>Move to Recycle Bin</button>
+            <button type="button" id="cr-hist-cancel-select" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer">Cancel</button>
           </div>
-        </article>
-      `; }).join('')}</div>`;
+        </div>
+      ` : `
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] text-slate-500">Tap a revision to inspect · Long-press to select</span>
+          <button type="button" id="cr-hist-trash-btn" class="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1 cursor-pointer">
+            <span class="material-symbols-outlined text-[15px] text-slate-500">delete</span>
+            <span>Recycle Bin${historyTrashCount > 0 ? ` (${historyTrashCount})` : ''}</span>
+          </button>
+        </div>
+      `;
+
+      if (revisions.length === 0) {
+        bodyEl.innerHTML = `${errBanner}${topBarHtml}<div class="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-slate-200/70">No official revisions visible in your History.</div>`;
+      } else {
+        bodyEl.innerHTML = `${errBanner}${topBarHtml}<div class="flex flex-col gap-2">${revisions.map(r => {
+          const isSelected = selectedHistoryRevs.has(Number(r.revision));
+          const attribution = r.source === 'Accepted Collaborator Proposal'
+            ? `Proposed by ${esc(r.authorName || 'Editor')} · Approved by ${esc(r.approvedByName || 'Owner')}`
+            : (r.source === 'Historical Restore'
+              ? `Restored by ${esc(r.authorName || 'Owner')}${r.restoredFromRevision ? ` (from Revision ${esc(r.restoredFromRevision)})` : ''}`
+              : `Changed by ${esc(r.authorName || 'Owner')}`);
+          return `
+          <article tabindex="0" class="cr-hist-card select-none rounded-xl border p-3 flex flex-wrap items-center justify-between gap-2 transition-colors cursor-pointer ${isSelected ? 'border-blue-500 bg-blue-50/70 ring-1 ring-blue-400' : 'border-slate-200/80 bg-white hover:bg-slate-50/60'}" data-revision="${esc(r.revision)}">
+            <div>
+              <div class="flex items-center gap-2 flex-wrap">
+                <span class="px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 text-xs font-bold">Revision ${esc(r.revision)}</span>
+                <span class="text-xs font-semibold text-slate-800">${attribution}</span>
+                <span class="text-[11px] text-slate-500">· ${esc(fmtDate(r.createdAt))}</span>
+              </div>
+              <div class="text-[11px] text-slate-500 mt-1">
+                Source: <strong>${esc(r.source || 'Owner Edit')}</strong>${r.acceptedSnapshotVersion ? ` (Proposal v${esc(r.acceptedSnapshotVersion)})` : ''}
+                ${r.changeSummary ? ` · ${esc(fmtChangeSummary(r.changeSummary))}` : ''}
+              </div>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" data-view-rev="${esc(r.revision)}" class="cr-view-rev px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer">View Changes</button>
+              ${role === 'Owner' && Number(r.revision) < currentOfficialRevision ? `
+                <button type="button" data-restore-rev="${esc(r.revision)}" class="cr-restore-rev px-2.5 py-1.5 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-800 cursor-pointer">Restore</button>
+              ` : ''}
+            </div>
+          </article>
+        `; }).join('')}</div>`;
+      }
+
+      const trashBtn = bodyEl.querySelector('#cr-hist-trash-btn');
+      if (trashBtn) trashBtn.onclick = () => { showingHistoryRecycleBin = true; renderBody(); };
+      const cancelSelBtn = bodyEl.querySelector('#cr-hist-cancel-select');
+      if (cancelSelBtn) cancelSelBtn.onclick = () => { historySelectMode = false; selectedHistoryRevs.clear(); renderBody(); };
+      const moveTrashBtn = bodyEl.querySelector('#cr-hist-move-trash');
+      if (moveTrashBtn) {
+        moveTrashBtn.onclick = async () => {
+          const revsToMove = [...selectedHistoryRevs];
+          if (revsToMove.length === 0) return;
+          await api.trashRevisions(scriptId, revsToMove);
+          historySelectMode = false;
+          selectedHistoryRevs.clear();
+          showToast(`Moved ${revsToMove.length} revision(s) to your personal Recycle Bin`);
+          await loadAllData();
+        };
+      }
+
+      bodyEl.querySelectorAll('.cr-hist-card').forEach(card => {
+        const rev = Number(card.getAttribute('data-revision'));
+        let lpTimer = null;
+        let lpFired = false;
+        let startX = 0;
+        let startY = 0;
+        const cancelLP = () => { if (lpTimer) { clearTimeout(lpTimer); lpTimer = null; } };
+        card.addEventListener('pointerdown', (e) => {
+          if (e.target.closest('button')) return;
+          lpFired = false;
+          startX = e.clientX;
+          startY = e.clientY;
+          lpTimer = setTimeout(() => {
+            lpFired = true;
+            historySelectMode = true;
+            selectedHistoryRevs.add(rev);
+            renderBody();
+          }, 480);
+        });
+        card.addEventListener('pointermove', (e) => {
+          if (lpTimer && (Math.abs(e.clientX - startX) > 8 || Math.abs(e.clientY - startY) > 8)) cancelLP();
+        });
+        card.addEventListener('pointerup', cancelLP);
+        card.addEventListener('pointercancel', cancelLP);
+        card.addEventListener('pointerleave', cancelLP);
+        card.addEventListener('click', (e) => {
+          if (e.target.closest('button')) return;
+          if (lpFired) { lpFired = false; return; }
+          if (historySelectMode) {
+            if (selectedHistoryRevs.has(rev)) selectedHistoryRevs.delete(rev);
+            else selectedHistoryRevs.add(rev);
+            renderBody();
+          } else {
+            openHistoryCompare(rev);
+          }
+        });
+        card.addEventListener('keydown', (e) => {
+          if (e.key === ' ' || (e.shiftKey && e.key === 'Enter')) {
+            e.preventDefault();
+            historySelectMode = true;
+            if (selectedHistoryRevs.has(rev)) selectedHistoryRevs.delete(rev);
+            else selectedHistoryRevs.add(rev);
+            renderBody();
+          }
+        });
+      });
 
       bodyEl.querySelectorAll('.cr-view-rev').forEach(btn => {
         btn.onclick = () => openHistoryCompare(Number(btn.getAttribute('data-view-rev')));
@@ -995,7 +1192,7 @@ export async function mountCollaboratorsReviewSection({
       if (updatedOpenSnap && reviewMode?.proposal?.id && !document.getElementById('cr-3way-panel')) {
         await openProposalWorkspace(reviewMode.proposal.id);
         showToast(`Updated to latest changes (v${reviewMode?.proposal?.currentSnapshotVersion || 1})`);
-      } else if (!reviewMode && (revChanged || propChanged)) {
+      } else if (!reviewMode && !historySelectMode && !showingHistoryRecycleBin && (revChanged || propChanged)) {
         renderTabs();
         renderBody();
       }

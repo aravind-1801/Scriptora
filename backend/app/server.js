@@ -1189,22 +1189,98 @@ export const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { keyRecord });
     }
 
-    // 7. NOTIFICATIONS (Strictly per-user isolated)
+    // 7. NOTIFICATIONS (Strictly per-user isolated + personal Recycle Bin)
     if (pathname === '/notifications' && method === 'GET') {
       const user = await getAuthUser(req, true);
       if (!user) return sendJson(res, 401, { error: 'Authentication required' });
-      const list = getNotificationsForUser(user);
+      const all = getNotificationsForUser(user);
+      const active = all.filter(n => !n.deletedAt);
+      const trashed = all.filter(n => Boolean(n.deletedAt));
       return sendJson(res, 200, {
-        notifications: list,
-        unreadCount: list.filter(n => !n.read).length
+        notifications: active,
+        unreadCount: active.filter(n => !n.read).length,
+        trashCount: trashed.length
       });
+    }
+
+    if (pathname === '/notifications/trash' && method === 'GET') {
+      const user = await getAuthUser(req, true);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const all = getNotificationsForUser(user);
+      const trashed = all
+        .filter(n => Boolean(n.deletedAt))
+        .sort((a, b) => String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')));
+      return sendJson(res, 200, { notifications: trashed });
+    }
+
+    if (pathname === '/notifications/trash' && method === 'POST') {
+      const user = await getAuthUser(req, true);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const body = await readBody(req);
+      const ids = Array.isArray(body?.ids) ? body.ids.map(String) : [];
+      const list = getNotificationsForUser(user);
+      const nowIso = new Date().toISOString();
+      let moved = 0;
+      for (const n of list) {
+        if (ids.includes(String(n.id)) && !n.deletedAt) {
+          n.deletedAt = nowIso;
+          moved++;
+        }
+      }
+      await persistNotificationsState(user.id, { throwOnError: true });
+      const active = list.filter(n => !n.deletedAt);
+      return sendJson(res, 200, { success: true, moved, unreadCount: active.filter(n => !n.read).length, trashCount: list.filter(n => Boolean(n.deletedAt)).length });
+    }
+
+    if (pathname === '/notifications/trash/restore' && method === 'POST') {
+      const user = await getAuthUser(req, true);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const body = await readBody(req);
+      const ids = Array.isArray(body?.ids) ? body.ids.map(String) : [];
+      const list = getNotificationsForUser(user);
+      let restored = 0;
+      for (const n of list) {
+        if (ids.includes(String(n.id)) && n.deletedAt) {
+          delete n.deletedAt;
+          restored++;
+        }
+      }
+      await persistNotificationsState(user.id, { throwOnError: true });
+      const active = list.filter(n => !n.deletedAt);
+      return sendJson(res, 200, { success: true, restored, unreadCount: active.filter(n => !n.read).length, trashCount: list.filter(n => Boolean(n.deletedAt)).length });
+    }
+
+    if (pathname === '/notifications/trash/delete' && method === 'POST') {
+      const user = await getAuthUser(req, true);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const body = await readBody(req);
+      const ids = Array.isArray(body?.ids) ? body.ids.map(String) : [];
+      const list = getNotificationsForUser(user);
+      const before = list.length;
+      db.notificationsByUser[user.id] = list.filter(n => !(ids.includes(String(n.id)) && n.deletedAt));
+      await persistNotificationsState(user.id, { throwOnError: true });
+      return sendJson(res, 200, { success: true, deleted: before - db.notificationsByUser[user.id].length });
+    }
+
+    const notifSingleMatch = pathname.match(/^\/notifications\/([a-zA-Z0-9_-]+)$/);
+    if (notifSingleMatch && method === 'DELETE') {
+      const user = await getAuthUser(req, true);
+      if (!user) return sendJson(res, 401, { error: 'Authentication required' });
+      const list = getNotificationsForUser(user);
+      const notif = list.find(n => String(n.id) === notifSingleMatch[1]);
+      if (notif && !notif.deletedAt) {
+        notif.deletedAt = new Date().toISOString();
+        await persistNotificationsState(user.id, { throwOnError: true });
+      }
+      const active = list.filter(n => !n.deletedAt);
+      return sendJson(res, 200, { success: true, unreadCount: active.filter(n => !n.read).length });
     }
 
     if (pathname === '/notifications/unread-count' && method === 'GET') {
       const user = await getAuthUser(req, true);
       if (!user) return sendJson(res, 401, { error: 'Authentication required' });
-      const list = getNotificationsForUser(user);
-      return sendJson(res, 200, { count: list.filter(n => !n.read).length });
+      const active = getNotificationsForUser(user).filter(n => !n.deletedAt);
+      return sendJson(res, 200, { count: active.filter(n => !n.read).length });
     }
 
     const notifReadMatch = pathname.match(/^\/notifications\/([a-zA-Z0-9_-]+)\/read$/);
@@ -1212,20 +1288,28 @@ export const server = http.createServer(async (req, res) => {
       const user = await getAuthUser(req, true);
       if (!user) return sendJson(res, 401, { error: 'Authentication required' });
       const list = getNotificationsForUser(user);
-      const notif = list.find(n => n.id === notifReadMatch[1]);
+      const notif = list.find(n => String(n.id) === notifReadMatch[1] && !n.deletedAt);
       if (notif) {
         notif.read = true;
-        persistNotificationsState(user.id);
+        notif.readAt = new Date().toISOString();
+        await persistNotificationsState(user.id, { throwOnError: true });
       }
-      return sendJson(res, 200, { success: true, notif, unreadCount: list.filter(n => !n.read).length });
+      const active = list.filter(n => !n.deletedAt);
+      return sendJson(res, 200, { success: true, notif, unreadCount: active.filter(n => !n.read).length });
     }
 
     if (pathname === '/notifications/read-all' && (method === 'PUT' || method === 'POST')) {
       const user = await getAuthUser(req, true);
       if (!user) return sendJson(res, 401, { error: 'Authentication required' });
       const list = getNotificationsForUser(user);
-      list.forEach(n => { n.read = true; });
-      persistNotificationsState(user.id);
+      const nowIso = new Date().toISOString();
+      list.forEach(n => {
+        if (!n.deletedAt && !n.read) {
+          n.read = true;
+          n.readAt = nowIso;
+        }
+      });
+      await persistNotificationsState(user.id, { throwOnError: true });
       return sendJson(res, 200, { success: true, unreadCount: 0 });
     }
 
@@ -1607,14 +1691,11 @@ export const server = http.createServer(async (req, res) => {
       const scriptId = prodExportMatch[1];
       const user = await authService.verifyAuthToken(req.headers['authorization'], false);
       if (!user) return sendJson(res, 401, { error: 'Authentication required' });
-      const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+      const access = authService.checkScriptAccess(user, scriptId, 'Owner');
       if (!access.allowed) {
-        return sendJson(res, access.status, { error: access.error });
-      }
-      if (db.e2ee?.[scriptId]?.enabled && !collaborationService.isScriptOwner(scriptId, user)) {
-        return sendJson(res, 403, {
-          error: 'Export is restricted to the screenplay Owner while End-to-End Encryption is enabled.',
-          code: 'E2EE_EXPORT_RESTRICTED'
+        return sendJson(res, access.status, {
+          error: 'Export is restricted to the screenplay Owner.',
+          code: db.e2ee?.[scriptId]?.enabled ? 'E2EE_EXPORT_RESTRICTED' : 'OWNER_EXPORT_ONLY'
         });
       }
       const exportFormat = (url.searchParams.get('format') || 'pdf').toLowerCase();
@@ -1821,6 +1902,44 @@ export const server = http.createServer(async (req, res) => {
         const draft = await proposalService.createRevisedDraft(scriptId, proposalId, user);
         return sendJson(res, 201, { proposal: draft });
       }
+    }
+
+    const revisionsTrashGetMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/revisions\/trash$/);
+    if (revisionsTrashGetMatch && method === 'GET') {
+      const scriptId = revisionsTrashGetMatch[1];
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      return sendJson(res, 200, proposalService.listTrashedOfficialRevisions(scriptId, user));
+    }
+
+    if (revisionsTrashGetMatch && method === 'POST') {
+      const scriptId = revisionsTrashGetMatch[1];
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const body = await readBody(req);
+      return sendJson(res, 200, await proposalService.trashOfficialRevisions(scriptId, body?.revisions || [], user));
+    }
+
+    const revisionsTrashRestoreMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/revisions\/trash\/restore$/);
+    if (revisionsTrashRestoreMatch && method === 'POST') {
+      const scriptId = revisionsTrashRestoreMatch[1];
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const body = await readBody(req);
+      return sendJson(res, 200, await proposalService.restoreTrashedOfficialRevisions(scriptId, body?.revisions || [], user));
+    }
+
+    const revisionsTrashDeleteMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/revisions\/trash\/delete$/);
+    if (revisionsTrashDeleteMatch && method === 'POST') {
+      const scriptId = revisionsTrashDeleteMatch[1];
+      const user = await getAuthUser(req, true);
+      const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+      if (!access.allowed) return sendJson(res, access.status, { error: access.error });
+      const body = await readBody(req);
+      return sendJson(res, 200, await proposalService.permanentlyDeleteTrashedRevisions(scriptId, body?.revisions || [], user));
     }
 
     const revisionsListMatch = pathname.match(/^\/scripts\/([a-zA-Z0-9_-]+)\/revisions$/);

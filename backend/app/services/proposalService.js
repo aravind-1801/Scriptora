@@ -1,4 +1,4 @@
-import { db, persistScriptState, addNotificationForUser, persistNotificationsState } from '../models/db.js';
+import { db, persistScriptState, addNotificationForUser, persistNotificationsState, resolveUserIdByEmail } from '../models/db.js';
 import { getUserRole, isScriptOwner, getCollaborators } from './collaborationService.js';
 import { computeScreenplayHashSync, countWords } from './deterministic/screenplayAnalytics.js';
 import { invalidateIntelligenceCache } from './intelligenceService.js';
@@ -178,6 +178,49 @@ function applyPayloadToCanonicalScreenplay(scriptId, { encrypted, encryptedPaylo
   return nextSp;
 }
 
+async function notifyCollaboratorsOfOwnerRevision(scriptId, actorUser, revNum, { coalesced = false } = {}) {
+  const script = db.scripts.find(s => s.id === scriptId);
+  const actorId = actorUser?.id || actorUser?.uid || 'owner';
+  const actorName = actorUser?.name || actorUser?.email || 'Owner';
+  const collabs = getCollaborators(scriptId) || [];
+  const nowIso = new Date().toISOString();
+  const route = `/profile/collaborators?scriptId=${encodeURIComponent(scriptId)}&tab=history&revision=${revNum}`;
+
+  for (const c of collabs) {
+    const cid = c.userId || (c.email ? resolveUserIdByEmail(c.email) : null) || c.id;
+    const st = String(c.status || 'active').toLowerCase();
+    if (!cid || cid === actorId || st !== 'active') continue;
+    if (!db.notificationsByUser) db.notificationsByUser = {};
+    if (!Array.isArray(db.notificationsByUser[cid])) db.notificationsByUser[cid] = [];
+    const list = db.notificationsByUser[cid];
+    const existing = coalesced
+      ? list.find(n => !n.deletedAt && n.scriptId === scriptId && n.type === 'official_revision_published' && Number(n.revision) === Number(revNum))
+      : null;
+
+    if (existing) {
+      existing.title = 'Screenplay updated';
+      existing.message = `${actorName} updated Revision ${revNum} of "${script?.title || 'Screenplay'}".`;
+      existing.updatedAt = nowIso;
+      existing.createdAt = nowIso;
+      existing.read = false;
+      existing.route = route;
+      await persistNotificationsState(cid, { throwOnError: true });
+    } else {
+      addNotificationForUser(cid, {
+        type: 'official_revision_published',
+        title: 'Screenplay updated',
+        message: `${actorName} published Revision ${revNum} of "${script?.title || 'Screenplay'}".`,
+        scriptId,
+        revision: revNum,
+        actorId,
+        updatedAt: nowIso,
+        route
+      });
+      await persistNotificationsState(cid, { throwOnError: true });
+    }
+  }
+}
+
 export async function recordOwnerOfficialRevision(scriptId, actorUser, screenplayObj, { encryptedPayload = null, explicitRevision = false, changeSummary = null } = {}) {
   const revs = ensureOfficialRevisions(scriptId);
   const nowIso = new Date().toISOString();
@@ -216,7 +259,9 @@ export async function recordOwnerOfficialRevision(scriptId, actorUser, screenpla
     latest.payload = plainObj;
     if (changeSummary) latest.changeSummary = sanitizeChangeSummary(changeSummary);
     latest.createdAt = nowIso;
+    latest.updatedAt = nowIso;
     await persistScriptState(scriptId, { throwOnError: true });
+    await notifyCollaboratorsOfOwnerRevision(scriptId, actorUser, latest.revision, { coalesced: true });
     return latest;
   }
 
@@ -239,6 +284,7 @@ export async function recordOwnerOfficialRevision(scriptId, actorUser, screenpla
     db.screenplays[scriptId].revision = nextRevNum;
   }
   await persistScriptState(scriptId, { throwOnError: true });
+  await notifyCollaboratorsOfOwnerRevision(scriptId, actorUser, nextRevNum, { coalesced: false });
   return entry;
 }
 
@@ -858,6 +904,13 @@ export async function createRevisedDraft(scriptId, rejectedProposalId, user) {
   });
 }
 
+function ensureUserRevisionTrashMap(userId, scriptId) {
+  if (!db.revisionTrashByUser) db.revisionTrashByUser = {};
+  if (!db.revisionTrashByUser[userId]) db.revisionTrashByUser[userId] = {};
+  if (!db.revisionTrashByUser[userId][scriptId]) db.revisionTrashByUser[userId][scriptId] = {};
+  return db.revisionTrashByUser[userId][scriptId];
+}
+
 export function listOfficialRevisions(scriptId, user) {
   const role = getUserRole(scriptId, user);
   if (!role) {
@@ -865,8 +918,11 @@ export function listOfficialRevisions(scriptId, user) {
     err.status = 403;
     throw err;
   }
+  const uid = user?.id || user?.uid;
+  const userTrash = (uid && db.revisionTrashByUser?.[uid]?.[scriptId]) || {};
   const revs = ensureOfficialRevisions(scriptId);
   const timeline = [...revs]
+    .filter(r => !userTrash[String(r.revision)])
     .sort((a, b) => (b.revision || 0) - (a.revision || 0))
     .map(r => ({
       revision: r.revision,
@@ -883,7 +939,97 @@ export function listOfficialRevisions(scriptId, user) {
       encrypted: Boolean(r.encrypted),
       createdAt: r.createdAt
     }));
-  return { role, currentOfficialRevision: getCurrentOfficialRevisionNumber(scriptId), revisions: timeline };
+  const trashCount = Object.values(userTrash).filter(entry => entry && !entry.permanentlyDeleted).length;
+  return { role, currentOfficialRevision: getCurrentOfficialRevisionNumber(scriptId), revisions: timeline, trashCount };
+}
+
+export function listTrashedOfficialRevisions(scriptId, user) {
+  const role = getUserRole(scriptId, user);
+  if (!role) {
+    const err = new Error('Access denied.');
+    err.status = 403;
+    throw err;
+  }
+  const uid = user?.id || user?.uid;
+  const userTrash = ensureUserRevisionTrashMap(uid, scriptId);
+  const items = Object.values(userTrash)
+    .filter(entry => entry && !entry.permanentlyDeleted)
+    .sort((a, b) => String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')));
+  return { role, items };
+}
+
+export async function trashOfficialRevisions(scriptId, revisionsList, user) {
+  const role = getUserRole(scriptId, user);
+  if (!role) {
+    const err = new Error('Access denied.');
+    err.status = 403;
+    throw err;
+  }
+  const uid = user?.id || user?.uid;
+  const userTrash = ensureUserRevisionTrashMap(uid, scriptId);
+  const script = db.scripts.find(s => s.id === scriptId);
+  const revs = ensureOfficialRevisions(scriptId);
+  const nowIso = new Date().toISOString();
+  const moved = [];
+
+  for (const revNum of (Array.isArray(revisionsList) ? revisionsList : [revisionsList])) {
+    const r = revs.find(x => Number(x.revision) === Number(revNum));
+    if (!r) continue;
+    userTrash[String(r.revision)] = {
+      revision: r.revision,
+      scriptId,
+      scriptTitle: script?.title || 'Untitled Screenplay',
+      authorName: r.authorName || 'Owner',
+      source: r.source || 'Owner Edit',
+      revisionCreatedAt: r.createdAt,
+      deletedAt: nowIso
+    };
+    moved.push(r.revision);
+  }
+  await persistNotificationsState(uid, { throwOnError: true });
+  return { moved, trashCount: Object.values(userTrash).filter(e => e && !e.permanentlyDeleted).length };
+}
+
+export async function restoreTrashedOfficialRevisions(scriptId, revisionsList, user) {
+  const role = getUserRole(scriptId, user);
+  if (!role) {
+    const err = new Error('Access denied.');
+    err.status = 403;
+    throw err;
+  }
+  const uid = user?.id || user?.uid;
+  const userTrash = ensureUserRevisionTrashMap(uid, scriptId);
+  const restored = [];
+  for (const revNum of (Array.isArray(revisionsList) ? revisionsList : [revisionsList])) {
+    const key = String(Number(revNum));
+    if (userTrash[key]) {
+      delete userTrash[key];
+      restored.push(Number(revNum));
+    }
+  }
+  await persistNotificationsState(uid, { throwOnError: true });
+  return { restored };
+}
+
+export async function permanentlyDeleteTrashedRevisions(scriptId, revisionsList, user) {
+  const role = getUserRole(scriptId, user);
+  if (!role) {
+    const err = new Error('Access denied.');
+    err.status = 403;
+    throw err;
+  }
+  const uid = user?.id || user?.uid;
+  const userTrash = ensureUserRevisionTrashMap(uid, scriptId);
+  const deleted = [];
+  for (const revNum of (Array.isArray(revisionsList) ? revisionsList : [revisionsList])) {
+    const key = String(Number(revNum));
+    if (userTrash[key]) {
+      delete userTrash[key];
+      deleted.push(Number(revNum));
+    }
+  }
+  await persistNotificationsState(uid, { throwOnError: true });
+  return { deleted };
 }
 
 export function getOfficialRevisionSnapshot(scriptId, revNum, user) {
@@ -946,8 +1092,9 @@ export async function restoreOfficialRevision(scriptId, revNum, ownerUser, data 
 
   const collabs = getCollaborators(scriptId) || [];
   for (const c of collabs) {
-    const cid = c.userId || c.id;
-    if (cid && cid !== (ownerUser.id || ownerUser.uid) && c.status === 'active') {
+    const cid = c.userId || (c.email ? resolveUserIdByEmail(c.email) : null) || c.id;
+    const st = String(c.status || 'active').toLowerCase();
+    if (cid && cid !== (ownerUser.id || ownerUser.uid) && st === 'active') {
       addNotificationForUser(cid, {
         type: 'official_revision_published',
         title: 'Screenplay updated',
@@ -957,6 +1104,7 @@ export async function restoreOfficialRevision(scriptId, revNum, ownerUser, data 
         actorId: ownerUser.id || ownerUser.uid,
         route: `/profile/collaborators?scriptId=${encodeURIComponent(scriptId)}&tab=history&revision=${nextRev}`
       });
+      await persistNotificationsState(cid, { throwOnError: true });
     }
   }
 

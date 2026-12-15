@@ -205,10 +205,7 @@ class Store {
       initSystemThemeListener(() => this.state.settings?.appearance || getStoredAppearance());
 
       let selectedId = localStorage.getItem(api.getUserStorageKey('selected_script'));
-      const currentDraft = (scripts && scripts.length > 0) ? scripts.find(s => s.isCurrentDraft) : null;
-      if (currentDraft) {
-        selectedId = currentDraft.id;
-      } else if (scripts && scripts.length > 0) {
+      if (scripts && scripts.length > 0) {
         if (!selectedId || !scripts.some(s => s.id === selectedId)) {
           selectedId = scripts[0].id;
         }
@@ -266,10 +263,7 @@ class Store {
     const settings = await localRepo.getSettings();
 
     let selectedId = localRepo.getCachedSelectedScriptId();
-    const currentDraft = (scripts && scripts.length > 0) ? scripts.find(s => s.isCurrentDraft) : null;
-    if (currentDraft) {
-      selectedId = currentDraft.id;
-    } else if (scripts && scripts.length > 0) {
+    if (scripts && scripts.length > 0) {
       if (!selectedId || !scripts.some(s => s.id === selectedId)) {
         selectedId = scripts[0].id;
       }
@@ -323,8 +317,10 @@ class Store {
 
   async refreshScripts() {
     const scripts = await api.getScripts();
-    const currentDraft = (scripts && scripts.length > 0) ? scripts.find(s => s.isCurrentDraft) : null;
-    let selectedId = currentDraft ? currentDraft.id : this.state.selectedScriptId;
+    const storedSelected = isLocalMode()
+      ? localRepo.getCachedSelectedScriptId()
+      : localStorage.getItem(api.getUserStorageKey('selected_script'));
+    let selectedId = this.state.selectedScriptId || storedSelected;
     if (scripts && scripts.length > 0) {
       if (!selectedId || !scripts.some(s => s.id === selectedId)) {
         selectedId = scripts[0].id;

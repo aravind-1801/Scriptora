@@ -146,6 +146,61 @@ export function applyQuickFixToScreenplay(screenplay, fix) {
   return false;
 }
 
+export function formatWriterFriendlyDiagnostic(finding) {
+  const f = finding || {};
+  const scenePrefix = f.sceneNumber ? `Scene ${f.sceneNumber}: ` : '';
+  const rawMsg = String(f.message || '').trim();
+  const rule = String(f.rule_id || '').toUpperCase();
+  const cat = String(f.category || '').toLowerCase();
+
+  // Extract character name only if explicitly quoted in the linter's actual finding
+  const charMatch = rawMsg.match(/['"]([A-Z0-9 ._-]{2,32})['"]/);
+  const charName = charMatch ? charMatch[1].trim() : null;
+
+  let title = 'Formatting Check';
+  let summary = rawMsg;
+
+  if (rule.includes('SCENE') || cat.includes('scene') || /scene heading|slugline/i.test(rawMsg)) {
+    title = 'Scene Heading';
+    summary = f.sceneNumber
+      ? `Scene ${f.sceneNumber}: The scene heading appears incomplete or needs formatting.`
+      : 'This scene heading appears incomplete or needs formatting.';
+  } else if (rule.includes('CHAR') || cat.includes('character') || /character cue|uppercase cue/i.test(rawMsg)) {
+    title = 'Character & Dialogue';
+    if (/lacks an adjacent dialogue/i.test(rawMsg) && charName) {
+      summary = `${scenePrefix}Character ${charName} may be missing a dialogue line.`;
+    } else if (charName) {
+      summary = `${scenePrefix}Character cue formatting for ${charName} needs attention.`;
+    } else {
+      summary = `${scenePrefix}Character name formatting needs attention.`;
+    }
+  } else if (rule.includes('DIALOGUE') || cat.includes('dialogue') || /dialogue/i.test(rawMsg)) {
+    title = 'Dialogue';
+    summary = charName
+      ? `${scenePrefix}Dialogue formatting for ${charName} needs attention.`
+      : `${scenePrefix}Dialogue formatting needs attention.`;
+  } else if (rule.includes('TRANSITION') || cat.includes('transition') || /transition/i.test(rawMsg)) {
+    title = 'Transition';
+    summary = `${scenePrefix}Check whether a transition is needed or properly formatted here.`;
+  } else if (rule.includes('CONTINUITY') || cat.includes('continuity')) {
+    title = 'Continuity';
+    summary = f.sceneNumber
+      ? `Check continuity around Scene ${f.sceneNumber}.`
+      : 'Check scene continuity here.';
+  } else if (/exceeds \d+ characters|line.*length/i.test(rawMsg)) {
+    title = 'Line Length';
+    summary = `${scenePrefix}This line is quite long; consider breaking it for readability.`;
+  } else if (rawMsg) {
+    summary = scenePrefix && !rawMsg.startsWith('Scene ') ? `${scenePrefix}${rawMsg}` : rawMsg;
+  }
+
+  return {
+    title,
+    summary,
+    suggestion: f.suggestion ? String(f.suggestion).trim() : ''
+  };
+}
+
 export function computeEditorDiagnostics(screenplay, savedHash = null) {
   const currentHash = computeScreenplayHashSync(screenplay);
   const fountainText = screenplayToFountainText(screenplay || { scenes: [] });
@@ -158,13 +213,16 @@ export function computeEditorDiagnostics(screenplay, savedHash = null) {
     const ln = Number.isInteger(f.line_number) && f.line_number >= 1 ? f.line_number : null;
     const mapped = ln && lineMap[ln - 1] ? lineMap[ln - 1] : null;
     const reliableLocation = Boolean(mapped && (mapped.blockId || mapped.sceneId));
+    const friendly = formatWriterFriendlyDiagnostic({ ...f, sceneNumber: mapped?.sceneNumber || null });
     return {
       id: `diag_${idx}_${f.rule_id}`,
       rule_id: f.rule_id,
       severity: f.severity || 'INFO',
       category: f.category || 'Formatting',
-      message: f.message,
-      suggestion: f.suggestion || '',
+      title: friendly.title,
+      message: friendly.summary,
+      technicalMessage: f.message,
+      suggestion: friendly.suggestion || '',
       line_number: ln,
       sceneId: mapped?.sceneId || null,
       sceneNumber: mapped?.sceneNumber || null,

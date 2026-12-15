@@ -8,6 +8,7 @@ import {
   getOrCreateUserDeviceKeyPair,
   unwrapScreenplayKey
 } from './crypto.js';
+import { threeWayMergeScreenplays } from '../utils/screenplayDiff.js';
 import {
   isCloudConfigured,
   getCloudStorageStatus,
@@ -1208,32 +1209,19 @@ export async function setCurrentDraft(scriptId) {
   if (isLocalMode()) {
     return await localRepo.setCurrentDraft(scriptId);
   }
-  if (!scriptId) return await getScripts();
-  try {
-    const data = await request(`/scripts/${scriptId}/current-draft`, { method: 'POST' });
-    if (data && data.script) {
-      const scripts = await getScripts();
-      const updated = scripts.map(s => ({
-        ...s,
-        isCurrentDraft: s.id === scriptId,
-        updated: s.id === scriptId ? 'Just now' : s.updated
-      }));
-      localStorage.setItem(getUserStorageKey('scripts'), JSON.stringify(updated));
-      localStorage.setItem(getUserStorageKey('selected_script'), scriptId);
-      return updated;
-    }
-  } catch (err) {
-    if (!shouldFallbackToOfflineCache(err)) throw err;
-  }
-
   const scripts = await getScripts();
-  const updated = scripts.map(s => ({
+  if (!scriptId) return scripts;
+  // Device- and user-scoped workspace selection: never mutate shared script metadata across devices
+  try {
+    localStorage.setItem(getUserStorageKey('selected_script'), scriptId);
+  } catch {}
+  const updated = (scripts || []).map(s => ({
     ...s,
-    isCurrentDraft: s.id === scriptId,
-    updated: s.id === scriptId ? 'Just now' : s.updated
+    isCurrentDraft: s.id === scriptId
   }));
-  localStorage.setItem(getUserStorageKey('scripts'), JSON.stringify(updated));
-  localStorage.setItem(getUserStorageKey('selected_script'), scriptId);
+  try {
+    localStorage.setItem(getUserStorageKey('scripts'), JSON.stringify(updated));
+  } catch {}
   return updated;
 }
 
@@ -1868,6 +1856,47 @@ export async function saveScreenplay(scriptId, screenplay, options = {}) {
       }
     }
     if (err?.status === 409) {
+      // Automatic safe 3-way conflict reconciliation for Owner saves (both E2EE and non-E2EE)
+      const attempt = Number(options._reconcileAttempt) || 0;
+      if (!options.forceOverwrite && options.baseScreenplay && attempt < 2) {
+        try {
+          let remoteSp = err?.serverScreenplay || null;
+          if (!remoteSp || (!Array.isArray(remoteSp.scenes) && !remoteSp.encryptedPayload)) {
+            const latestRes = await request(`/screenplay/${scriptId}`).catch(() => null);
+            remoteSp = latestRes?.screenplay || remoteSp;
+          }
+          if (remoteSp?.encrypted && remoteSp?.encryptedPayload && !Array.isArray(remoteSp.scenes)) {
+            const decRemote = await decryptScreenplayRecordIfE2EE(scriptId, remoteSp);
+            if (decRemote?.payload?.scenes) {
+              remoteSp = { ...remoteSp, ...decRemote.payload, id: scriptId };
+            }
+          }
+          if (remoteSp && Array.isArray(remoteSp.scenes)) {
+            // Content-equivalence check (prevents E2EE fresh-ciphertext false conflicts)
+            if (computeScreenplayHashSync(remoteSp) === computeScreenplayHashSync(screenplay)) {
+              screenplay.revision = remoteSp.revision;
+              return { success: true, screenplay: remoteSp, reconciled: true };
+            }
+            const mergeRes = threeWayMergeScreenplays(options.baseScreenplay, remoteSp, screenplay);
+            if (mergeRes.conflicts.length === 0) {
+              const mergedToSave = {
+                ...screenplay,
+                ...mergeRes.mergedScreenplay,
+                id: scriptId,
+                revision: remoteSp.revision
+              };
+              return await saveScreenplay(scriptId, mergedToSave, {
+                ...options,
+                expectedRevision: remoteSp.revision,
+                baseScreenplay: remoteSp,
+                _reconcileAttempt: attempt + 1
+              });
+            }
+            err.threeWayMerge = mergeRes;
+            err.remoteScreenplay = remoteSp;
+          }
+        } catch (_) {}
+      }
       throw err;
     }
     if (!shouldFallbackToOfflineCache(err)) {
@@ -2609,6 +2638,40 @@ export async function markAllNotificationsRead() {
     return await localRepo.markAllNotificationsRead();
   }
   return await request('/notifications/read-all', { method: 'PUT' });
+}
+
+export async function getTrashedNotifications() {
+  if (isLocalMode()) return { notifications: [] };
+  return await request('/notifications/trash', { skipDedup: true });
+}
+
+export async function trashNotifications(ids) {
+  if (isLocalMode()) return { success: true, moved: 0 };
+  return await request('/notifications/trash', {
+    method: 'POST',
+    body: JSON.stringify({ ids: Array.isArray(ids) ? ids : [ids] })
+  });
+}
+
+export async function restoreTrashedNotifications(ids) {
+  if (isLocalMode()) return { success: true, restored: 0 };
+  return await request('/notifications/trash/restore', {
+    method: 'POST',
+    body: JSON.stringify({ ids: Array.isArray(ids) ? ids : [ids] })
+  });
+}
+
+export async function permanentlyDeleteTrashedNotifications(ids) {
+  if (isLocalMode()) return { success: true, deleted: 0 };
+  return await request('/notifications/trash/delete', {
+    method: 'POST',
+    body: JSON.stringify({ ids: Array.isArray(ids) ? ids : [ids] })
+  });
+}
+
+export async function softDeleteNotification(id) {
+  if (isLocalMode()) return { success: true };
+  return await request(`/notifications/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
 export async function getUnreadNotificationCount() {
@@ -6847,6 +6910,35 @@ export async function restoreOfficialRevision(scriptId, revNum) {
   return await request(`/scripts/${scriptId}/revisions/${revNum}/restore`, {
     method: 'POST',
     body: JSON.stringify({}),
+    moduleName: 'proposals'
+  });
+}
+
+export async function getTrashedRevisions(scriptId) {
+  if (isLocalMode()) return { role: 'Owner', items: [] };
+  return await request(`/scripts/${scriptId}/revisions/trash`, { moduleName: 'proposals', skipDedup: true });
+}
+
+export async function trashRevisions(scriptId, revisions) {
+  return await request(`/scripts/${scriptId}/revisions/trash`, {
+    method: 'POST',
+    body: JSON.stringify({ revisions: Array.isArray(revisions) ? revisions : [revisions] }),
+    moduleName: 'proposals'
+  });
+}
+
+export async function restoreTrashedRevisions(scriptId, revisions) {
+  return await request(`/scripts/${scriptId}/revisions/trash/restore`, {
+    method: 'POST',
+    body: JSON.stringify({ revisions: Array.isArray(revisions) ? revisions : [revisions] }),
+    moduleName: 'proposals'
+  });
+}
+
+export async function permanentlyDeleteTrashedRevisions(scriptId, revisions) {
+  return await request(`/scripts/${scriptId}/revisions/trash/delete`, {
+    method: 'POST',
+    body: JSON.stringify({ revisions: Array.isArray(revisions) ? revisions : [revisions] }),
     moduleName: 'proposals'
   });
 }

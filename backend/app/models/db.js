@@ -94,7 +94,8 @@ function buildEmptyDbState() {
     planningBeats: {},
     proposals: {},
     officialRevisions: {},
-    proposalOpLog: {}
+    proposalOpLog: {},
+    revisionTrashByUser: {}
   };
 }
 
@@ -313,7 +314,8 @@ export async function persistNotificationsState(userId, { throwOnError = false }
   if (!userId) return false;
   const payload = {
     userId,
-    notifications: (db.notificationsByUser[userId] || []).slice(0, 100),
+    notifications: (db.notificationsByUser[userId] || []).slice(0, 150),
+    revisionTrash: db.revisionTrashByUser?.[userId] || {},
     updatedAt: new Date().toISOString()
   };
   try {
@@ -709,6 +711,10 @@ export async function hydrateCloudDb({ force = false } = {}) {
         const np = item.data;
         if (np && np.userId) {
           db.notificationsByUser[np.userId] = Array.isArray(np.notifications) ? np.notifications : [];
+          if (np.revisionTrash && typeof np.revisionTrash === 'object') {
+            if (!db.revisionTrashByUser) db.revisionTrashByUser = {};
+            db.revisionTrashByUser[np.userId] = np.revisionTrash;
+          }
         }
       }
 

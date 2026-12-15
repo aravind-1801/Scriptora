@@ -8,6 +8,7 @@ import { computeEditorDiagnostics, applyQuickFixToScreenplay } from '../utils/ed
 import { computeScreenplayHashSync } from '../engine/screenplayAnalytics.js';
 import { openModal, closeModal } from '../utils/popupPosition.js';
 import { openReviewPopup, openHistoryPopup } from '../components/collaboratorsReviewSection.js';
+import { applyConflictResolutions } from '../utils/screenplayDiff.js';
 import {
   isValidCharacterName,
   cleanCharacterName,
@@ -58,6 +59,7 @@ let activeDocumentTab = 'screenplay'; // 'screenplay' or 'titlepage'
 let editorToolbarExpanded = false; // Master visibility control for secondary toolbar rows (Default: collapsed)
 let canEditScreenplay = true;
 let currentUserRole = 'Owner';
+let lastSyncedBaseScreenplay = null;
 
 // Screenplay State-Based Undo / Redo Engine
 let undoStack = [];
@@ -1320,6 +1322,9 @@ export async function attachEditorEvents(scriptId, navigate) {
     }
   }
 
+  if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
   renderScreenplayPages();
   populateNavigators();
   resetUndoRedoHistory();
@@ -1363,14 +1368,15 @@ export async function attachEditorEvents(scriptId, navigate) {
     canEditScreenplay = false;
     showToast('E2EE is enabled for this screenplay, but your device does not have the unwrapped key yet. Ask the Owner to open Collaborators.', 'warning');
   }
-  if (isE2EEEnabledForScript && currentUserRole !== 'Owner') {
+  // Export is strictly Owner-only (regardless of E2EE state)
+  if (currentUserRole !== 'Owner') {
     const expBtn = document.getElementById('exportModalBtn');
     const menuExpBtn = document.getElementById('menu-btn-export');
     [expBtn, menuExpBtn].forEach(b => {
       if (b) {
         b.setAttribute('aria-disabled', 'true');
         b.classList.add('opacity-50');
-        b.title = 'Export restricted to screenplay Owner under E2EE policy';
+        b.title = 'Export is restricted to the screenplay Owner';
       }
     });
   }
@@ -1610,7 +1616,10 @@ function setupToolbarCollapseToggle() {
     const currentCap = getPageCapacityLines();
     if (currentCap !== lastResizeCapacity) {
       lastResizeCapacity = currentCap;
-      renderScreenplayPages();
+      if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
+  renderScreenplayPages();
     }
   };
   window.addEventListener('resize', editorResizeHandler);
@@ -1885,7 +1894,10 @@ function checkAndApplyDynamicPagination() {
       if (ed) caretPos = getCaretCharacterOffsetWithin(ed);
     }
 
-    renderScreenplayPages();
+    if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
+  renderScreenplayPages();
 
     if (focusedId) {
       const el = document.getElementById(focusedId);
@@ -2056,7 +2068,10 @@ function removePageBreak(blockId) {
   });
   if (found) {
     hasUnsavedChanges = true;
-    renderScreenplayPages();
+    if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
+  renderScreenplayPages();
     showToast('Page break removed');
     if (autoSaveEnabled) scheduleAutosave();
   }
@@ -2094,6 +2109,9 @@ function insertPageBreak(targetBlockId = null) {
   }
 
   hasUnsavedChanges = true;
+  if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
   renderScreenplayPages();
   showToast('Page break inserted');
   if (autoSaveEnabled) scheduleAutosave();
@@ -2139,6 +2157,9 @@ function insertPage(targetBlockId = null) {
 
   targetScene.blocks.splice(insertIdx, 0, pbBlock, newActionBlock);
   hasUnsavedChanges = true;
+  if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
   renderScreenplayPages();
 
   setTimeout(() => {
@@ -2183,6 +2204,9 @@ function addPageAtEnd() {
   };
   scenes.push(newScene);
   hasUnsavedChanges = true;
+  if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
   renderScreenplayPages();
 
   setTimeout(() => {
@@ -2232,7 +2256,10 @@ function addPageBefore(targetPageNum = null) {
     scenes.unshift(newScene);
     scenes.forEach((sc, idx) => { sc.number = idx + 1; });
     hasUnsavedChanges = true;
-    renderScreenplayPages();
+    if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
+  renderScreenplayPages();
     populateNavigators();
 
     setTimeout(() => {
@@ -2281,6 +2308,9 @@ function addPageBefore(targetPageNum = null) {
 
   targetScene.blocks.splice(targetIdx, 0, pbBlockBefore, newActionBlock, pbBlockAfter);
   hasUnsavedChanges = true;
+  if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
   renderScreenplayPages();
 
   setTimeout(() => {
@@ -2889,6 +2919,9 @@ export function deleteCharacterRange(sel, options = {}) {
   updateSaveStatus('Unsaved');
   if (autoSaveEnabled) scheduleAutosave();
 
+  if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
   renderScreenplayPages();
   populateNavigators();
   updateTelemetry();
@@ -3294,6 +3327,9 @@ export function applyPastedContent(rawText, rawHtml = '', options = {}) {
   updateSaveStatus('Unsaved');
   if (autoSaveEnabled) scheduleAutosave();
 
+  if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
   renderScreenplayPages();
   populateNavigators();
   updateTelemetry();
@@ -4541,7 +4577,10 @@ function insertNewBlockAfter(sceneId, targetBlockId, newType, initialContent, op
 
     const capacity = getPageCapacityLines();
     if (totalLines > capacity) {
-      renderScreenplayPages();
+      if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
+  renderScreenplayPages();
       setTimeout(() => {
         const el = document.getElementById(newBlockId);
         if (el) {
@@ -4558,7 +4597,10 @@ function insertNewBlockAfter(sceneId, targetBlockId, newType, initialContent, op
       }, 20);
     }
   } else {
-    renderScreenplayPages();
+    if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
+  renderScreenplayPages();
     setTimeout(() => {
       const el = document.getElementById(newBlockId);
       if (el) {
@@ -4635,6 +4677,9 @@ function createNewSceneAfter(sceneId, fromBlockId = null, initialTrailingHtml = 
   // Renumber only actual scenes (FADE IN / preamble-only blocks do not increment scene count)
   recalculateSceneNumbers();
 
+  if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
   renderScreenplayPages();
   populateNavigators();
   resetUndoRedoHistory();
@@ -4760,7 +4805,10 @@ function convertBlockType(blockEl, newType) {
   // If converting to/from scene, re-render pages to ensure scene numbers & grouping are recalculated;
   // otherwise, replace block element in-place for instant 60 FPS transitions without tearing down the DOM
   if (newType === 'scene' || blockEl.getAttribute('data-block-type') === 'scene') {
-    renderScreenplayPages();
+    if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
+  renderScreenplayPages();
   } else {
     const newHtml = renderBlockHtml(b, scene.number, scene.id);
     const temp = document.createElement('div');
@@ -5411,7 +5459,16 @@ async function performSave(isManual = false) {
     const activeSceneNum = Number(navSceneObj?.number || store.state.currentSceneId || 1);
     const validSceneNum = (currentScreenplay.scenes || []).some(s => Number(s.number) === activeSceneNum) ? activeSceneNum : 1;
     currentScreenplay.currentScene = `Scene ${validSceneNum}`;
-    const res = await api.saveScreenplay(targetScriptId, currentScreenplay, { role: currentUserRole });
+    const res = await api.saveScreenplay(targetScriptId, currentScreenplay, {
+      role: currentUserRole,
+      baseScreenplay: lastSyncedBaseScreenplay
+    });
+    if (res?.screenplay?.scenes && currentScreenplay) {
+      currentScreenplay.scenes = res.screenplay.scenes;
+      if (res.reconciled) {
+        renderScreenplayPages();
+      }
+    }
     if (targetScriptId && Array.isArray(store.state.scripts)) {
       const idx = store.state.scripts.findIndex(s => s.id === targetScriptId);
       if (idx !== -1) {
@@ -5425,6 +5482,9 @@ async function performSave(isManual = false) {
     const syncedCleanly = modelRevision === saveStartRevision;
     if (res?.screenplay?.revision && currentScreenplay) {
       currentScreenplay.revision = res.screenplay.revision;
+    }
+    if (!res?.offlineQueued && !res?.isProposalPending && currentScreenplay) {
+      lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
     }
     if (res?.offlineQueued) {
       const isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -5484,24 +5544,59 @@ function showScreenplayConflictModal(targetScriptId, err) {
   if (typeof document === 'undefined' || document.getElementById('screenplay-conflict-modal')) return;
   const serverRev = err?.serverRevision ?? '?';
   const localRev = currentScreenplay?.revision ?? '?';
+  const threeWay = err?.threeWayMerge || null;
+  const conflicts = Array.isArray(threeWay?.conflicts) ? threeWay.conflicts : [];
+  const hasBlockConflicts = conflicts.length > 0;
+
   const html = `
     <div id="screenplay-conflict-modal" class="scriptora-modal-overlay fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs hidden flex items-center justify-center p-4">
-      <div class="scriptora-modal-card bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-5 flex flex-col gap-3">
-        <div class="flex items-center justify-between border-b border-slate-100 pb-2">
+      <div class="scriptora-modal-card bg-white rounded-2xl border border-slate-200 shadow-2xl w-full ${hasBlockConflicts ? 'max-w-2xl' : 'max-w-md'} max-h-[88dvh] flex flex-col overflow-hidden p-5 gap-3">
+        <div class="flex items-center justify-between border-b border-slate-100 pb-2 shrink-0">
           <div class="flex items-center gap-2">
             <span class="material-symbols-outlined text-rose-600 text-[20px]">warning</span>
-            <h3 class="font-heading font-bold text-base text-slate-900">Screenplay Save Conflict</h3>
+            <h3 class="font-heading font-bold text-base text-slate-900">Overlapping Screenplay Edit</h3>
           </div>
           <button type="button" id="btn-close-sp-conflict" class="w-7 h-7 rounded-lg hover:bg-slate-100 text-slate-500 cursor-pointer" aria-label="Close">✕</button>
         </div>
-        <p class="text-xs text-slate-600 leading-relaxed">
-          A newer version of this screenplay (<strong>Revision ${serverRev}</strong>) was saved elsewhere while you were editing <strong>Revision ${localRev}</strong>. Your local edits are preserved and have not been overwritten.
+        <p class="text-xs text-slate-600 leading-relaxed shrink-0">
+          ${hasBlockConflicts
+            ? `Another session saved <strong>Revision ${serverRev}</strong> while you were editing <strong>Revision ${localRev}</strong>. Choose which version to keep for each overlapping block below.`
+            : `A newer version of this screenplay (<strong>Revision ${serverRev}</strong>) was saved elsewhere while you were editing <strong>Revision ${localRev}</strong>. Your local edits are preserved and have not been overwritten.`}
         </p>
-        <div class="flex flex-col gap-2 pt-1">
-          <button type="button" id="btn-sp-conflict-download" class="w-full py-2 px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer">Download Local Backup (JSON)</button>
-          <button type="button" id="btn-sp-conflict-reload" class="w-full py-2 px-3 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold cursor-pointer">Load Latest Server Version (Discard Local)</button>
-          <button type="button" id="btn-sp-conflict-overwrite" class="w-full py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">Keep My Local Version &amp; Overwrite Server</button>
-        </div>
+        ${hasBlockConflicts ? `
+          <div id="sp-conflict-list" class="overflow-y-auto flex-1 flex flex-col gap-2.5 pr-1">
+            ${conflicts.map(c => `
+              <div class="rounded-xl border border-rose-200 bg-rose-50/40 p-3 flex flex-col gap-2">
+                <div class="text-xs font-bold text-slate-900">${c.sceneHeading || 'Scene'}</div>
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                  <div class="p-2 rounded-lg bg-white border border-blue-200">
+                    <div class="text-[10px] font-bold text-blue-700 mb-1">Server (Rev ${serverRev})</div>
+                    <div class="text-slate-800 whitespace-pre-wrap">${String(c.ownerVersion?.content || '')}</div>
+                  </div>
+                  <div class="p-2 rounded-lg bg-white border border-emerald-200">
+                    <div class="text-[10px] font-bold text-emerald-700 mb-1">Your Local Edit</div>
+                    <div class="text-slate-800 whitespace-pre-wrap">${String(c.proposalVersion?.content || '')}</div>
+                  </div>
+                </div>
+                <div class="flex flex-wrap items-center gap-3 text-xs">
+                  <label class="inline-flex items-center gap-1 cursor-pointer"><input type="radio" name="sp_conf_${c.conflictId}" value="owner"> Keep Server</label>
+                  <label class="inline-flex items-center gap-1 cursor-pointer"><input type="radio" name="sp_conf_${c.conflictId}" value="proposal"> Keep Mine</label>
+                  <label class="inline-flex items-center gap-1 cursor-pointer"><input type="radio" name="sp_conf_${c.conflictId}" value="both"> Keep Both</label>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+          <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 shrink-0">
+            <button type="button" id="btn-sp-conflict-download" class="py-1.5 px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer">Backup JSON</button>
+            <button type="button" id="btn-sp-conflict-resolve" class="py-1.5 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">Apply &amp; Save</button>
+          </div>
+        ` : `
+          <div class="flex flex-col gap-2 pt-1">
+            <button type="button" id="btn-sp-conflict-download" class="w-full py-2 px-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold cursor-pointer">Download Local Backup (JSON)</button>
+            <button type="button" id="btn-sp-conflict-reload" class="w-full py-2 px-3 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold cursor-pointer">Load Latest Server Version (Discard Local)</button>
+            <button type="button" id="btn-sp-conflict-overwrite" class="w-full py-2 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer">Keep My Local Version &amp; Overwrite Server</button>
+          </div>
+        `}
       </div>
     </div>
   `;
@@ -5526,11 +5621,47 @@ function showScreenplayConflictModal(targetScriptId, err) {
     URL.revokeObjectURL(url);
     showToast('Downloaded local backup JSON');
   };
+  if (hasBlockConflicts) {
+    overlay.querySelector('#btn-sp-conflict-resolve').onclick = async () => {
+      const resolutions = {};
+      for (const c of conflicts) {
+        const checked = overlay.querySelector(`input[name="sp_conf_${c.conflictId}"]:checked`);
+        if (!checked) {
+          showToast('Please choose a resolution for each overlapping block.', 'warning');
+          return;
+        }
+        resolutions[c.conflictId] = checked.value;
+      }
+      const resolved = applyConflictResolutions(threeWay, resolutions);
+      currentScreenplay.scenes = resolved.scenes;
+      currentScreenplay.revision = err.remoteScreenplay?.revision || serverRev;
+      try {
+        const saveRes = await api.saveScreenplay(targetScriptId, currentScreenplay, {
+          role: currentUserRole,
+          expectedRevision: currentScreenplay.revision,
+          baseScreenplay: err.remoteScreenplay || lastSyncedBaseScreenplay
+        });
+        if (saveRes?.screenplay?.revision) currentScreenplay.revision = saveRes.screenplay.revision;
+        lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+        renderScreenplayPages();
+        hasUnsavedChanges = false;
+        updateSaveStatus('Saved');
+        close();
+        showToast('Conflicts resolved and saved');
+      } catch (saveErr) {
+        showToast(saveErr?.message || 'Failed saving resolved screenplay', 'error');
+      }
+    };
+    return;
+  }
   overlay.querySelector('#btn-sp-conflict-reload').onclick = () => {
     if (err?.serverScreenplay) {
       currentScreenplay = err.serverScreenplay;
       hasUnsavedChanges = false;
-      renderScreenplayPages();
+      if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
+  renderScreenplayPages();
       populateNavigators();
       updateSaveStatus('Saved');
       showToast(`Loaded server Revision ${serverRev}`);
@@ -5980,7 +6111,10 @@ function applyUndoRedoSnapshot(snapshot) {
       currentScreenplay.title = snapshot.screenplay.title;
     }
 
-    renderScreenplayPages();
+    if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
+  renderScreenplayPages();
     populateTitlePageDoc();
     populateNavigators();
 
@@ -6660,14 +6794,17 @@ function setupToolbarAndMenu(scriptId, navigate) {
         : f.severity === 'WARNING'
           ? 'bg-amber-50 text-amber-800 border-amber-200'
           : 'bg-slate-100 text-slate-700 border-slate-200';
-      const locLabel = f.sceneNumber ? `Scene #${f.sceneNumber}${f.line_number ? ` · L${f.line_number}` : ''}` : (f.line_number ? `Line ${f.line_number}` : 'Document');
+      const locLabel = f.sceneNumber ? `Scene ${f.sceneNumber}` : (f.line_number ? `Line ${f.line_number}` : 'Document');
       itemsHtml.push(`
         <div class="p-2.5 rounded-xl border border-slate-200 bg-white flex flex-col gap-1">
           <div class="flex items-center justify-between gap-2">
-            <span class="px-1.5 py-0.5 rounded text-[10px] font-bold border ${sevCls}">${f.severity}</span>
-            <span class="text-[10px] text-slate-500 font-mono">${locLabel}</span>
+            <div class="flex items-center gap-1.5">
+              <span class="px-1.5 py-0.5 rounded text-[10px] font-bold border ${sevCls}">${f.severity}</span>
+              <span class="text-xs font-bold text-slate-900">${f.title || f.category || 'Formatting'}</span>
+            </div>
+            <span class="text-[10px] text-slate-500 font-medium">${locLabel}</span>
           </div>
-          <div class="text-slate-800 font-medium">${f.message}</div>
+          <div class="text-xs text-slate-800">${f.message}</div>
           ${f.suggestion ? `<div class="text-[11px] text-slate-500">${f.suggestion}</div>` : ''}
           ${f.reliableLocation ? `<div><button type="button" class="diag-jump-btn mt-1 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-medium text-blue-700 hover:bg-blue-50 cursor-pointer" data-block-id="${f.blockId || ''}" data-scene-id="${f.sceneId || ''}" data-scene-number="${f.sceneNumber || ''}" data-line-number="${f.line_number || ''}">Jump to Location</button></div>` : ''}
         </div>
@@ -6731,7 +6868,10 @@ function setupToolbarAndMenu(scriptId, navigate) {
         const applied = applyQuickFixToScreenplay(currentScreenplay, fix);
         if (applied) {
           hasUnsavedChanges = true;
-          renderScreenplayPages();
+          if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
+  renderScreenplayPages();
           if (autoSaveEnabled) scheduleAutosave();
           renderDiagnosticsDrawer();
           showToast('Applied deterministic formatting fix (Ctrl+Z to undo)');
@@ -6912,7 +7052,10 @@ function setupFindReplace() {
       if (!q || currentFindIndex === -1 || !findMatches[currentFindIndex]) return;
       const match = findMatches[currentFindIndex];
       match.block.content = match.block.content.replace(q, rep);
-      renderScreenplayPages();
+      if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
+  renderScreenplayPages();
       executeFind(q);
       hasUnsavedChanges = true;
       if (autoSaveEnabled) scheduleAutosave();
@@ -6934,7 +7077,10 @@ function setupFindReplace() {
           }
         });
       });
-      renderScreenplayPages();
+      if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
+  renderScreenplayPages();
       executeFind(q);
       hasUnsavedChanges = true;
       if (autoSaveEnabled) scheduleAutosave();
@@ -7262,7 +7408,10 @@ function setupModals(scriptId) {
       if (imgUploadLabel) imgUploadLabel.textContent = 'Upload local image file...';
       showPreview('');
 
-      renderScreenplayPages();
+      if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
+  renderScreenplayPages();
       hasUnsavedChanges = true;
       if (autoSaveEnabled) scheduleAutosave();
       showToast('Storyboard image inserted');
@@ -7743,6 +7892,10 @@ function generateScreenplayPdfBlob(screenplay, targetPageNumbers, options = {}) 
 
   function toggleExport(open) {
     if (!exportModal) return;
+    if (open && currentUserRole !== 'Owner') {
+      showToast('Export is restricted to the screenplay Owner.', 'error');
+      return;
+    }
     if (open && isE2EEEnabledForScript && currentUserRole !== 'Owner') {
       showToast('Export is restricted to the screenplay Owner while End-to-End Encryption is enabled.', 'error');
       return;
@@ -7805,7 +7958,10 @@ function generateScreenplayPdfBlob(screenplay, targetPageNumbers, options = {}) 
         pageSheets = Array.from(document.querySelectorAll('.screenplay-page-sheet:not(.screenplay-title-page-sheet)'));
       }
       if (pageSheets.length === 0) {
-        renderScreenplayPages();
+        if (currentScreenplay) {
+    lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: currentScreenplay.scenes || [], title: currentScreenplay.title || '' }));
+  }
+  renderScreenplayPages();
         pageSheets = Array.from(document.querySelectorAll('#screenplay-pages-container .screenplay-page-sheet:not(.screenplay-title-page-sheet)'));
       }
       const totalPages = pageSheets.length || 1;
