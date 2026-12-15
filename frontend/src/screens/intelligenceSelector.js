@@ -26,7 +26,7 @@ export function renderIntelligenceSelectorScreen() {
         <div class="flex items-center justify-between gap-3 py-1">
           <div class="flex flex-col min-w-0">
             <h1 class="page-heading font-heading font-bold text-2xl sm:text-3xl text-slate-900 tracking-tight truncate">Select Screenplay</h1>
-            <p class="text-xs text-slate-500 mt-0.5 truncate">Choose a script to understand its story, characters and structure.</p>
+            <p class="text-xs text-slate-500 mt-0.5">Choose a script to analyse</p>
           </div>
           <div class="inline-flex items-center gap-1.5 bg-blue-50 text-blue-600 text-xs px-2.5 py-1 rounded-full font-medium shrink-0">
             <span class="w-1.5 h-1.5 rounded-full bg-blue-600 animate-pulse"></span>

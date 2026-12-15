@@ -41,7 +41,7 @@ export function renderProductionScreen(fromParam = null, scriptParam = null) {
         <div class="flex items-center justify-between gap-3 py-1">
           <div class="flex flex-col min-w-0">
             <h1 class="page-heading font-heading font-bold text-2xl sm:text-3xl text-slate-900 tracking-tight truncate">Production Tools</h1>
-            <p class="text-xs text-slate-500 mt-0.5 truncate">Your filmmaking workspace.</p>
+            <p class="text-xs text-slate-500 mt-0.5">Your filmmaking workspace.</p>
           </div>
         </div>
 

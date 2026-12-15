@@ -51,7 +51,7 @@ export function renderIntelligenceContextScreen() {
             </button>
             <div class="flex flex-col min-w-0">
               <h1 class="page-heading font-heading font-bold text-2xl sm:text-3xl text-slate-900 tracking-tight truncate">Context Calibration</h1>
-              <p class="text-xs text-slate-500 mt-0.5 truncate">Tell us about your screenplay to calibrate intelligence metrics.</p>
+              <p class="text-xs text-slate-500 mt-0.5">Calibrate story analysis</p>
             </div>
           </div>
           <div class="flex items-center gap-1.5 bg-blue-50 border border-blue-100 px-2.5 py-1 rounded-full shadow-xs shrink-0">

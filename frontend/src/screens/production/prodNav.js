@@ -15,7 +15,7 @@ export function renderRequiresScriptScreen(sectionSubtitle, toolName, iconName =
       ${renderHeader('Pre-Production', sectionSubtitle)}
 
       <main class="flex-1 w-full max-w-2xl mx-auto px-4 pt-16 pb-20 flex flex-col">
-        ${renderProdSubNav(toolName, iconName, backUrl, extraActionsHtml, null, 'Screenplay required from Workspace.')}
+        ${renderProdSubNav(toolName, iconName, backUrl, extraActionsHtml, null, 'Select screenplay from Workspace')}
         <div class="flex flex-col items-center justify-center flex-1 max-w-md mx-auto px-4 text-center py-12">
           <div class="w-16 h-16 rounded-2xl bg-blue-50 border border-blue-100 flex items-center justify-center text-blue-600 mb-4">
             <span class="material-symbols-outlined text-3xl">${iconName}</span>
@@ -68,7 +68,7 @@ export function renderProdSubNav(title, icon = 'tune', backUrl = null, extraActi
         </button>
         <div class="flex flex-col min-w-0">
           <h1 class="font-heading font-bold text-lg sm:text-xl text-slate-900 tracking-tight truncate">${title}</h1>
-          <p class="text-xs text-slate-500 mt-0.5 truncate">${resolvedSubtitle}</p>
+          <p class="text-xs text-slate-500 mt-0.5">${resolvedSubtitle}</p>
         </div>
       </div>
 

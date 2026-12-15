@@ -204,13 +204,21 @@ async function openReviewHistoryPopup({ mode, scriptId, activeScript, navigate, 
             <span class="material-symbols-outlined text-[18px] text-blue-600">${isHistory ? 'history' : 'rate_review'}</span>
             <span>${isHistory ? 'Official History' : 'Review Changes'}</span>
           </h3>
-          <p class="text-[11px] text-slate-500 truncate">${isHistory ? 'Official screenplay revision timeline, comparisons, and restore' : 'Collaborator proposals, working drafts, and conflict resolution'} · ${esc(activeScript?.title || 'Screenplay')}</p>
+          <p class="text-[11px] text-slate-500 mt-0.5">${isHistory ? 'Official revision timeline' : 'Collaborator proposal review'}</p>
         </div>
-        <button type="button" id="cr-popup-close" aria-label="Close popup" class="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-slate-800 flex items-center justify-center transition-colors shrink-0 cursor-pointer">
-          <span class="material-symbols-outlined text-[18px]">close</span>
-        </button>
+        <div class="flex items-center gap-1.5 shrink-0">
+          ${isHistory ? `
+            <button type="button" id="cr-hist-trash-btn" title="History Recycle Bin" aria-label="History Recycle Bin" class="h-8 px-2.5 rounded-full border border-slate-200 bg-white hover:bg-rose-50/70 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer shrink-0">
+              ${renderRecycleBinIcon('w-4 h-4', 'text-red-600')}
+              <span id="cr-hist-trash-badge" class="hidden px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold leading-none">0</span>
+            </button>
+          ` : ''}
+          <button type="button" id="cr-popup-close" aria-label="Close popup" class="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-slate-800 flex items-center justify-center transition-colors shrink-0 cursor-pointer">
+            <span class="material-symbols-outlined text-[18px]">close</span>
+          </button>
+        </div>
       </div>
-      <div id="cr-popup-mount" class="p-4 sm:p-5 overflow-y-auto flex-1"></div>
+      <div id="cr-popup-mount" class="${isHistory ? 'px-4 sm:px-5 pt-2.5 pb-4 sm:pb-5' : 'p-4 sm:p-5'} overflow-y-auto flex-1"></div>
     </div>
   `;
 
@@ -295,7 +303,7 @@ export async function mountCollaboratorsReviewSection({
     mount.innerHTML = `
       <section id="collab-review-section" data-mode="${esc(mode)}" class="flex flex-col gap-3.5">
         <div id="cr-tabs" class="flex flex-wrap items-center gap-1.5 ${mode === 'history' ? 'hidden' : ''}"></div>
-        <div id="cr-body" class="flex flex-col gap-3">
+        <div id="cr-body" class="flex flex-col ${mode === 'history' ? 'gap-2.5' : 'gap-3'}">
           <div class="text-xs text-slate-400 py-6 text-center">Loading ${mode === 'history' ? 'official revision history' : 'proposals and drafts'}...</div>
         </div>
       </section>
@@ -309,11 +317,11 @@ export async function mountCollaboratorsReviewSection({
               <span class="material-symbols-outlined text-[18px] text-blue-600">rate_review</span>
               <span>Review & Changes</span>
             </h3>
-            <p class="text-[11px] text-slate-500">Proposals, working drafts, and official revision history for ${esc(activeScript?.title || 'this screenplay')}.</p>
+            <p class="text-[11px] text-slate-500">Proposals, drafts and revision history</p>
           </div>
           <div id="cr-tabs" class="flex flex-wrap items-center gap-1.5"></div>
         </div>
-        <div id="cr-body" class="flex flex-col gap-3">
+        <div id="cr-body" class="flex flex-col ${mode === 'history' ? 'gap-2.5' : 'gap-3'}">
           <div class="text-xs text-slate-400 py-6 text-center">Loading review & revision history...</div>
         </div>
       </section>
@@ -977,6 +985,17 @@ export async function mountCollaboratorsReviewSection({
       bodyEl.innerHTML = `<div class="flex flex-col gap-2.5">${list.map(p => renderProposalCard(p, true)).join('')}</div>`;
     } else {
       // Official History (with Long-Press Multi-Select & Personal Recycle Bin)
+      const headerTrashBtn = document.getElementById('cr-hist-trash-btn');
+      const headerTrashBadge = document.getElementById('cr-hist-trash-badge');
+      if (headerTrashBadge) {
+        headerTrashBadge.textContent = String(historyTrashCount);
+        headerTrashBadge.classList.toggle('hidden', !(historyTrashCount > 0));
+      }
+      if (headerTrashBtn) {
+        headerTrashBtn.classList.toggle('hidden', showingHistoryRecycleBin);
+        headerTrashBtn.onclick = () => { showingHistoryRecycleBin = true; renderBody(); };
+      }
+
       if (showingHistoryRecycleBin) {
         bodyEl.innerHTML = `<div class="text-xs text-slate-400 py-6 text-center">Loading personal History Recycle Bin...</div>`;
         api.getTrashedRevisions(scriptId).then(res => {
@@ -1183,12 +1202,8 @@ export async function mountCollaboratorsReviewSection({
           </div>
         </div>
       ` : `
-        <div class="flex flex-nowrap items-center justify-between gap-2 min-w-0">
-          <span class="text-[11px] text-slate-500 flex-1 min-w-0 leading-snug" style="overflow-wrap:anywhere;">Tap a revision to inspect · Long-press to select</span>
-          <button type="button" id="cr-hist-trash-btn" class="h-8 px-2.5 rounded-full border border-slate-200 bg-white hover:bg-rose-50/70 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer shrink-0">
-            ${renderRecycleBinIcon('w-4 h-4', 'text-red-600')}
-            ${historyTrashCount > 0 ? `<span class="px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold leading-none">${historyTrashCount}</span>` : ''}
-          </button>
+        <div class="min-w-0">
+          <span class="text-[11px] text-slate-500 leading-snug block" style="overflow-wrap:anywhere;">Tap a revision to inspect · Long-press to select</span>
         </div>
       `;
 
@@ -1225,8 +1240,6 @@ export async function mountCollaboratorsReviewSection({
         `; }).join('')}</div>`;
       }
 
-      const trashBtn = bodyEl.querySelector('#cr-hist-trash-btn');
-      if (trashBtn) trashBtn.onclick = () => { showingHistoryRecycleBin = true; renderBody(); };
       const selectAllHistBtn = bodyEl.querySelector('#cr-hist-select-all');
       if (selectAllHistBtn) {
         selectAllHistBtn.onclick = () => {

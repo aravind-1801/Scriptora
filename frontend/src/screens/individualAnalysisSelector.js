@@ -154,7 +154,7 @@ export function renderIndividualAnalysisSelectorScreen() {
             </button>
             <div class="flex flex-col min-w-0">
               <h1 class="page-heading font-heading font-bold text-2xl sm:text-3xl text-slate-900 tracking-tight truncate">Analyse Individually</h1>
-              <p class="text-xs text-slate-500 mt-0.5 truncate">Choose a deterministic telemetry vector or rule diagnostic.</p>
+              <p class="text-xs text-slate-500 mt-0.5">Targeted screenplay metrics</p>
             </div>
           </div>
           <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 border border-blue-100 text-blue-700 shrink-0">

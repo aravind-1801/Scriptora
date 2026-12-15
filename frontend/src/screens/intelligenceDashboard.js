@@ -80,7 +80,7 @@ export function renderIntelligenceDashboardScreen() {
             </button>
             <div class="flex flex-col min-w-0">
               <h1 class="page-heading font-heading font-bold text-2xl sm:text-3xl text-slate-900 tracking-tight truncate">Intelligence</h1>
-              <p class="text-xs text-slate-500 mt-0.5 truncate">Deterministic screenplay telemetry &amp; P2 rule diagnostics.</p>
+              <p class="text-xs text-slate-500 mt-0.5">Script metrics & diagnostics</p>
             </div>
           </div>
           <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0" title="Computed directly from your screenplay text with zero fabricated AI claims">

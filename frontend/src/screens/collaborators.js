@@ -66,7 +66,7 @@ export function renderCollaboratorsScreen(fromParam = null, scriptParam = null) 
           </button>
           <div class="flex flex-col min-w-0">
             <h1 class="page-heading font-heading font-bold text-2xl sm:text-3xl text-slate-900 tracking-tight truncate">Collaborators</h1>
-            <p class="text-xs text-slate-500 mt-0.5 truncate">${isLocalMode() ? 'Isolated Local Workspace · Multi-user real-time invitations & cloud sync are disabled in this mode.' : 'Granular roles, secure invitations & end-to-end encrypted collaboration.'}</p>
+            <p class="text-xs text-slate-500 mt-0.5">${isLocalMode() ? 'Local workspace mode' : 'Roles, invites & encrypted sharing'}</p>
           </div>
         </div>
 

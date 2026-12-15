@@ -687,7 +687,7 @@ export function renderStoryboardScreen(fromParam = null, scriptParam = null) {
             <div class="flex items-center justify-between pb-1 border-b border-slate-100">
               <div>
                 <h4 class="font-heading font-bold text-xs text-slate-900">Proposed Scene Sequence</h4>
-                <p class="text-[11px] text-slate-500">Inspect frames, toggle approval, or regenerate individual shots before saving.</p>
+                <p class="text-[11px] text-slate-500">Review and approve shots</p>
               </div>
               <div class="flex items-center gap-2">
                 <span id="gen-preview-count-label" class="text-xs font-mono font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-lg border border-blue-100">4 Shots Proposed</span>
@@ -833,7 +833,6 @@ export function renderStoryboardScreen(fromParam = null, scriptParam = null) {
               </div>
               <div>
                 <h3 class="font-heading font-bold text-sm text-slate-900">Recycle Bin</h3>
-                <p class="text-[11px] text-slate-500">Soft-deleted shots and scenes can be restored anytime or permanently removed.</p>
               </div>
             </div>
             <button id="rb-modal-close" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer" title="Close">
@@ -907,7 +906,7 @@ export function renderStoryboardScreen(fromParam = null, scriptParam = null) {
               </div>
               <div>
                 <h3 class="font-heading font-bold text-sm text-slate-900">Storyboard Preferences</h3>
-                <p class="text-[11px] text-slate-500">Configure default cinematography applied to new shots.</p>
+                <p class="text-[11px] text-slate-500">Default cinematography settings</p>
               </div>
             </div>
             <button id="pref-modal-close" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer" title="Close">
@@ -989,7 +988,7 @@ export function renderStoryboardScreen(fromParam = null, scriptParam = null) {
                   <h3 class="font-heading font-bold text-sm text-slate-900">Explore Shot Variation</h3>
                   <span id="variation-shot-pill" class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-purple-100 text-purple-700">1A</span>
                 </div>
-                <p class="text-[11px] text-slate-500">Generate an alternative interpretation preserving narrative context & continuity.</p>
+                <p class="text-[11px] text-slate-500">Generate alternative shot take</p>
               </div>
             </div>
             <button id="variation-modal-close" class="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer" title="Close">

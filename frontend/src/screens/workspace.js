@@ -79,7 +79,7 @@ export function renderWorkspaceScreen() {
         <div class="span-full flex items-center justify-between gap-2 py-1">
           <div class="flex flex-col min-w-0">
             <h1 class="page-heading font-heading font-bold text-2xl sm:text-3xl text-slate-900 tracking-tight truncate">Workspace</h1>
-            <p class="text-xs text-slate-500 mt-0.5 truncate">Your writing space.</p>
+            <p class="text-xs text-slate-500 mt-0.5">Your writing space.</p>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
             <button type="button" id="btn-workspace-recycle-bin" class="anim-trash-btn inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-xs px-2.5 py-1.5 rounded-xl font-semibold shadow-2xs transition-colors cursor-pointer" title="Recycle Bin">

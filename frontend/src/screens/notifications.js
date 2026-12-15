@@ -60,7 +60,7 @@ export function renderNotificationsScreen() {
               </button>
               <div class="flex flex-col min-w-0">
                 <h1 class="page-heading font-heading font-bold text-2xl sm:text-3xl text-slate-900 tracking-tight truncate">Notifications</h1>
-                <p class="text-xs text-slate-500 mt-0.5 truncate">Updates, collaboration and system alerts.</p>
+                <p class="text-xs text-slate-500 mt-0.5">Updates & collaboration alerts</p>
               </div>
             </div>
 
@@ -460,9 +460,12 @@ export function attachNotificationsEvents(navigate) {
     });
 
     const unreadCount = notifications.filter(n => n.unread).length;
-    document.getElementById('badge-all-count').textContent = notifications.length;
-    document.getElementById('badge-unread-count').textContent = unreadCount;
+    const badgeAllEl = document.getElementById('badge-all-count');
+    const badgeUnreadEl = document.getElementById('badge-unread-count');
+    if (badgeAllEl) badgeAllEl.textContent = notifications.length;
+    if (badgeUnreadEl) badgeUnreadEl.textContent = unreadCount;
     store.setState({ unreadNotifications: unreadCount });
+    if (!feedContainer || !feedContainer.isConnected) return;
 
     if (simState === 'empty' || notifications.length === 0 || (filter === 'unread' && unreadCount === 0)) {
       feedContainer.innerHTML = `
