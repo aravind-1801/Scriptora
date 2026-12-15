@@ -40,7 +40,6 @@ export function renderWorkspaceRecycleBinModalHtml() {
             </div>
             <div class="min-w-0">
               <h3 class="font-bold text-base text-slate-900 truncate">Recycle Bin</h3>
-              <p class="text-[11px] text-slate-500 truncate">Restoring a screenplay recovers its complete production ecosystem</p>
             </div>
           </div>
           <button type="button" id="close-workspace-rb-modal" class="w-8 h-8 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100 cursor-pointer shrink-0">

@@ -190,7 +190,6 @@ export function attachNotificationsEvents(navigate) {
       if (showingRecycleBin) {
         rbHeaderMount.innerHTML = renderRecycleBinHeader({
           title: 'Recycle Bin',
-          subtitle: 'Restore deleted notifications or permanently remove them from your personal inbox.',
           backButtonId: 'btn-notif-rb-back',
           backLabel: 'Back to Notifications',
           countText: `${trashedNotifications.length} deleted notification(s)`
@@ -333,9 +332,7 @@ export function attachNotificationsEvents(navigate) {
             const isSel = selectedIds.has(n.id);
             return `
               <div class="notif-trash-row relative flex items-start gap-2.5 p-3 rounded-xl bg-white border ${isSel ? 'border-blue-500 bg-blue-50/30 ring-2 ring-blue-500/20' : 'border-slate-200/80'} transition-all cursor-pointer select-none min-w-0" data-id="${escNotif(n.id)}">
-                <div class="w-8 h-8 rounded-lg ${isSel ? 'bg-blue-600 text-white' : 'bg-red-50 text-red-600 border border-red-100'} flex items-center justify-center shrink-0">
-                  ${isSel ? `<span class="material-symbols-outlined text-[16px]">check</span>` : renderRecycleBinIcon('w-4 h-4', 'text-red-600')}
-                </div>
+                ${isSel ? `<div class="w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center shrink-0 mt-0.5"><span class="material-symbols-outlined text-[14px]">check</span></div>` : ''}
                 <div class="flex flex-col flex-1 min-w-0">
                   <div class="flex items-baseline justify-between gap-2 min-w-0">
                     <h3 class="text-xs font-bold text-slate-900 min-w-0" style="overflow-wrap:anywhere;">${escNotif(n.title || 'Notification')}</h3>

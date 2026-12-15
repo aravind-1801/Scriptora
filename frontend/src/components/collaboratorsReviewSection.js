@@ -1006,7 +1006,6 @@ export async function mountCollaboratorsReviewSection({
               <div id="cr-hist-recycle-bin" class="flex flex-col gap-3 min-w-0">
                 ${renderRecycleBinHeader({
                   title: 'Recycle Bin',
-                  subtitle: 'Deleted revisions are hidden only from your personal History view. Other collaborators can still see them.',
                   backButtonId: 'cr-hist-rb-back',
                   backLabel: 'Back to History',
                   countText: `${items.length} deleted revision(s)`
@@ -1020,9 +1019,7 @@ export async function mountCollaboratorsReviewSection({
                   return `
                   <article class="cr-hist-rb-card select-none rounded-xl border p-3 flex flex-col gap-2.5 transition-colors cursor-pointer min-w-0 ${isSel ? 'border-blue-500 bg-blue-50/40 ring-2 ring-blue-500/20' : 'border-slate-200/80 bg-white hover:bg-slate-50/60'}" data-rb-rev="${esc(it.revision)}">
                     <div class="flex items-start gap-2.5 min-w-0">
-                      <div class="w-8 h-8 rounded-lg ${isSel ? 'bg-blue-600 text-white' : 'bg-red-50 text-red-600 border border-red-100'} flex items-center justify-center shrink-0">
-                        ${isSel ? `<span class="material-symbols-outlined text-[16px]">check</span>` : renderRecycleBinIcon('w-4 h-4', 'text-red-600')}
-                      </div>
+                      ${isSel ? `<div class="w-6 h-6 rounded-full bg-blue-600 text-white flex items-center justify-center shrink-0 mt-0.5"><span class="material-symbols-outlined text-[14px]">check</span></div>` : ''}
                       <div class="flex-1 min-w-0">
                         <div class="flex items-center gap-1.5 flex-wrap min-w-0">
                           <span class="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-bold shrink-0">Revision ${esc(it.revision)}</span>
