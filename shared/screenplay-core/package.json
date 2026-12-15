@@ -1,0 +1,16 @@
+{
+  "name": "@scriptora/screenplay-core",
+  "version": "1.0.4",
+  "private": true,
+  "type": "module",
+  "description": "Pure environment-independent screenplay parser, P2 rules, analytics, and production extractor shared between SCRIPTORA frontend and backend.",
+  "exports": {
+    "./p2Rules": "./src/p2Rules.js",
+    "./screenplayParser": "./src/screenplayParser.js",
+    "./screenplayAnalytics": "./src/screenplayAnalytics.js",
+    "./productionExtractor": "./src/productionExtractor.js",
+    "./screenplayQa": "./src/screenplayQa.js",
+    "./advancedIntelligence": "./src/advancedIntelligence.js",
+    "./screenplayPdfStructurer": "./src/screenplayPdfStructurer.js"
+  }
+}

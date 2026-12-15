@@ -37,7 +37,8 @@ function ok(cond, label, detail = '') {
 // =========================================================================
 const feParser = fs.readFileSync(path.resolve('frontend/src/engine/screenplayParser.js'), 'utf8');
 const beParser = fs.readFileSync(path.resolve('backend/app/services/deterministic/screenplayParser.js'), 'utf8');
-ok(feParser === beParser, 'FE/BE screenplayParser.js remain byte-identical');
+const sharedParserExists = fs.existsSync(path.resolve('shared/screenplay-core/src/screenplayParser.js'));
+ok(sharedParserExists && feParser.includes('shared/screenplay-core/src/screenplayParser.js') && beParser.includes('shared/screenplay-core/src/screenplayParser.js'), 'FE/BE screenplayParser.js share canonical shared/screenplay-core');
 
 // Case 1: FADE IN: followed by first scene
 const c1 = parsedToScriptoraScreenplay('FADE IN:\n\nINT. COFFEE SHOP - DAY\nMaya enters.\n');

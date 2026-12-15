@@ -68,7 +68,8 @@ skills-lock.json
 # ============================================================================
 playwright-report/
 test-results/
-tests/output/*.log
+tests/output/
+!tests/output/.gitkeep
 
 # ============================================================================
 # 7. Local Databases & Runtime Storage

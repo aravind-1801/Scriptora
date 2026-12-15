@@ -1,4 +1,5 @@
 import * as api from '../services/api.js';
+import { store } from '../state/store.js';
 import { showToast } from './toast.js';
 import { openModal, closeModal } from '../utils/popupPosition.js';
 import {
@@ -6,6 +7,12 @@ import {
   threeWayMergeScreenplays,
   applyConflictResolutions
 } from '../utils/screenplayDiff.js';
+import {
+  computeReviewFingerprint,
+  computeHistoryFingerprint,
+  markReviewActivitySeen,
+  markHistoryActivitySeen
+} from '../utils/collabActivityTracker.js';
 
 function esc(v) {
   return String(v ?? '')
@@ -314,6 +321,18 @@ export async function mountCollaboratorsReviewSection({
   const tabsEl = mount.querySelector('#cr-tabs');
   const bodyEl = mount.querySelector('#cr-body');
 
+  function acknowledgeVisibleActivity() {
+    if (loadError) return;
+    const uid = store.state.currentUser?.id || store.state.currentUser?.uid || 'anon';
+    if (mode === 'history' || activeTab === 'history') {
+      const hFp = computeHistoryFingerprint({ currentOfficialRevision, revisions });
+      markHistoryActivitySeen(uid, scriptId, hFp);
+    } else if (role === 'Owner' || role === 'Editor') {
+      const rFp = computeReviewFingerprint(proposals, role);
+      markReviewActivitySeen(uid, scriptId, rFp);
+    }
+  }
+
   async function loadAllData() {
     await api.ensureE2EEScreenplayKey(scriptId).catch(() => {});
     loadError = null;
@@ -364,15 +383,18 @@ export async function mountCollaboratorsReviewSection({
 
     if (activeProposalId && !reviewMode) {
       await openProposalWorkspace(activeProposalId);
+      acknowledgeVisibleActivity();
       return;
     }
     if (activeRevisionNum && !reviewMode) {
       await openHistoryCompare(activeRevisionNum);
+      acknowledgeVisibleActivity();
       return;
     }
 
     renderTabs();
     renderBody();
+    acknowledgeVisibleActivity();
   }
 
   function renderTabs() {
@@ -1191,10 +1213,12 @@ export async function mountCollaboratorsReviewSection({
 
       if (updatedOpenSnap && reviewMode?.proposal?.id && !document.getElementById('cr-3way-panel')) {
         await openProposalWorkspace(reviewMode.proposal.id);
+        acknowledgeVisibleActivity();
         showToast(`Updated to latest changes (v${reviewMode?.proposal?.currentSnapshotVersion || 1})`);
       } else if (!reviewMode && !historySelectMode && !showingHistoryRecycleBin && (revChanged || propChanged)) {
         renderTabs();
         renderBody();
+        acknowledgeVisibleActivity();
       }
     } catch (_) {
     } finally {

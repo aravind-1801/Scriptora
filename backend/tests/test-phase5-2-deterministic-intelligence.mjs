@@ -110,9 +110,12 @@ async function runTests() {
   const frontendEngDir = path.join(ROOT, 'frontend', 'src', 'engine');
   const engineFiles = ['p2Rules.js', 'screenplayParser.js', 'screenplayAnalytics.js', 'productionExtractor.js', 'screenplayQa.js'];
   for (const f of engineFiles) {
+    const beText = fs.readFileSync(path.join(backendDetDir, f), 'utf8');
+    const feText = fs.readFileSync(path.join(frontendEngDir, f), 'utf8');
+    const sharedExists = fs.existsSync(path.resolve(backendDetDir, `../../../../shared/screenplay-core/src/${f}`));
     assert(
-      sha256(path.join(backendDetDir, f)) === sha256(path.join(frontendEngDir, f)),
-      `Frontend/Backend ESM engine byte-identical (${f})`
+      sharedExists && beText.includes(`shared/screenplay-core/src/${f}`) && feText.includes(`shared/screenplay-core/src/${f}`),
+      `Frontend/Backend ESM engine share canonical screenplay-core (${f})`
     );
   }
 

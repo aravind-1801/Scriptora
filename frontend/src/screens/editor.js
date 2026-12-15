@@ -10,6 +10,12 @@ import { openModal, closeModal } from '../utils/popupPosition.js';
 import { openReviewPopup, openHistoryPopup } from '../components/collaboratorsReviewSection.js';
 import { applyConflictResolutions } from '../utils/screenplayDiff.js';
 import {
+  getActiveCollaborators,
+  computeReviewFingerprint,
+  computeHistoryFingerprint,
+  evaluateActivityIndicators
+} from '../utils/collabActivityTracker.js';
+import {
   isValidCharacterName,
   cleanCharacterName,
   sanitizeCharacterList,
@@ -255,8 +261,9 @@ export function renderEditorScreen(scriptId, targetScene = null) {
             </div>
 
             <!-- Master Toolbar Visibility Toggle [⋮] -->
-            <button id="btn-toggle-editor-toolbar" class="w-7 h-7 flex items-center justify-center ${editorToolbarExpanded ? 'text-blue-600 bg-blue-50 border-blue-200/90' : 'text-slate-600 hover:text-slate-900 bg-slate-50 border-slate-200 hover:bg-slate-100'} rounded-lg border active:scale-95 transition-all shrink-0" title="${editorToolbarExpanded ? 'Collapse Editor Toolbars (Writing Mode)' : 'Expand Editor Toolbars (Tools & Formatting)'}" aria-label="Toggle Editor Toolbars">
+            <button id="btn-toggle-editor-toolbar" class="relative w-7 h-7 flex items-center justify-center ${editorToolbarExpanded ? 'text-blue-600 bg-blue-50 border-blue-200/90' : 'text-slate-600 hover:text-slate-900 bg-slate-50 border-slate-200 hover:bg-slate-100'} rounded-lg border active:scale-95 transition-all shrink-0" title="${editorToolbarExpanded ? 'Collapse Editor Toolbars (Writing Mode)' : 'Expand Editor Toolbars (Tools & Formatting)'}" aria-label="Toggle Editor Toolbars">
               <span class="material-symbols-outlined text-[18px]">more_vert</span>
+              <span id="editor-toolbar-activity-dot" class="hidden absolute -top-0.5 -right-0.5 w-[7px] h-[7px] rounded-full bg-blue-600 ring-2 ring-white pointer-events-none" aria-hidden="true"></span>
             </button>
 
             <!-- Collaborate Link -->
@@ -278,14 +285,16 @@ export function renderEditorScreen(scriptId, targetScene = null) {
               <span class="material-symbols-outlined text-[17px]">settings</span>
             </button>
 
-          <!-- Review & History -->
-          <button id="btn-editor-review" class="h-7 flex items-center gap-1 px-2.5 rounded-lg bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-100 active:scale-95 transition-all shrink-0" title="Review Proposals &amp; Working Drafts">
+          <!-- Review & History (hidden by default until active collaborator membership is confirmed) -->
+          <button id="btn-editor-review" class="hidden relative h-7 flex items-center gap-1 px-2.5 rounded-lg bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-100 active:scale-95 transition-all shrink-0" title="Review Proposals &amp; Working Drafts" aria-label="Review Proposals and Working Drafts">
             <span class="material-symbols-outlined text-[15px] text-blue-600">rate_review</span>
             <span>Review</span>
+            <span id="editor-review-activity-dot" class="hidden absolute -top-0.5 -right-0.5 w-[6px] h-[6px] rounded-full bg-blue-600 ring-2 ring-white pointer-events-none" aria-hidden="true"></span>
           </button>
-          <button id="btn-editor-history" class="h-7 flex items-center gap-1 px-2.5 rounded-lg bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-100 active:scale-95 transition-all shrink-0" title="Official Revision History">
+          <button id="btn-editor-history" class="hidden relative h-7 flex items-center gap-1 px-2.5 rounded-lg bg-white text-slate-700 font-caption text-xs border border-slate-200 hover:bg-slate-100 active:scale-95 transition-all shrink-0" title="Official Revision History" aria-label="Official Revision History">
             <span class="material-symbols-outlined text-[15px] text-blue-600">history</span>
             <span>History</span>
+            <span id="editor-history-activity-dot" class="hidden absolute -top-0.5 -right-0.5 w-[6px] h-[6px] rounded-full bg-blue-600 ring-2 ring-white pointer-events-none" aria-hidden="true"></span>
           </button>
 
           <!-- Diagnostics Drawer Toggle -->
@@ -1254,6 +1263,7 @@ export async function attachEditorEvents(scriptId, navigate) {
   if (editorHistoryBtn) {
     editorHistoryBtn.onclick = () => openHistoryPopup({ scriptId, activeScript: resolveEditorScriptObj(), navigate });
   }
+  setupEditorCollabIndicators(scriptId);
 
   // 2. Ensure E2EE key unwrapped on this device before loading screenplay
   const e2eeKeyState = await api.ensureE2EEScreenplayKey(scriptId, store.state.currentUser).catch(() => ({ enabled: false, hasKey: false }));
@@ -1446,6 +1456,10 @@ export async function attachEditorEvents(scriptId, navigate) {
 
   window.__scriptoraEditorCleanup = () => {
     window.removeEventListener('keydown', handleGlobalKeydown);
+    if (typeof window.__scriptoraStopCollabPoll === 'function') {
+      window.__scriptoraStopCollabPoll();
+      window.__scriptoraStopCollabPoll = null;
+    }
     if (editorResizeHandler) {
       window.removeEventListener('resize', editorResizeHandler);
       editorResizeHandler = null;
@@ -1632,11 +1646,13 @@ function setupToolbarCollapseToggle() {
 
       if (editorToolbarExpanded) {
         if (collapsibleArea) collapsibleArea.classList.remove('hidden');
-        toggleBtn.className = 'w-7 h-7 flex items-center justify-center text-blue-600 bg-blue-50 border-blue-200/90 rounded-lg border active:scale-95 transition-all shadow-2xs shrink-0';
+        toggleBtn.classList.remove('text-slate-600', 'hover:text-slate-900', 'bg-slate-50', 'bg-white', 'border-slate-200', 'hover:bg-slate-100', 'hover:bg-slate-50');
+        toggleBtn.classList.add('text-blue-600', 'bg-blue-50', 'border-blue-200/90', 'shadow-2xs');
         toggleBtn.title = 'Collapse Editor Toolbars (Writing Mode)';
       } else {
         if (collapsibleArea) collapsibleArea.classList.add('hidden');
-        toggleBtn.className = 'w-7 h-7 flex items-center justify-center text-slate-600 hover:text-slate-900 bg-white border-slate-200 hover:bg-slate-50 rounded-lg border active:scale-95 transition-all shadow-2xs shrink-0';
+        toggleBtn.classList.remove('text-blue-600', 'bg-blue-50', 'border-blue-200/90');
+        toggleBtn.classList.add('text-slate-600', 'hover:text-slate-900', 'bg-slate-50', 'border-slate-200', 'hover:bg-slate-100', 'shadow-2xs');
         toggleBtn.title = 'Expand Editor Toolbars (Tools & Formatting)';
       }
 
@@ -1644,6 +1660,142 @@ function setupToolbarCollapseToggle() {
       updateEditorHeaderOffset();
     };
   }
+}
+
+async function setupEditorCollabIndicators(scriptId) {
+  if (typeof window.__scriptoraStopCollabPoll === 'function') {
+    window.__scriptoraStopCollabPoll();
+    window.__scriptoraStopCollabPoll = null;
+  }
+
+  const reviewBtn = document.getElementById('btn-editor-review');
+  const historyBtn = document.getElementById('btn-editor-history');
+  const toggleBtn = document.getElementById('btn-toggle-editor-toolbar');
+  const reviewDot = document.getElementById('editor-review-activity-dot');
+  const historyDot = document.getElementById('editor-history-activity-dot');
+  const threeDot = document.getElementById('editor-toolbar-activity-dot');
+
+  const applyDotState = ({ showReviewDot = false, showHistoryDot = false, showThreeDot = false, hasCollaborators = false } = {}) => {
+    if (reviewBtn) {
+      reviewBtn.classList.toggle('hidden', !hasCollaborators);
+      reviewBtn.setAttribute('aria-label', showReviewDot ? 'Review Proposals and Working Drafts (new activity)' : 'Review Proposals and Working Drafts');
+    }
+    if (historyBtn) {
+      historyBtn.classList.toggle('hidden', !hasCollaborators);
+      historyBtn.setAttribute('aria-label', showHistoryDot ? 'Official Revision History (new activity)' : 'Official Revision History');
+    }
+    if (reviewDot) reviewDot.classList.toggle('hidden', !(hasCollaborators && showReviewDot));
+    if (historyDot) historyDot.classList.toggle('hidden', !(hasCollaborators && showHistoryDot));
+    if (threeDot) threeDot.classList.toggle('hidden', !(hasCollaborators && showThreeDot));
+    if (toggleBtn) {
+      toggleBtn.setAttribute('aria-label', (hasCollaborators && showThreeDot) ? 'Toggle Editor Toolbars (new collaboration activity)' : 'Toggle Editor Toolbars');
+    }
+  };
+
+  applyDotState({ hasCollaborators: false });
+  if (!scriptId || isLocalMode()) return;
+
+  const uid = store.state.currentUser?.id || store.state.currentUser?.uid || 'anon';
+  const cacheKey = `scriptora_collab_cache:${uid}:${scriptId}`;
+  let hasCollaborators = false;
+  try {
+    const collabRes = await api.getCollaborators(scriptId);
+    const collabList = Array.isArray(collabRes) ? collabRes : (collabRes?.collaborators || []);
+    const active = getActiveCollaborators(collabList);
+    hasCollaborators = active.length > 0;
+    try { localStorage.setItem(cacheKey, JSON.stringify({ count: active.length, ts: Date.now() })); } catch (_) {}
+  } catch (_) {
+    try {
+      const cached = JSON.parse(localStorage.getItem(cacheKey) || 'null');
+      hasCollaborators = Number(cached?.count || 0) > 0;
+    } catch (_) {
+      hasCollaborators = false;
+    }
+  }
+
+  if (currentEditorScriptId !== scriptId) return;
+  applyDotState({ hasCollaborators });
+  if (!hasCollaborators) return;
+
+  let stopped = false;
+  let pollInFlight = false;
+  let lastReviewFp = null;
+  let lastHistoryFp = null;
+
+  async function refreshIndicators() {
+    if (stopped || pollInFlight || currentEditorScriptId !== scriptId) return;
+    if (!document.getElementById('btn-toggle-editor-toolbar')) {
+      stop();
+      return;
+    }
+    pollInFlight = true;
+    try {
+      const revRes = await api.getOfficialRevisions(scriptId).catch(() => null);
+      if (stopped || currentEditorScriptId !== scriptId) return;
+      const role = revRes?.role || 'Viewer';
+      if (revRes && !revRes.error) {
+        lastHistoryFp = computeHistoryFingerprint(revRes);
+      }
+
+      if (role === 'Owner' || role === 'Editor') {
+        const propRes = await api.getProposals(scriptId).catch(() => null);
+        if (stopped || currentEditorScriptId !== scriptId) return;
+        if (propRes && !propRes.error && Array.isArray(propRes.proposals)) {
+          lastReviewFp = computeReviewFingerprint(propRes.proposals, propRes.role || role);
+        }
+      } else {
+        lastReviewFp = 'no-access';
+      }
+
+      const state = evaluateActivityIndicators({
+        userId: uid,
+        scriptId,
+        reviewFingerprint: lastReviewFp,
+        historyFingerprint: lastHistoryFp,
+        hasCollaborators: true
+      });
+      applyDotState({ ...state, hasCollaborators: true });
+    } catch (_) {
+    } finally {
+      pollInFlight = false;
+    }
+  }
+
+  const onVisibleOrOnline = () => {
+    if (!document.hidden) refreshIndicators();
+  };
+  const onSeenEvent = (e) => {
+    if (e?.detail?.scriptId !== scriptId) return;
+    const state = evaluateActivityIndicators({
+      userId: uid,
+      scriptId,
+      reviewFingerprint: lastReviewFp,
+      historyFingerprint: lastHistoryFp,
+      hasCollaborators: true
+    });
+    applyDotState({ ...state, hasCollaborators: true });
+  };
+
+  const timer = setInterval(() => {
+    if (!document.hidden) refreshIndicators();
+  }, 2500);
+
+  document.addEventListener('visibilitychange', onVisibleOrOnline);
+  window.addEventListener('focus', onVisibleOrOnline);
+  window.addEventListener('online', onVisibleOrOnline);
+  window.addEventListener('scriptora:collab-activity-seen', onSeenEvent);
+
+  function stop() {
+    stopped = true;
+    clearInterval(timer);
+    document.removeEventListener('visibilitychange', onVisibleOrOnline);
+    window.removeEventListener('focus', onVisibleOrOnline);
+    window.removeEventListener('online', onVisibleOrOnline);
+    window.removeEventListener('scriptora:collab-activity-seen', onSeenEvent);
+  }
+
+  window.__scriptoraStopCollabPoll = stop;
+  await refreshIndicators();
 }
 
 // =========================================================================

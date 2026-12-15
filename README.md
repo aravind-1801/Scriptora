@@ -1,150 +1,95 @@
 # SCRIPTORA
 
-**Screenplay Development & Pre-production Platform**
+**Screenplay Studio, Collaboration Platform & Pre-Production Workspace**
 
-SCRIPTORA is a web-based application for screenplay development and production preparation. It combines a dedicated screenplay editor with tools for narrative analysis, pre-production management and storyboard development.
+SCRIPTORA is a mobile-first, offline-capable screenplay writing and pre-production web application. It combines an A4-paginated screenplay editor with deterministic narrative intelligence, end-to-end encrypted (E2EE) collaboration, proposal review & official revision history, production breakdown/scheduling, and storyboard studio workflows.
 
 ---
 
-## Overview
+## Core Capabilities
 
-SCRIPTORA provides an integrated environment for managing key stages of the screenwriting workflow, from drafting and screenplay analysis to visual development and production planning.
+- **Screenplay Editor:** A4-paginated writing surface, Fountain/FDX import and PDF export, scene navigation, undo/redo, live diagnostics, title page support, and local-first IndexedDB autosave with automatic cloud sync.
+- **Collaboration, Review & Official History:** Role-based access (`Owner`, `Editor`, `Viewer`, `Script Doctor`, `Producer`), automatic Editor pending proposals, Owner 3-way conflict resolution, official revision timeline with rollback and personal Recycle Bins, and real-time activity indicators.
+- **End-to-End Encryption (E2EE):** Client-side AES-GCM-256 screenplay encryption with ECDH P-256 key wrapping, ciphertext-only server storage, and strict Owner-only export enforcement.
+- **Deterministic Narrative Intelligence:** Rule-based screenplay parsing (`P2` formatting rules), structural telemetry, pacing/dialogue/character analytics, continuity checks, and grounded screenplay Q&A.
+- **Pre-Production & Storyboard Studio:** Script breakdown, shooting schedules, call sheets, dialogue sides, beat planning / index cards, and storyboard prompt/shot management.
+- **Light & Dark Themes:** Reference-accurate dark mode and light mode while preserving the white A4 screenplay document canvas.
 
-## Core Modules
+---
 
-| Module | Description |
+## Technology Stack
+
+| Layer | Implementation |
 |---|---|
-| **Screenplay Editor** | Screenplay authoring, formatting, pagination and project management. |
-| **Narrative Intelligence** | Tools for examining screenplay structure, scenes, characters, dialogue and pacing. |
-| **Pre-production** | Screenplay-related production documentation and planning workflows. |
-| **Storyboard Studio** | Visual shot development and storyboard organization. |
+| **Frontend** | Vanilla JavaScript (ES Modules), Vite 5.4+, Tailwind CSS utilities, custom CSS tokens |
+| **Backend** | Node.js (>= 20) native `node:http` REST API (ES Modules) |
+| **Database & Storage** | PostgreSQL (`pg`) + Supabase Storage shard persistence, IndexedDB offline-first cache |
+| **Authentication** | JWT HS256 + Firebase Auth (Email, Google OAuth, Phone OTP) |
+| **Shared Core** | Pure JavaScript ES modules (`shared/screenplay-core`) for parsing, analytics, and extraction |
+| **Frontend Hosting** | GitHub Pages (`frontend/dist`) |
+| **Backend Hosting** | Render (`backend` service root) |
 
-## Application
-
-<!-- Insert verified application screenshots -->
-
-## Technology
-
-| Layer | Stack |
-|---|---|
-| Frontend | React, Vite |
-| Backend | Python, FastAPI |
-| Authentication & Database | Firebase |
-| Object Storage | Supabase Storage |
-| Frontend Hosting | GitHub Pages |
-| Backend Hosting | Render |
-
-## System Architecture
-
-```text
-                    SCRIPTORA
-                        |
-              +---------+---------+
-              |                   |
-          Web Client          API Server
-         React / Vite         FastAPI
-              |                   |
-              +---------+---------+
-                        |
-             +----------+----------+
-             |          |          |
-          Firebase   Supabase   External
-          Services   Storage    Services
-```
+---
 
 ## Repository Structure
 
 ```text
 SCRIPTORA/
-├── frontend/                   # Web application
-├── backend/                    # API and server-side logic
-├── docs/                       # Project documentation
-│   └── ml/
-│       └── phase_3/
-├── scriptora_dataset/          # Local ML datasets (Git-ignored)
-├── .gitignore
-└── README.md
+├── frontend/               # Vite + Vanilla JS ES module client application
+├── backend/                # Node.js native HTTP API server, services & persistence
+├── shared/screenplay-core/ # Shared pure-JS screenplay parser, rules, analytics & extractor
+├── tests/                  # Unit, integration, E2E, and visual/responsive test suites
+├── docs/                   # Architecture, development, deployment & ML documentation
+├── .github/workflows/      # GitHub Pages build & deployment workflow
+├── package.json            # Root workspace scripts
+├── render.yaml             # Render backend service configuration
+└── vercel.json             # Optional Vercel static frontend configuration
 ```
 
-## Installation
-
-### Requirements
-
-- Git
-- Node.js and npm
-- Python 3.11
-
-### Clone
-
-```bash
-git clone https://github.com/aravind-1801/Scriptora.git
-cd Scriptora
-```
-
-### Frontend Setup
-
-```bash
-cd frontend
-npm install
-npm run dev
-```
-
-Configure the required variables using the provided `.env.example`.
-
-### Backend Setup
-
-```bash
-cd backend
-python -m venv .venv
-```
-
-Activate the virtual environment.
-
-**Windows**
-```powershell
-.venv\Scripts\activate
-```
-
-**Linux / macOS**
-```bash
-source .venv/bin/activate
-```
-
-Install dependencies:
-
-```bash
-pip install -r requirements.txt
-```
-
-Configure the backend environment using its `.env.example` file. Start the API using the configured backend entry point.
-
-## Development Status
-
-SCRIPTORA is under active development.
-
-| Component | Status |
-|---|---|
-| Screenplay Editor | Available |
-| Narrative Intelligence | Available; ongoing development |
-| Pre-production | Available |
-| Storyboard Studio | Ongoing development |
-| AI Assistant | Planned |
-| Real-time Collaboration | Planned |
-
-## Machine Learning
-
-The project includes a dedicated research track focused on screenplay understanding and narrative intelligence.
-
-Dataset engineering and validation have been completed. Baseline model development and evaluation are the next stage.
-
-Research documentation is maintained in [`docs/ml/phase_3/`](docs/ml/phase_3/).
-
-Datasets are maintained separately and excluded from the public repository. Their individual licensing and usage restrictions apply.
-
-## License
-
-See [LICENSE](LICENSE) for the software license. Third-party datasets, models and services remain subject to their respective terms.
+See [docs/architecture/repository-structure.md](docs/architecture/repository-structure.md) for the detailed directory layout and module boundaries.
 
 ---
 
-**Source Code:** [github.com/aravind-1801/Scriptora](https://github.com/aravind-1801/Scriptora)
+## Quick Start
+
+### 1. Install Dependencies
+
+```bash
+npm --prefix frontend install
+npm --prefix backend install
+```
+
+### 2. Configure Environment Variables
+
+Copy `.env.example`, `frontend/.env.example`, and `backend/.env.example` to their `.env` counterparts and populate your local values. Never commit `.env` or secret files.
+
+### 3. Run Locally
+
+```bash
+# Start Backend API (default http://localhost:8000)
+npm run dev:backend
+
+# Start Frontend Dev Server (default http://localhost:3000, proxies /api -> localhost:8000)
+npm run dev:frontend
+```
+
+### 4. Build & Test
+
+```bash
+# Production frontend build (outputs to frontend/dist)
+npm run build
+
+# Backend test suite
+npm test
+```
+
+---
+
+## Documentation
+
+- [System Overview](docs/architecture/system-overview.md)
+- [Repository Structure](docs/architecture/repository-structure.md)
+- [Developer Getting Started](docs/development/getting-started.md)
+- [Deployment Guide](docs/deployment/deployment-guide.md)
+- [Frontend README](frontend/README.md)
+- [Backend README](backend/README.md)
