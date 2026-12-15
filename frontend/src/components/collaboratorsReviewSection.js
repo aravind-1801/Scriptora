@@ -1183,8 +1183,8 @@ export async function mountCollaboratorsReviewSection({
           </div>
         </div>
       ` : `
-        <div class="flex flex-wrap items-center justify-between gap-2 min-w-0">
-          <span class="text-[11px] text-slate-500 min-w-0" style="overflow-wrap:anywhere;">Tap a revision to inspect · Long-press to select</span>
+        <div class="flex flex-nowrap items-center justify-between gap-2 min-w-0">
+          <span class="text-[11px] text-slate-500 flex-1 min-w-0 leading-snug" style="overflow-wrap:anywhere;">Tap a revision to inspect · Long-press to select</span>
           <button type="button" id="cr-hist-trash-btn" class="h-8 px-2.5 rounded-full border border-slate-200 bg-white hover:bg-rose-50/70 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer shrink-0">
             ${renderRecycleBinIcon('w-4 h-4', 'text-red-600')}
             ${historyTrashCount > 0 ? `<span class="px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold leading-none">${historyTrashCount}</span>` : ''}

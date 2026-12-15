@@ -155,12 +155,12 @@ export function renderRecycleBinHeader({
           ${safeCount ? `<span class="text-[11px] font-medium text-slate-500">${safeCount}</span>` : ''}
         </div>
       ` : ''}
-      <div class="flex items-start gap-2.5 min-w-0">
+      <div class="flex ${safeSub ? 'items-start' : 'items-center'} gap-2.5 min-w-0">
         <div class="w-9 h-9 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0 border border-red-100">
           ${renderRecycleBinIcon('w-5 h-5', 'text-red-600')}
         </div>
         <div class="flex flex-col min-w-0 flex-1">
-          <h2 class="font-bold text-base text-slate-900 leading-snug" style="overflow-wrap:anywhere;">${safeTitle}</h2>
+          <h2 class="font-bold text-base text-slate-900 ${safeSub ? 'leading-snug' : 'leading-tight'}" style="overflow-wrap:anywhere;">${safeTitle}</h2>
           ${safeSub ? `<p class="text-xs text-slate-500 mt-0.5 leading-relaxed" style="overflow-wrap:anywhere;">${safeSub}</p>` : ''}
         </div>
       </div>
