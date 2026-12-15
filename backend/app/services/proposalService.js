@@ -380,7 +380,7 @@ function computeSnapshotContentKey(compliance) {
   return `plain:${computeScreenplayHashSync(compliance.payload || {})}`;
 }
 
-function upsertOwnerPendingNotification(scriptId, proposal, actorUser) {
+async function upsertOwnerPendingNotification(scriptId, proposal, actorUser) {
   const script = db.scripts.find(s => s.id === scriptId);
   const uid = actorUser?.id || actorUser?.uid;
   if (!script?.ownerId || script.ownerId === uid) return;
@@ -405,7 +405,7 @@ function upsertOwnerPendingNotification(scriptId, proposal, actorUser) {
     existing.createdAt = nowIso;
     existing.timestamp = 'Just now';
     existing.route = route;
-    persistNotificationsState(script.ownerId);
+    await persistNotificationsState(script.ownerId, { throwOnError: true });
     return;
   }
   addNotificationForUser(script.ownerId, {
@@ -418,6 +418,7 @@ function upsertOwnerPendingNotification(scriptId, proposal, actorUser) {
     actorId: uid,
     route
   });
+  await persistNotificationsState(script.ownerId, { throwOnError: true });
 }
 
 /**
@@ -498,10 +499,10 @@ export async function saveAutoPendingProposal(scriptId, user, data = {}) {
     if (data.changeSummary !== undefined) active.changeSummary = sanitizeChangeSummary(data.changeSummary);
     active.updatedAt = nowIso;
 
-    upsertOwnerPendingNotification(scriptId, active, user);
+    await persistScriptState(scriptId, { throwOnError: true });
+    await upsertOwnerPendingNotification(scriptId, active, user);
     const result = { proposal: stripProposalForList(active), snapshotVersion: nextVer, idempotentReplay: false };
     recordProcessedProposalOp(scriptId, opId, result);
-    await persistScriptState(scriptId, { throwOnError: true });
     return result;
   }
 
@@ -549,10 +550,10 @@ export async function saveAutoPendingProposal(scriptId, user, data = {}) {
     updatedAt: nowIso
   };
   list.unshift(proposal);
-  upsertOwnerPendingNotification(scriptId, proposal, user);
+  await persistScriptState(scriptId, { throwOnError: true });
+  await upsertOwnerPendingNotification(scriptId, proposal, user);
   const result = { proposal: stripProposalForList(proposal), snapshotVersion: 1, created: true, idempotentReplay: false };
   recordProcessedProposalOp(scriptId, opId, result);
-  await persistScriptState(scriptId, { throwOnError: true });
   return result;
 }
 

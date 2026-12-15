@@ -1215,6 +1215,14 @@ export async function attachEditorEvents(scriptId, navigate) {
   }
 
   // 1. Back button (Uses Hierarchical Stack: closes subview/tab first, only leaves at root)
+  const onSyncResolved = (ev) => {
+    const det = ev?.detail || {};
+    if (det.scriptId === scriptId && !hasUnsavedChanges) {
+      updateSaveStatus(det.isProposalPending ? 'Saved · Awaiting Owner Review' : 'Saved');
+    }
+  };
+  window.addEventListener('scriptora:sync-resolved', onSyncResolved);
+
   const backBtn = document.getElementById('editor-back-btn');
   if (backBtn) {
     backBtn.onclick = (e) => {

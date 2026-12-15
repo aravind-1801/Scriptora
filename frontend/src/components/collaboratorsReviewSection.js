@@ -276,6 +276,7 @@ export async function mountCollaboratorsReviewSection({
   let activeRevisionNum = mode === 'review' ? null : (deepRevision ? Number(deepRevision) : null);
   let selectedSceneKey = null;
   let reviewMode = null; // null | { kind: 'proposal', proposal, baseSp, propSp, diff } | { kind: 'history', revA, revB, spA, spB, diff }
+  let loadError = null;
 
   if (embeddedInPopup) {
     mount.innerHTML = `
@@ -311,13 +312,14 @@ export async function mountCollaboratorsReviewSection({
 
   async function loadAllData() {
     await api.ensureE2EEScreenplayKey(scriptId).catch(() => {});
+    loadError = null;
     try {
       const revRes = await api.getOfficialRevisions(scriptId);
       role = revRes?.role || role;
       currentOfficialRevision = revRes?.currentOfficialRevision || 1;
       revisions = Array.isArray(revRes?.revisions) ? revRes.revisions : [];
     } catch (err) {
-      revisions = [];
+      loadError = err?.message || 'Unable to reach server for revision history.';
     }
 
     if (role === 'Owner' || role === 'Editor') {
@@ -326,8 +328,8 @@ export async function mountCollaboratorsReviewSection({
         role = propRes?.role || role;
         currentOfficialRevision = propRes?.currentOfficialRevision || currentOfficialRevision;
         proposals = Array.isArray(propRes?.proposals) ? propRes.proposals : [];
-      } catch {
-        proposals = [];
+      } catch (err) {
+        if (!loadError) loadError = err?.message || 'Unable to reach server for proposals.';
       }
     } else {
       proposals = [];
@@ -820,6 +822,9 @@ export async function mountCollaboratorsReviewSection({
 
   function renderBody() {
     if (!bodyEl) return;
+    const errBanner = loadError
+      ? `<div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 flex items-center justify-between gap-2"><span>Unable to reach server (${esc(loadError)}) — showing last synced data.</span></div>`
+      : '';
 
     if (activeTab === 'restricted' || (mode === 'review' && role !== 'Owner' && role !== 'Editor')) {
       bodyEl.innerHTML = `<div class="p-6 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-slate-200/70">Proposal review and working drafts are available only to the Screenplay Owner and assigned Editors. Use <strong>History</strong> to inspect official revisions.</div>`;

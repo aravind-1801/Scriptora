@@ -160,6 +160,25 @@ export function getNotificationsForUser(user) {
   return db.notificationsByUser[user.id];
 }
 
+export async function addNotificationAndPersist(userId, notification) {
+  if (!userId || !notification) return null;
+  if (!db.notificationsByUser) db.notificationsByUser = {};
+  if (!db.notificationsByUser[userId]) {
+    db.notificationsByUser[userId] = [];
+  }
+  const entry = {
+    id: notification.id || `notif-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    userId,
+    read: false,
+    timestamp: 'Just now',
+    createdAt: new Date().toISOString(),
+    ...notification
+  };
+  db.notificationsByUser[userId].unshift(entry);
+  await persistNotificationsState(userId, { throwOnError: true });
+  return entry;
+}
+
 export function addNotificationForUser(userId, notification) {
   if (!userId || !notification) return null;
   if (!db.notificationsByUser) db.notificationsByUser = {};
@@ -243,7 +262,16 @@ export function persistScriptState(scriptId, { throwOnError = false } = {}) {
     };
 
     try {
-      await saveShard('scripts', scriptId, payload, script.ownerId || null);
+      const saved = await saveShard('scripts', scriptId, payload, script.ownerId || null);
+      if (!saved) {
+        const isIntentionalTestMemory = process.env.NODE_ENV === 'test' && process.env.ENABLE_CLOUD_DB !== 'true';
+        if (isIntentionalTestMemory) return true;
+        const err = new Error('Durable persistence unavailable: script state was not saved to cloud storage.');
+        err.status = 503;
+        err.code = 'PERSISTENCE_UNAVAILABLE';
+        if (throwOnError) throw err;
+        return false;
+      }
       return true;
     } catch (err) {
       console.warn(`[DB] Failed persisting script ${scriptId}:`, err.message);
@@ -281,17 +309,30 @@ export function persistStoryboardState(scriptId) {
   });
 }
 
-export function persistNotificationsState(userId) {
-  if (!userId) return Promise.resolve(false);
+export async function persistNotificationsState(userId, { throwOnError = false } = {}) {
+  if (!userId) return false;
   const payload = {
     userId,
     notifications: (db.notificationsByUser[userId] || []).slice(0, 100),
     updatedAt: new Date().toISOString()
   };
-  return saveShard('notifications', userId, payload, userId).catch(err => {
+  try {
+    const saved = await saveShard('notifications', userId, payload, userId);
+    if (!saved) {
+      const isIntentionalTestMemory = process.env.NODE_ENV === 'test' && process.env.ENABLE_CLOUD_DB !== 'true';
+      if (isIntentionalTestMemory) return true;
+      const err = new Error('Durable persistence unavailable: notification state was not saved to cloud storage.');
+      err.status = 503;
+      err.code = 'PERSISTENCE_UNAVAILABLE';
+      if (throwOnError) throw err;
+      return false;
+    }
+    return true;
+  } catch (err) {
     console.warn(`[DB] Failed persisting notifications for ${userId}:`, err.message);
+    if (throwOnError) throw err;
     return false;
-  });
+  }
 }
 
 export function persistUserKeyState(email, keyRecord) {

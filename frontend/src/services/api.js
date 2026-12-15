@@ -1883,10 +1883,18 @@ function queuePendingScreenplaySync(scriptId, screenplay, meta = {}) {
   try {
     const queueKey = getUserStorageKey('pending_sync');
     const existing = JSON.parse(localStorage.getItem(queueKey) || '{}');
+    const prev = existing[scriptId] || null;
+    const isNewSnapshot = !prev || JSON.stringify(prev.screenplay?.scenes || []) !== JSON.stringify(screenplay?.scenes || []);
     existing[scriptId] = {
       scriptId,
       screenplay,
       isEditorProposal: Boolean(meta.isEditorProposal),
+      operationId: meta.operationId || (isNewSnapshot ? makeOperationId(meta.isEditorProposal ? 'prop_auto' : 'sp_save') : prev.operationId),
+      proposalId: meta.proposalId || prev?.proposalId || null,
+      baseRevision: meta.baseRevision || (Number.isInteger(screenplay?.revision) ? screenplay.revision : 1),
+      attempts: isNewSnapshot ? 0 : (meta.attempts ?? prev?.attempts ?? 0),
+      nextRetryAt: isNewSnapshot ? 0 : (meta.nextRetryAt ?? prev?.nextRetryAt ?? 0),
+      lastErrorCode: meta.lastErrorCode || null,
       updatedAt: Date.now()
     };
     localStorage.setItem(queueKey, JSON.stringify(existing));
@@ -1922,39 +1930,68 @@ export async function flushPendingCloudSync() {
   if (entries.length === 0) return { synced: 0, remaining: 0 };
 
   let synced = 0;
+  const now = Date.now();
   for (const item of entries) {
     if (!item?.scriptId || !item?.screenplay) continue;
+    if (item.nextRetryAt && now < item.nextRetryAt) continue;
+    const stableOpId = item.operationId || makeOperationId(item.isEditorProposal ? 'prop_auto' : 'sp_save');
+    item.operationId = stableOpId;
     try {
+      let saveRes = null;
       if (item.isEditorProposal) {
-        await saveAutoPendingProposal(item.scriptId, {
+        saveRes = await saveAutoPendingProposal(item.scriptId, {
+          operationId: stableOpId,
+          proposalId: item.proposalId || undefined,
           payload: item.screenplay,
-          baseRevision: Number.isInteger(item.screenplay?.revision) ? item.screenplay.revision : 1
+          baseRevision: item.baseRevision || (Number.isInteger(item.screenplay?.revision) ? item.screenplay.revision : 1)
         });
       } else {
-        await request(`/screenplay/${item.scriptId}`, {
+        saveRes = await request(`/screenplay/${item.scriptId}`, {
           method: 'PUT',
+          headers: { 'X-Idempotency-Key': stableOpId },
           body: JSON.stringify({ screenplay: item.screenplay })
         });
       }
       delete queue[item.scriptId];
       synced++;
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('scriptora:sync-resolved', {
+          detail: { scriptId: item.scriptId, isProposalPending: Boolean(item.isEditorProposal), result: saveRes }
+        }));
+      }
     } catch (err) {
       if (err?.status === 403 && (err?.code === 'EDITOR_PROPOSAL_REQUIRED' || String(err?.message || '').includes('proposal draft'))) {
         try {
-          await saveAutoPendingProposal(item.scriptId, {
+          item.isEditorProposal = true;
+          const saveRes = await saveAutoPendingProposal(item.scriptId, {
+            operationId: stableOpId,
+            proposalId: item.proposalId || undefined,
             payload: item.screenplay,
-            baseRevision: Number.isInteger(item.screenplay?.revision) ? item.screenplay.revision : 1
+            baseRevision: item.baseRevision || (Number.isInteger(item.screenplay?.revision) ? item.screenplay.revision : 1)
           });
           delete queue[item.scriptId];
           synced++;
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('scriptora:sync-resolved', {
+              detail: { scriptId: item.scriptId, isProposalPending: true, result: saveRes }
+            }));
+          }
           continue;
-        } catch (_) {}
+        } catch (propErr) {
+          err = propErr;
+        }
       }
       if (!shouldFallbackToOfflineCache(err)) {
         // Drop entries only for genuine permanent unauthorized/missing errors (never EDITOR_PROPOSAL_REQUIRED)
         if (err?.status === 401 || err?.status === 403 || err?.status === 404) {
           delete queue[item.scriptId];
         }
+      } else {
+        const nextAttempts = (Number(item.attempts) || 0) + 1;
+        const backoffMs = Math.min(60000, 2000 * Math.pow(2, Math.min(nextAttempts, 5))) + Math.floor(Math.random() * 750);
+        item.attempts = nextAttempts;
+        item.nextRetryAt = Date.now() + backoffMs;
+        item.lastErrorCode = err?.code || (err?.status ? `HTTP_${err.status}` : 'NETWORK_ERROR');
       }
     }
   }
@@ -2401,11 +2438,13 @@ export async function getE2EESettings(scriptId) {
 
   const stored = localStorage.getItem(getUserStorageKey(`e2ee_${scriptId}`));
   if (stored) {
-    try { return JSON.parse(stored); } catch {}
+    try { return { ...JSON.parse(stored), fromCache: true }; } catch {}
   }
 
   return {
     enabled: false,
+    unknown: true,
+    error: true,
     algorithm: 'AES-GCM-256',
     keyVersion: 1,
     keyFingerprint: null,
@@ -2549,10 +2588,11 @@ export async function getNotifications() {
       ? data.unreadCount
       : list.filter(n => !n.read && n.unread !== false).length;
     return { notifications: list, unreadCount };
-  } catch {
+  } catch (err) {
     return {
       notifications: [],
-      unreadCount: 0
+      unreadCount: 0,
+      error: err?.message || 'Unable to load notifications'
     };
   }
 }

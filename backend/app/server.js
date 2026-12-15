@@ -33,6 +33,7 @@ import { handleCors } from './middleware/cors.js';
 import { applySecurityHeaders } from './middleware/securityHeaders.js';
 import { checkRateLimit } from './middleware/rateLimiter.js';
 import { createRequestId, emitStructuredLog } from './utils/logger.js';
+import { verifyDurablePersistence, getPersistenceMode } from './db/cloudStore.js';
 import {
   db,
   ensureDbReady,
@@ -212,11 +213,20 @@ export const server = http.createServer(async (req, res) => {
   try {
     // Health Check
     if (pathname === '/health' || pathname === '' && method === 'GET') {
+      const mode = getPersistenceMode();
+      let durableCheck = { ok: mode === 'memory' && process.env.NODE_ENV === 'test', mode };
+      if (process.env.NODE_ENV !== 'test' || process.env.ENABLE_CLOUD_DB === 'true') {
+        durableCheck = await verifyDurablePersistence().catch(e => ({ ok: false, mode, reason: e?.message || 'Verification failed' }));
+      }
       return sendJson(res, 200, {
         status: "ok",
         service: "SCRIPTORA Narrative Engine API",
         version: "1.0.4",
         uptime: process.uptime(),
+        persistenceMode: mode,
+        durablePersistenceReady: Boolean(durableCheck.ok),
+        ...(durableCheck.ok ? {} : { persistenceReason: durableCheck.reason || 'Unconfigured' }),
+        commit: process.env.RENDER_GIT_COMMIT || null,
         capabilities: {
           tier1Deterministic: true,
           tier2Ml: false,
@@ -2573,6 +2583,10 @@ export const server = http.createServer(async (req, res) => {
       }
       return sendError(res, err, err.status);
     }
+    if (err?.status === 503) {
+      emitStructuredLog('error', 'service_persistence_unavailable', { requestId, method, pathname, code: err.code || 'SERVICE_UNAVAILABLE', error: err.message });
+      return sendJson(res, 503, { error: err.message, code: err.code || 'SERVICE_UNAVAILABLE', requestId });
+    }
     emitStructuredLog('error', 'unhandled_route_error', {
       requestId,
       method,
@@ -2597,10 +2611,19 @@ export function startServer(port = PORT, host = '0.0.0.0') {
       emitStructuredLog('error', 'startup_config_invalid', { reason: 'JWT_SECRET missing or < 16 chars in production' });
       process.exit(1);
     }
-    ensureDbReady().catch((err) => {
-      emitStructuredLog('error', 'startup_db_check_failed', { error: err?.message });
-      process.exit(1);
-    });
+    ensureDbReady()
+      .then(async () => {
+        const dur = await verifyDurablePersistence();
+        if (!dur.ok) {
+          emitStructuredLog('error', 'startup_durable_persistence_unavailable', { mode: dur.mode, reason: dur.reason });
+        } else {
+          emitStructuredLog('info', 'startup_durable_persistence_ready', { mode: dur.mode });
+        }
+      })
+      .catch((err) => {
+        emitStructuredLog('error', 'startup_db_check_failed', { error: err?.message });
+        process.exit(1);
+      });
   }
   return server.listen(port, host, () => {
     emitStructuredLog('info', 'server_started', { host, port, node: process.version, pid: process.pid });

@@ -146,6 +146,18 @@ export function attachNotificationsEvents(navigate) {
     }
 
     const data = await api.getNotifications();
+    if (data?.error) {
+      feedContainer.innerHTML = `
+        <div class="p-8 bg-white border border-rose-200 rounded-2xl flex flex-col items-center text-center gap-2">
+          <span class="material-symbols-outlined text-rose-500 text-2xl">cloud_off</span>
+          <h3 class="font-bold text-sm text-slate-900">Unable to load notifications</h3>
+          <p class="text-xs text-slate-500 max-w-xs">${data.error}</p>
+          <button id="btn-retry-notif" class="mt-2 px-4 py-2 bg-blue-600 text-white rounded-xl text-xs font-semibold cursor-pointer">Retry</button>
+        </div>
+      `;
+      document.getElementById('btn-retry-notif')?.addEventListener('click', () => loadData());
+      return;
+    }
     const rawList = Array.isArray(data?.notifications) ? data.notifications : [];
     notifications = rawList.map(n => ({
       ...n,
