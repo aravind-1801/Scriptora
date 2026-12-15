@@ -1,4 +1,4 @@
-import { db, persistScriptState, addNotificationForUser } from '../models/db.js';
+import { db, persistScriptState, addNotificationForUser, persistNotificationsState } from '../models/db.js';
 import { getUserRole, isScriptOwner, getCollaborators } from './collaborationService.js';
 import { computeScreenplayHashSync, countWords } from './deterministic/screenplayAnalytics.js';
 import { invalidateIntelligenceCache } from './intelligenceService.js';
@@ -405,6 +405,7 @@ function upsertOwnerPendingNotification(scriptId, proposal, actorUser) {
     existing.createdAt = nowIso;
     existing.timestamp = 'Just now';
     existing.route = route;
+    persistNotificationsState(script.ownerId);
     return;
   }
   addNotificationForUser(script.ownerId, {

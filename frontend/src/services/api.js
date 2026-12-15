@@ -1656,22 +1656,7 @@ export async function getScreenplay(scriptId) {
   }
   let screenplay = null;
 
-  // If encrypted payload exists for E2EE, decrypt it with local master key
-  const encStored = localStorage.getItem(getUserStorageKey(`screenplay_enc_${scriptId}`));
-  const rawKey = localStorage.getItem(getUserStorageKey(`screenplay_key_${scriptId}`));
-  if (encStored && rawKey) {
-    try {
-      const masterKey = await importRawKeyFromBase64(rawKey);
-      const dec = await decryptScreenplayContent(JSON.parse(encStored), masterKey);
-      if (dec && dec.scenes) {
-        screenplay = dec;
-      }
-    } catch (err) {
-      console.warn('Failed to decrypt E2EE screenplay payload:', err);
-    }
-  }
-
-  // Check for unsynced offline edits BEFORE letting stale cloud data overwrite local work
+  // Check for genuine unsynced offline edits BEFORE letting cloud data overwrite local work
   if (typeof localStorage !== 'undefined') {
     try {
       const pendingRaw = localStorage.getItem(getUserStorageKey('pending_sync'));
@@ -1682,6 +1667,7 @@ export async function getScreenplay(scriptId) {
     } catch (_) {}
   }
 
+  // Always fetch authoritative server state first when online (never short-circuit on stale local cache)
   if (!screenplay) {
     try {
       const data = await request(`/screenplay/${scriptId}`);
@@ -1690,13 +1676,36 @@ export async function getScreenplay(scriptId) {
           const decRec = await decryptScreenplayRecordIfE2EE(scriptId, data.screenplay);
           if (decRec?.payload?.scenes) {
             screenplay = { ...data.screenplay, ...decRec.payload, id: scriptId };
+            try {
+              localStorage.setItem(getUserStorageKey(`screenplay_enc_${scriptId}`), JSON.stringify(data.screenplay.encryptedPayload));
+            } catch (_) {}
           }
         } else if (data.screenplay.scenes) {
           screenplay = data.screenplay;
+          try {
+            localStorage.setItem(getUserStorageKey(`screenplay_${scriptId}`), JSON.stringify(screenplay));
+          } catch (_) {}
         }
       }
     } catch (err) {
       if (!shouldFallbackToOfflineCache(err)) throw err;
+    }
+  }
+
+  // Offline fallback to cached E2EE or plaintext screenplay only if server is unreachable
+  if (!screenplay) {
+    const encStored = localStorage.getItem(getUserStorageKey(`screenplay_enc_${scriptId}`));
+    const rawKey = localStorage.getItem(getUserStorageKey(`screenplay_key_${scriptId}`));
+    if (encStored && rawKey) {
+      try {
+        const masterKey = await importRawKeyFromBase64(rawKey);
+        const dec = await decryptScreenplayContent(JSON.parse(encStored), masterKey);
+        if (dec && dec.scenes) {
+          screenplay = dec;
+        }
+      } catch (err) {
+        console.warn('Failed to decrypt cached E2EE screenplay payload:', err);
+      }
     }
   }
 
@@ -1845,12 +1854,18 @@ export async function saveScreenplay(scriptId, screenplay, options = {}) {
     return res;
   } catch (err) {
     if (err?.status === 403 && (err?.code === 'EDITOR_PROPOSAL_REQUIRED' || String(err?.message || '').includes('proposal draft'))) {
-      const pendingRes = await saveAutoPendingProposal(scriptId, {
-        payload: screenplay,
-        baseRevision: Number.isInteger(screenplay?.revision) ? screenplay.revision : 1
-      });
-      clearQueuedScreenplaySync(scriptId);
-      return { success: true, isProposalPending: true, isProposalDraft: true, proposal: pendingRes?.proposal || pendingRes, screenplay };
+      try {
+        const pendingRes = await saveAutoPendingProposal(scriptId, {
+          payload: screenplay,
+          baseRevision: Number.isInteger(screenplay?.revision) ? screenplay.revision : 1
+        });
+        clearQueuedScreenplaySync(scriptId);
+        return { success: true, isProposalPending: true, isProposalDraft: true, proposal: pendingRes?.proposal || pendingRes, screenplay };
+      } catch (propErr) {
+        if (!shouldFallbackToOfflineCache(propErr)) throw propErr;
+        queuePendingScreenplaySync(scriptId, screenplay, { isEditorProposal: true });
+        return { success: true, isProposalPending: true, offlineQueued: true };
+      }
     }
     if (err?.status === 409) {
       throw err;
@@ -2528,8 +2543,12 @@ export async function getNotifications() {
     return await localRepo.getNotifications();
   }
   try {
-    const data = await request('/notifications');
-    return data;
+    const data = await request('/notifications', { skipDedup: true });
+    const list = Array.isArray(data?.notifications) ? data.notifications : [];
+    const unreadCount = typeof data?.unreadCount === 'number'
+      ? data.unreadCount
+      : list.filter(n => !n.read && n.unread !== false).length;
+    return { notifications: list, unreadCount };
   } catch {
     return {
       notifications: [],
@@ -2542,27 +2561,19 @@ export async function markNotificationRead(id) {
   if (isLocalMode()) {
     return await localRepo.markNotificationRead(id);
   }
-  try {
-    return await request(`/notifications/${id}/read`, { method: 'POST' });
-  } catch {
-    return { success: true };
-  }
+  return await request(`/notifications/${encodeURIComponent(id)}/read`, { method: 'PUT' });
 }
 
 export async function markAllNotificationsRead() {
   if (isLocalMode()) {
     return await localRepo.markAllNotificationsRead();
   }
-  try {
-    return await request('/notifications/read-all', { method: 'POST' });
-  } catch {
-    return { success: true };
-  }
+  return await request('/notifications/read-all', { method: 'PUT' });
 }
 
 export async function getUnreadNotificationCount() {
   const data = await getNotifications();
-  return data.unreadCount || 0;
+  return Number(data?.unreadCount) || 0;
 }
 
 // 8. PROFILE & SETTINGS API

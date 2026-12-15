@@ -5419,8 +5419,11 @@ async function performSave(isManual = false) {
       currentScreenplay.revision = res.screenplay.revision;
     }
     if (res?.offlineQueued) {
-      updateSaveStatus('Saved locally');
-      if (isManual) showToast('Saved locally — will sync when back online');
+      const isBrowserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      updateSaveStatus(isBrowserOffline ? 'Saved locally' : 'Sync failed · Changes preserved locally');
+      if (isManual) {
+        showToast(isBrowserOffline ? 'Saved locally — will sync when back online' : 'Sync failed — changes preserved locally and will retry', isBrowserOffline ? 'info' : 'warning');
+      }
       saveResult = { success: true, offlineQueued: true };
     } else if (res?.isProposalPending) {
       hasUnsavedChanges = false;
@@ -5447,8 +5450,11 @@ async function performSave(isManual = false) {
     if (err?.status === 409) {
       updateSaveStatus('Conflict needs attention');
       showScreenplayConflictModal(targetScriptId, err);
+    } else if (String(err?.message || '').toLowerCase().includes('encryption key') || String(err?.message || '').toLowerCase().includes('e2ee')) {
+      updateSaveStatus('Waiting for encryption key access');
+      if (isManual) showToast(err.message, 'warning');
     } else {
-      updateSaveStatus('Save failed');
+      updateSaveStatus('Sync failed · Changes preserved locally');
       if (isManual) {
         showToast(err?.message || "Couldn't save changes · Tap retry", 'error');
       }

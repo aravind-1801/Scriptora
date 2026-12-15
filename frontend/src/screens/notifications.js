@@ -146,9 +146,23 @@ export function attachNotificationsEvents(navigate) {
     }
 
     const data = await api.getNotifications();
-    notifications = data.notifications || [];
+    const rawList = Array.isArray(data?.notifications) ? data.notifications : [];
+    notifications = rawList.map(n => ({
+      ...n,
+      unread: typeof n.unread === 'boolean' ? n.unread : !n.read,
+      sender: n.sender || 'icon:notifications',
+      time: n.time || n.timestamp || (n.createdAt ? new Date(n.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Just now'),
+      body: n.body || n.message || '',
+      actionRoute: n.actionRoute || n.route || '',
+      group: n.group || 'today'
+    }));
 
-    if (simState === 'empty' || (filter === 'unread' && notifications.filter(n => n.unread).length === 0)) {
+    const unreadCount = notifications.filter(n => n.unread).length;
+    document.getElementById('badge-all-count').textContent = notifications.length;
+    document.getElementById('badge-unread-count').textContent = unreadCount;
+    store.setState({ unreadNotifications: unreadCount });
+
+    if (simState === 'empty' || notifications.length === 0 || (filter === 'unread' && unreadCount === 0)) {
       feedContainer.innerHTML = `
         <div class="p-8 bg-white border border-slate-200/80 rounded-2xl flex flex-col items-center text-center gap-2 scriptora-empty-enter">
           <div class="w-12 h-12 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center">
@@ -160,11 +174,6 @@ export function attachNotificationsEvents(navigate) {
       `;
       return;
     }
-
-    const unreadCount = notifications.filter(n => n.unread).length;
-    document.getElementById('badge-all-count').textContent = notifications.length;
-    document.getElementById('badge-unread-count').textContent = unreadCount;
-    store.setState({ unreadNotifications: unreadCount });
 
     let displayed = notifications;
     if (filter === 'unread') {
@@ -189,7 +198,7 @@ export function attachNotificationsEvents(navigate) {
                 </div>
                 <div class="flex flex-col flex-1 min-w-0">
                   <div class="flex items-baseline justify-between gap-2">
-                    <h3 class="text-xs font-bold text-slate-900 truncate">${n.title}</h3>
+                    <h3 class="text-xs font-bold text-slate-900 truncate">${n.title || 'Notification'}</h3>
                     <span class="text-[10px] text-slate-400 shrink-0">${n.time}</span>
                   </div>
                   <p class="text-xs text-slate-600 mt-0.5 line-clamp-2 leading-relaxed">${n.body}</p>
@@ -211,10 +220,12 @@ export function attachNotificationsEvents(navigate) {
     // Row clicks
     document.querySelectorAll('.notif-row').forEach(row => {
       row.onclick = async () => {
-        const id = parseInt(row.getAttribute('data-id'));
+        const id = row.getAttribute('data-id');
         const route = row.getAttribute('data-route');
-        await api.markNotificationRead(id);
-        await store.refreshNotifications();
+        if (id) {
+          await api.markNotificationRead(id).catch(() => {});
+          await store.refreshNotifications().catch(() => {});
+        }
         if (route) {
           navigate(route);
         } else {

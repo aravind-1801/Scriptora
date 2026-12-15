@@ -77,6 +77,7 @@ async function bootstrap() {
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
       notifPollBusy = true;
       try {
+        await api.flushPendingCloudSync().catch(() => {});
         const prevUnread = store.state.unreadNotifications;
         await store.refreshNotifications().catch(() => {});
         if (store.state.unreadNotifications !== prevUnread) {

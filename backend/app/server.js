@@ -1198,7 +1198,7 @@ export const server = http.createServer(async (req, res) => {
     }
 
     const notifReadMatch = pathname.match(/^\/notifications\/([a-zA-Z0-9_-]+)\/read$/);
-    if (notifReadMatch && method === 'PUT') {
+    if (notifReadMatch && (method === 'PUT' || method === 'POST')) {
       const user = await getAuthUser(req, true);
       if (!user) return sendJson(res, 401, { error: 'Authentication required' });
       const list = getNotificationsForUser(user);
@@ -1207,16 +1207,16 @@ export const server = http.createServer(async (req, res) => {
         notif.read = true;
         persistNotificationsState(user.id);
       }
-      return sendJson(res, 200, { success: true, notif });
+      return sendJson(res, 200, { success: true, notif, unreadCount: list.filter(n => !n.read).length });
     }
 
-    if (pathname === '/notifications/read-all' && method === 'PUT') {
+    if (pathname === '/notifications/read-all' && (method === 'PUT' || method === 'POST')) {
       const user = await getAuthUser(req, true);
       if (!user) return sendJson(res, 401, { error: 'Authentication required' });
       const list = getNotificationsForUser(user);
       list.forEach(n => { n.read = true; });
       persistNotificationsState(user.id);
-      return sendJson(res, 200, { success: true });
+      return sendJson(res, 200, { success: true, unreadCount: 0 });
     }
 
     // 8. PROFILE & SETTINGS (Strictly per-user isolated)
