@@ -3,7 +3,7 @@
  * Self-contained ES module connecting cleanly to the backend RAG endpoints
  * without altering existing deterministic Intelligence dashboard workflows.
  */
-import { API_BASE_URL } from './config.js';
+const API_BASE_URL = (import.meta.env?.VITE_API_URL || 'http://localhost:8000/api').replace(/\/+$/, '');
 
 async function ragFetch(path, { method = 'GET', body = null, token = null } = {}) {
   const headers = { 'Content-Type': 'application/json' };

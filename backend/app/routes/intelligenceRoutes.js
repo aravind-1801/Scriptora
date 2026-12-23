@@ -9,9 +9,69 @@ import {
 import { getLlmStatus } from '../services/rag/llmProvider.js';
 import { getEmbeddingConfig } from '../services/rag/embeddingProvider.js';
 import { getCommercialRegistryState } from '../services/ml/commercialModelRegistry.js';
+import {
+  getOrchestratorCapabilities,
+  listUserConversations,
+  getUserConversation,
+  deleteUserConversation,
+  runAiOrchestrator,
+} from '../services/rag/aiOrchestrator.js';
 import { sendJson, readBody, getAuthUser } from '../utils/http.js';
 
 export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
+  // Unified AI Orchestrator & Main Chatbot Routes
+  if (pathname === '/ai/capabilities' && method === 'GET') {
+    await getAuthUser(req, true);
+    sendJson(res, 200, getOrchestratorCapabilities());
+    return true;
+  }
+
+  if (pathname === '/ai/conversations' && method === 'GET') {
+    const user = await getAuthUser(req, true);
+    sendJson(res, 200, { conversations: listUserConversations(user.id) });
+    return true;
+  }
+
+  const convMatch = pathname.match(/^\/ai\/conversations\/([a-zA-Z0-9_-]+)$/);
+  if (convMatch && method === 'GET') {
+    const user = await getAuthUser(req, true);
+    const conv = getUserConversation(user.id, convMatch[1]);
+    if (!conv) { sendJson(res, 404, { error: 'Conversation not found' }); return true; }
+    sendJson(res, 200, conv);
+    return true;
+  }
+  if (convMatch && method === 'DELETE') {
+    const user = await getAuthUser(req, true);
+    const deleted = deleteUserConversation(user.id, convMatch[1]);
+    sendJson(res, 200, { id: convMatch[1], deleted });
+    return true;
+  }
+
+  if (pathname === '/ai/chat' && method === 'POST') {
+    const user = await getAuthUser(req, true);
+    const body = await readBody(req);
+    const scriptId = body.scriptId ? String(body.scriptId) : null;
+    let isE2ee = false;
+    let consentGranted = false;
+    if (scriptId) {
+      const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+      if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
+      const script = db.scripts.find(s => s.id === scriptId) || null;
+      isE2ee = Boolean(script?.isE2ee || script?.encrypted);
+      consentGranted = Boolean(db.ragConsents?.[`${user.id}:${scriptId}`]?.granted);
+    }
+    const result = await runAiOrchestrator({
+      userId: user.id,
+      scriptId,
+      conversationId: body.conversationId || null,
+      message: body.message,
+      isE2ee,
+      consentGranted,
+    });
+    sendJson(res, 200, result);
+    return true;
+  }
+
   const capMatch = pathname.match(/^\/intelligence\/([a-zA-Z0-9_-]+)\/capabilities$/);
   if (capMatch && method === 'GET') {
     const user = await getAuthUser(req, true);

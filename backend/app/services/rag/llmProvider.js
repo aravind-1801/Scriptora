@@ -8,6 +8,10 @@
  */
 
 const PROVIDER_DEFAULTS = Object.freeze({
+  groq: {
+    baseUrl: 'https://api.groq.com/openai/v1',
+    model: 'openai/gpt-oss-120b',
+  },
   nvidia: {
     baseUrl: 'https://integrate.api.nvidia.com/v1',
     model: 'google/gemma-3-12b-it',
@@ -24,6 +28,7 @@ let lastLiveError = null;
 function resolveLlmConfig() {
   const explicitProvider = (process.env.SCRIPTORA_LLM_PROVIDER || '').trim().toLowerCase();
   const explicitKey = (process.env.SCRIPTORA_LLM_API_KEY || '').trim();
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
   const nvidiaKey = (process.env.NVIDIA_API_KEY || '').trim();
 
   if (explicitProvider === 'none') {
@@ -34,9 +39,13 @@ function resolveLlmConfig() {
   let apiKey = explicitKey;
 
   if (!provider) {
-    if (explicitKey) provider = 'openai';
+    if (groqKey) provider = 'groq';
+    else if (explicitKey) provider = 'openai';
     else if (nvidiaKey) provider = 'nvidia';
     else provider = 'none';
+  }
+  if (!apiKey && provider === 'groq' && groqKey) {
+    apiKey = groqKey;
   }
   if (!apiKey && provider === 'nvidia' && nvidiaKey) {
     apiKey = nvidiaKey;
@@ -140,15 +149,19 @@ export async function generateGroundedCompletion({
   }
 
   const endpoint = `${cfg.baseUrl}/chat/completions`;
-  const body = JSON.stringify({
+  const payload = {
     model: cfg.model,
     temperature: 0.1,
-    max_tokens: 700,
+    max_tokens: 1500,
     messages: [
       ...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []),
       { role: 'user', content: userPrompt },
     ],
-  });
+  };
+  if (cfg.provider === 'groq' && /gpt-oss/i.test(cfg.model)) {
+    payload.reasoning_effort = 'low';
+  }
+  const body = JSON.stringify(payload);
 
   let lastReason = 'provider_request_failed';
   for (let attempt = 0; attempt <= maxRetries; attempt++) {

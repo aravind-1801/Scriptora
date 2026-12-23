@@ -1,0 +1,357 @@
+/**
+ * SCRIPTORA — Central AI Orchestration Layer.
+ *
+ * Unifies:
+ * 1. Groq (or configured OpenAI-compatible) LLM reasoning
+ * 2. Screenplay RAG retrieval (BM25 / dense / hybrid RRF)
+ * 3. All 9 deterministic screenplay intelligence modules
+ * 4. Fail-closed Commercial ML Registry (XGBoost, etc. — zero fake predictions)
+ * 5. Multi-turn conversation memory isolated per `${userId}:${conversationId}`
+ * 6. Strict authentication, server-side consent, and E2EE boundaries
+ */
+import crypto from 'node:crypto';
+import { db } from '../../models/db.js';
+import * as intelligenceService from '../intelligenceService.js';
+import { getCommercialRegistryState } from '../ml/commercialModelRegistry.js';
+import { getLlmStatus, generateGroundedCompletion } from './llmProvider.js';
+import { getEmbeddingConfig } from './embeddingProvider.js';
+import { retrieveEvidence } from './intelligenceRagService.js';
+import { buildGroundedRagPrompt } from './ragPromptBuilder.js';
+import { validateRagResponse } from './ragResponseValidator.js';
+
+const MAX_HISTORY_MESSAGES = 24;
+const MAX_CONVERSATIONS_PER_USER = 30;
+
+const INTELLIGENCE_MODULES = Object.freeze([
+  'pacing',
+  'dialogue',
+  'emotion',
+  'character_arc',
+  'continuity',
+  'structure',
+  'theme',
+  'formatting',
+  'production',
+]);
+
+export function classifyIntent(message = '') {
+  const q = String(message || '').toLowerCase();
+  const matched = [];
+  if (/\b(pac(e|ing)|momentum|slow|drag|second half|act\s*[123]|tension|runtime)\b/.test(q)) matched.push('pacing');
+  if (/\b(dialog(?:ue)?s?|lines?|repetit\w*|voice|speak\w*|subtext|banter|monolog\w*)\b/.test(q)) matched.push('dialogue');
+  if (/\b(emot(?:e|ion|ional)|mood|tone|feel\w*|intensity|arc)\b/.test(q)) matched.push('emotion');
+  if (/\b(characters?|protagonist|antagonist|hero|arc|motivat\w*|relationship\w*)\b/.test(q)) matched.push('character_arc');
+  if (/\b(continuit\w*|inconsisten\w*|contradict\w*|typos?|plot holes?|timeline|props?)\b/.test(q)) matched.push('continuity');
+  if (/\b(structur|beat|act|opening|ending|climax|midpoint|scene count)\b/.test(q)) matched.push('structure');
+  if (/\b(theme|thematic|meaning|message|symbol|motif)\b/.test(q)) matched.push('theme');
+  if (/\b(format|lint|heading|fountain|fdx|standard|page)\b/.test(q)) matched.push('formatting');
+  if (/\b(production|breakdown|call sheet|shoot|location|cast|prop|vehicle|costume|schedule|budget|storyboard)\b/.test(q)) matched.push('production');
+  if (/\b(xgboost|random forest|predict|salience|score|ml|model|regression|classif|cluster)\b/.test(q)) matched.push('commercial_ml');
+  return matched;
+}
+
+export function getOrchestratorCapabilities() {
+  const llm = getLlmStatus();
+  const emb = getEmbeddingConfig();
+  const ml = getCommercialRegistryState();
+  return {
+    orchestrator_version: '1.0.0',
+    llm,
+    embeddings: emb,
+    rag: {
+      enabled: true,
+      bm25: true,
+      dense: true,
+      hybrid: true,
+      persistent_index: false,
+      embedding_production_semantic: emb.is_production_semantic,
+    },
+    commercial_ml: {
+      ...ml,
+      xgboost_inference: ml.approved_models.some(m => String(m.algorithm || '').includes('xgboost')) ? 'enabled' : 'licensing_blocked',
+      other_ml_inference: ml.approved_models.length > 0 ? 'enabled' : 'licensing_blocked',
+    },
+    intelligence_modules: INTELLIGENCE_MODULES.map(name => ({
+      name,
+      status: ['theme', 'emotion'].includes(name) ? 'deterministic_partial_llm_enhanced' : 'operational_deterministic',
+    })),
+    chatbots: {
+      main_ai_chatbot: 'connected_orchestrator',
+      intelligence_query: 'connected_orchestrator',
+    },
+  };
+}
+
+function convBucket() {
+  if (!db.aiConversations) db.aiConversations = {};
+  return db.aiConversations;
+}
+
+export function listUserConversations(userId) {
+  const store = convBucket();
+  return Object.values(store)
+    .filter(c => c.user_id === userId)
+    .sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || ''))
+    .map(c => ({
+      id: c.id,
+      script_id: c.script_id || null,
+      title: c.title || 'New Conversation',
+      message_count: (c.messages || []).length,
+      updated_at: c.updated_at,
+    }));
+}
+
+export function getUserConversation(userId, conversationId) {
+  if (!conversationId) return null;
+  const rec = convBucket()[`${userId}:${conversationId}`];
+  return rec || null;
+}
+
+export function deleteUserConversation(userId, conversationId) {
+  if (!conversationId) return false;
+  const key = `${userId}:${conversationId}`;
+  if (!convBucket()[key]) return false;
+  delete convBucket()[key];
+  return true;
+}
+
+function upsertConversation({ userId, conversationId, scriptId, userMessage, assistantMessage, capabilities }) {
+  const store = convBucket();
+  const id = conversationId && /^[a-zA-Z0-9_-]{4,64}$/.test(conversationId)
+    ? conversationId
+    : `conv_${crypto.randomBytes(6).toString('hex')}`;
+  const key = `${userId}:${id}`;
+  const now = new Date().toISOString();
+  if (!store[key]) {
+    // Enforce simple per-user cap
+    const userKeys = Object.keys(store).filter(k => store[k].user_id === userId);
+    if (userKeys.length >= MAX_CONVERSATIONS_PER_USER) {
+      userKeys.sort((a, b) => (store[a].updated_at || '').localeCompare(store[b].updated_at || ''));
+      delete store[userKeys[0]];
+    }
+    store[key] = {
+      id,
+      user_id: userId,
+      script_id: scriptId || null,
+      title: String(userMessage || 'Conversation').slice(0, 60),
+      messages: [],
+      created_at: now,
+      updated_at: now,
+    };
+  }
+  const conv = store[key];
+  if (scriptId && !conv.script_id) conv.script_id = scriptId;
+  conv.messages.push(
+    { role: 'user', content: String(userMessage || ''), timestamp: now },
+    { role: 'assistant', content: String(assistantMessage || ''), capabilities_invoked: capabilities, timestamp: now }
+  );
+  if (conv.messages.length > MAX_HISTORY_MESSAGES) {
+    conv.messages = conv.messages.slice(-MAX_HISTORY_MESSAGES);
+  }
+  conv.updated_at = now;
+  return conv;
+}
+
+function extractDeterministicSlice(analysis, intents) {
+  if (!analysis) return null;
+  const out = {};
+  if (analysis.summary) out.summary = analysis.summary;
+  if (analysis.scores) out.scores = analysis.scores;
+  if (intents.includes('pacing') && analysis.pacing) out.pacing = analysis.pacing;
+  if (intents.includes('dialogue') && analysis.dialogue) out.dialogue = analysis.dialogue;
+  if (intents.includes('continuity') && analysis.continuity) out.continuity = analysis.continuity;
+  if (intents.includes('structure') && analysis.structure) out.structure = analysis.structure;
+  if (intents.includes('character_arc') && analysis.characters) out.characters = analysis.characters;
+  if (intents.includes('formatting') && analysis.formatting) out.formatting = analysis.formatting;
+  if (intents.includes('production') && analysis.production) out.production = analysis.production;
+  return out;
+}
+
+export async function runAiOrchestrator({
+  userId,
+  scriptId = null,
+  conversationId = null,
+  message,
+  isE2ee = false,
+  consentGranted = false,
+}) {
+  const q = String(message || '').trim();
+  if (!q) {
+    const err = new Error('Non-empty message is required.');
+    err.status = 400;
+    throw err;
+  }
+
+  const intents = classifyIntent(q);
+  const capabilitiesInvoked = [];
+  const existingConv = getUserConversation(userId, conversationId);
+  const recentHistory = (existingConv?.messages || []).slice(-6).map(m => `${m.role.toUpperCase()}: ${m.content.slice(0, 300)}`).join('\n');
+
+  const screenplay = scriptId ? (db.screenplays?.[scriptId] || null) : null;
+  let ragResult = null;
+  let detSlice = null;
+  let mlStatus = null;
+
+  // 1. E2EE strict privacy guard
+  if (isE2ee && !consentGranted) {
+    const msg = 'Explicit AI consent is required before sending decrypted E2EE screenplay content for AI processing.';
+    const conv = upsertConversation({ userId, conversationId, scriptId, userMessage: q, assistantMessage: msg, capabilities: ['e2ee_consent_guard'] });
+    return {
+      conversation_id: conv.id,
+      answer: msg,
+      answer_type: 'fact',
+      source_label: 'UNAVAILABLE',
+      evidence: [],
+      deterministic_analysis: null,
+      ml_predictions: null,
+      capabilities_invoked: ['e2ee_consent_guard'],
+      limitations: ['E2EE consent not granted; zero plaintext processed.'],
+      provenance: { llm_provider: 'none', llm_model: null, embedding_model: null },
+    };
+  }
+
+  // 2. Deterministic screenplay intelligence (local, zero external calls)
+  if (screenplay && scriptId) {
+    try {
+      const analysis = intelligenceService.analyzeIntelligence(scriptId);
+      detSlice = extractDeterministicSlice(analysis, intents);
+      if (detSlice) capabilitiesInvoked.push('deterministic_intelligence');
+    } catch (_) {}
+  }
+
+  // 3. RAG retrieval (BM25-only when no consent; hybrid when consented)
+  if (screenplay && scriptId && Array.isArray(screenplay.scenes) && screenplay.scenes.length > 0) {
+    const ragMode = consentGranted ? 'hybrid' : 'bm25';
+    try {
+      ragResult = await retrieveEvidence({
+        scriptId,
+        ownerId: userId,
+        screenplay,
+        query: q,
+        mode: ragMode,
+        topK: 5,
+      });
+      capabilitiesInvoked.push(`rag_${ragMode}`);
+    } catch (_) {}
+  }
+
+  // 4. Fail-closed commercial ML registry (never fabricate predictions)
+  const mlState = getCommercialRegistryState();
+  if (intents.includes('commercial_ml')) {
+    capabilitiesInvoked.push('commercial_ml_gate');
+    mlStatus = {
+      available: mlState.approved_models.length > 0,
+      status: mlState.approved_models.length > 0 ? 'available' : 'licensing_blocked',
+      approved_models: mlState.approved_models.length,
+      note: mlState.approved_models.length > 0 ? 'Approved model available.' : 'No commercially approved XGBoost or ML model is currently deployed (0/77 research models cleared).',
+    };
+  }
+
+  // 5. LLM Reasoning via Groq (or configured OpenAI-compatible provider)
+  const llmStatus = getLlmStatus();
+  let llmRes = { available: false, reason: 'no_llm_provider_configured' };
+
+  // Build safe prompt: only send screenplay passages when consentGranted OR no screenplay text attached
+  const promptData = buildGroundedRagPrompt({
+    query: recentHistory ? `${q}\n\nRECENT_CONVERSATION:\n${recentHistory}` : q,
+    category: intents[0] || 'general',
+    retrievedChunks: (consentGranted && ragResult?.results) ? ragResult.results : [],
+    deterministicSummary: consentGranted ? detSlice : null,
+  });
+
+  if (llmStatus.available) {
+    const canSend = !screenplay || consentGranted;
+    if (canSend) {
+      llmRes = await generateGroundedCompletion({
+        systemPrompt: promptData.systemPrompt,
+        userPrompt: promptData.userPrompt,
+        consentGranted: true,
+      });
+      if (llmRes.available) capabilitiesInvoked.push(`llm_${llmRes.provider}`);
+    } else {
+      llmRes = { available: false, reason: 'explicit_ai_consent_required_for_screenplay_text' };
+    }
+  }
+
+  // 6. Validate grounded response or produce honest deterministic fallback
+  let finalPayload;
+  if (llmRes.available && llmRes.parsed) {
+    const validated = ragResult?.canonical
+      ? validateRagResponse(llmRes.parsed, ragResult.canonical)
+      : {
+          answer: String(llmRes.parsed.answer || 'Response received.'),
+          answer_type: llmRes.parsed.answer_type || 'interpretation',
+          evidence: [],
+          rejected_citations: [],
+          limitations: Array.isArray(llmRes.parsed.limitations) ? llmRes.parsed.limitations : [],
+        };
+    finalPayload = {
+      ...validated,
+      source_label: 'LLM_INTERPRETATION',
+      llm_provider: llmRes.provider,
+      llm_model: llmRes.model,
+    };
+  } else {
+    const evidenceDraft = (ragResult?.results || []).slice(0, 3).map(h => ({
+      scene_id: h.chunk.scene_id,
+      scene_number: h.chunk.scene_number,
+      scene_heading: h.chunk.scene_heading,
+      block_ids: h.chunk.block_ids.slice(0, 3),
+      quote: ((h.chunk.text || '').split('\n').find(l => l.trim().length > 0) || '').slice(0, 220),
+      reason: `Retrieved via ${ragResult.mode}.`,
+      source_label: 'MEASURED_FACT',
+    }));
+
+    let fallbackAnswer = '';
+    if (mlStatus && !mlStatus.available) {
+      fallbackAnswer += `${mlStatus.note}\n\n`;
+    }
+    if (evidenceDraft.length > 0) {
+      fallbackAnswer += `Found ${evidenceDraft.length} relevant screenplay scene(s) using ${ragResult.mode} retrieval.`;
+    } else if (detSlice?.summary) {
+      fallbackAnswer += `Deterministic screenplay summary available (${detSlice.summary.totalScenes ?? 'n/a'} scenes).`;
+    } else {
+      fallbackAnswer += `External LLM reasoning is currently unavailable (${llmRes.reason}).`;
+    }
+
+    finalPayload = {
+      answer: fallbackAnswer.trim(),
+      answer_type: 'fact',
+      source_label: evidenceDraft.length > 0 || detSlice ? 'MEASURED_FACT' : 'UNAVAILABLE',
+      evidence: evidenceDraft,
+      rejected_citations: [],
+      limitations: [`LLM unavailable (${llmRes.reason}); showing verified local evidence only.`],
+      llm_provider: llmStatus.provider,
+      llm_model: llmStatus.model,
+    };
+  }
+
+  const conv = upsertConversation({
+    userId,
+    conversationId,
+    scriptId,
+    userMessage: q,
+    assistantMessage: finalPayload.answer,
+    capabilities: capabilitiesInvoked,
+  });
+
+  return {
+    conversation_id: conv.id,
+    answer: finalPayload.answer,
+    answer_type: finalPayload.answer_type,
+    source_label: finalPayload.source_label,
+    evidence: finalPayload.evidence,
+    rejected_citations: finalPayload.rejected_citations,
+    deterministic_analysis: detSlice,
+    ml_predictions: mlStatus,
+    capabilities_invoked: capabilitiesInvoked,
+    limitations: finalPayload.limitations,
+    provenance: {
+      script_content_sha256: ragResult?.canonical?.content_sha256 || null,
+      embedding_model: ragResult?.embedding_model || null,
+      is_production_semantic: Boolean(ragResult?.is_production_semantic),
+      llm_provider: finalPayload.llm_provider,
+      llm_model: finalPayload.llm_model,
+    },
+  };
+}

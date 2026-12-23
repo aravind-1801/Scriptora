@@ -5,6 +5,7 @@ import * as api from '../services/api.js';
 import { isLocalMode } from '../services/dataMode.js';
 import * as localRepo from '../services/localRepository.js';
 import { promptAIConsentForEncryptedScript } from '../services/crypto.js';
+import { sendAiChatMessage, deleteAiConversation } from '../services/aiChatClient.js';
 
 // AI Chat Screen (Universal Natural-Language Assistant)
 // Full-screen conversational interaction anchored immediately above bottom navigation
@@ -216,10 +217,23 @@ export function attachAiChatEvents(navigate) {
         }
       } catch (_) {}
 
-      const response = await api.queryIntelligence(q, activeScriptId);
+      let replyText = '';
+      try {
+        const convKey = api.getUserStorageKey('active_ai_conversation_id');
+        const activeConvId = localStorage.getItem(convKey) || null;
+        const orch = await sendAiChatMessage({ message: q, scriptId: activeScriptId, conversationId: activeConvId });
+        if (orch?.conversation_id) localStorage.setItem(convKey, orch.conversation_id);
+        replyText = orch?.answer || '';
+        const caps = Array.isArray(orch?.capabilities_invoked) && orch.capabilities_invoked.length
+          ? `\n\n[${orch.source_label || 'INFO'} · ${orch.capabilities_invoked.join(', ')}]`
+          : '';
+        if (replyText) replyText += caps;
+      } catch (_) {
+        replyText = await api.queryIntelligence(q, activeScriptId);
+      }
       thinkingEl.remove();
 
-      appendMessage('assistant', response || 'Select or create a screenplay in your Workspace so I can analyze your scenes and production plans.', true);
+      appendMessage('assistant', replyText || 'Select or create a screenplay in your Workspace so I can analyze your scenes and production plans.', true);
     } catch (err) {
       thinkingEl.remove();
       appendMessage('assistant', `I couldn't reach the intelligence service right now. Please select an active screenplay in your Workspace and try again.`, true);
@@ -251,6 +265,10 @@ export function attachAiChatEvents(navigate) {
       if (isLocalMode()) {
         localRepo.clearChatHistory().catch(() => {});
       } else {
+        const convKey = api.getUserStorageKey('active_ai_conversation_id');
+        const activeConvId = localStorage.getItem(convKey);
+        if (activeConvId) deleteAiConversation(activeConvId).catch(() => {});
+        localStorage.removeItem(convKey);
         localStorage.removeItem(api.getUserStorageKey('chat_history'));
       }
       container.innerHTML = `

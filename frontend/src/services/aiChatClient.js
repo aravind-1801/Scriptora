@@ -1,0 +1,51 @@
+/**
+ * SCRIPTORA — Main AI Chatbot Orchestrator API Client.
+ */
+const API_BASE_URL = (import.meta.env?.VITE_API_URL || 'http://localhost:8000/api').replace(/\/+$/, '');
+
+function getStoredToken() {
+  try {
+    return localStorage.getItem('scriptora_token') || localStorage.getItem('token') || null;
+  } catch {
+    return null;
+  }
+}
+
+async function aiFetch(path, { method = 'GET', body = null, token = null } = {}) {
+  const authToken = token || getStoredToken();
+  const headers = { 'Content-Type': 'application/json' };
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
+  const resp = await fetch(`${API_BASE_URL}${path}`, {
+    method,
+    headers,
+    ...(body !== null ? { body: JSON.stringify(body) } : {}),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    const err = new Error(data?.error || `HTTP ${resp.status}`);
+    err.status = resp.status;
+    err.data = data;
+    throw err;
+  }
+  return data;
+}
+
+export function getAiCapabilities(token = null) {
+  return aiFetch('/ai/capabilities', { token });
+}
+
+export function listAiConversations(token = null) {
+  return aiFetch('/ai/conversations', { token });
+}
+
+export function deleteAiConversation(conversationId, token = null) {
+  return aiFetch(`/ai/conversations/${encodeURIComponent(conversationId)}`, { method: 'DELETE', token });
+}
+
+export function sendAiChatMessage({ message, scriptId = null, conversationId = null } = {}, token = null) {
+  return aiFetch('/ai/chat', {
+    method: 'POST',
+    body: { message, scriptId, conversationId },
+    token,
+  });
+}

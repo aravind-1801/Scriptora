@@ -33,13 +33,13 @@ services:
       - key: NVIDIA_API_KEY
         sync: false
       - key: SCRIPTORA_LLM_PROVIDER
-        value: nvidia
+        value: groq
       - key: SCRIPTORA_LLM_MODEL
-        value: google/gemma-3-12b-it
+        value: openai/gpt-oss-120b
       - key: SCRIPTORA_LLM_API_KEY
         sync: false
       - key: SCRIPTORA_LLM_BASE_URL
-        sync: false
+        value: https://api.groq.com/openai/v1
       - key: SCRIPTORA_EMBEDDING_PROVIDER
         value: nvidia
       - key: SCRIPTORA_EMBEDDING_MODEL
