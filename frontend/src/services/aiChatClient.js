@@ -42,10 +42,10 @@ export function deleteAiConversation(conversationId, token = null) {
   return aiFetch(`/ai/conversations/${encodeURIComponent(conversationId)}`, { method: 'DELETE', token });
 }
 
-export function sendAiChatMessage({ message, scriptId = null, conversationId = null } = {}, token = null) {
+export function sendAiChatMessage({ message, scriptId = null, conversationId = null, category = null } = {}, token = null) {
   return aiFetch('/ai/chat', {
     method: 'POST',
-    body: { message, scriptId, conversationId },
+    body: { message, scriptId, conversationId, ...(category ? { category } : {}) },
     token,
   });
 }

@@ -1119,14 +1119,48 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
   const submit = document.getElementById('vector-ai-submit');
   const answerBox = document.getElementById('vector-ai-answer');
 
+  const moduleConvKey = api.getUserStorageKey(`ai_conv_${scriptId || 'global'}_${vectorKey || 'general'}`);
+
+  function formatOrchestratorAnswer(orch) {
+    let text = String(orch?.answer || '').trim();
+    const ev = Array.isArray(orch?.evidence) ? orch.evidence : [];
+    if (ev.length > 0) {
+      const refs = ev.slice(0, 3).map(e => {
+        const scLabel = e.scene_number ? `Scene ${e.scene_number}` : (e.scene_heading || e.scene_id || 'Scene');
+        return e.quote ? `• ${scLabel}: "${String(e.quote).slice(0, 100)}"` : `• ${scLabel}`;
+      });
+      text += `\n\nEvidence:\n${refs.join('\n')}`;
+    }
+    const caps = Array.isArray(orch?.capabilities_invoked) ? orch.capabilities_invoked : [];
+    if (orch?.source_label || caps.length) {
+      text += `\n\n[${orch.source_label || 'INFO'}${caps.length ? ` · ${caps.join(', ')}` : ''}]`;
+    }
+    return text;
+  }
+
   async function ask(q) {
     if (!q || !answerBox) return;
     answerBox.classList.remove('hidden');
+    answerBox.classList.add('whitespace-pre-wrap');
     answerBox.textContent = 'Analyzing via central AI orchestrator...';
     let ans = '';
     try {
-      const orch = await sendAiChatMessage({ message: q, scriptId });
-      ans = orch?.answer || '';
+      const activeConvId = localStorage.getItem(moduleConvKey) || null;
+      const categoryMap = {
+        character: 'character_arc',
+        characters: 'character_arc',
+        arc: 'character_arc',
+        scene: 'structure',
+      };
+      const normCat = categoryMap[vectorKey] || vectorKey || 'general';
+      const orch = await sendAiChatMessage({
+        message: q,
+        scriptId,
+        conversationId: activeConvId,
+        category: normCat,
+      });
+      if (orch?.conversation_id) localStorage.setItem(moduleConvKey, orch.conversation_id);
+      ans = formatOrchestratorAnswer(orch);
     } catch (_) {
       ans = await api.queryIntelligence(q, scriptId);
     }

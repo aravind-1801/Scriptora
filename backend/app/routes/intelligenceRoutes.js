@@ -64,6 +64,7 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
       userId: user.id,
       scriptId,
       conversationId: body.conversationId || null,
+      category: typeof body.category === 'string' ? body.category.trim().toLowerCase() : null,
       message: body.message,
       isE2ee,
       consentGranted,

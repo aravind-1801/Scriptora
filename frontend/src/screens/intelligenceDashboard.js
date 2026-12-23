@@ -337,11 +337,32 @@ export function attachIntelligenceDashboardEvents(navigate) {
 
       let answer = '';
       try {
-        const orch = await sendAiChatMessage({ message: q, scriptId });
-        answer = orch?.answer || '';
+        const dashConvKey = api.getUserStorageKey(`ai_conv_${scriptId || 'global'}_dashboard`);
+        const activeConvId = localStorage.getItem(dashConvKey) || null;
+        const orch = await sendAiChatMessage({
+          message: q,
+          scriptId,
+          conversationId: activeConvId,
+          category: 'general',
+        });
+        if (orch?.conversation_id) localStorage.setItem(dashConvKey, orch.conversation_id);
+        answer = String(orch?.answer || '').trim();
+        const ev = Array.isArray(orch?.evidence) ? orch.evidence : [];
+        if (ev.length > 0) {
+          const refs = ev.slice(0, 3).map(e => {
+            const scLabel = e.scene_number ? `Scene ${e.scene_number}` : (e.scene_heading || e.scene_id || 'Scene');
+            return e.quote ? `• ${scLabel}: "${String(e.quote).slice(0, 100)}"` : `• ${scLabel}`;
+          });
+          answer += `\n\nEvidence:\n${refs.join('\n')}`;
+        }
+        const caps = Array.isArray(orch?.capabilities_invoked) ? orch.capabilities_invoked : [];
+        if (orch?.source_label || caps.length) {
+          answer += `\n\n[${orch.source_label || 'INFO'}${caps.length ? ` · ${caps.join(', ')}` : ''}]`;
+        }
       } catch (_) {
         answer = await api.queryIntelligence(q, scriptId);
       }
+      aiBody.classList.add('whitespace-pre-wrap');
       aiBody.textContent = answer;
       queryInput.value = '';
     };

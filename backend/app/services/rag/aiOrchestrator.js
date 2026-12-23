@@ -171,6 +171,7 @@ export async function runAiOrchestrator({
   userId,
   scriptId = null,
   conversationId = null,
+  category = null,
   message,
   isE2ee = false,
   consentGranted = false,
@@ -183,6 +184,9 @@ export async function runAiOrchestrator({
   }
 
   const intents = classifyIntent(q);
+  if (category && INTELLIGENCE_MODULES.includes(category) && !intents.includes(category)) {
+    intents.unshift(category);
+  }
   const capabilitiesInvoked = [];
   const existingConv = getUserConversation(userId, conversationId);
   const recentHistory = (existingConv?.messages || []).slice(-6).map(m => `${m.role.toUpperCase()}: ${m.content.slice(0, 300)}`).join('\n');
