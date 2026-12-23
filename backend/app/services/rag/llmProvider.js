@@ -10,13 +10,16 @@
 const PROVIDER_DEFAULTS = Object.freeze({
   nvidia: {
     baseUrl: 'https://integrate.api.nvidia.com/v1',
-    model: 'meta/llama-3.1-8b-instruct',
+    model: 'google/gemma-3-12b-it',
   },
   openai: {
     baseUrl: 'https://api.openai.com/v1',
     model: 'gpt-4o-mini',
   },
 });
+
+let lastLiveVerifiedAt = null;
+let lastLiveError = null;
 
 function resolveLlmConfig() {
   const explicitProvider = (process.env.SCRIPTORA_LLM_PROVIDER || '').trim().toLowerCase();
@@ -60,6 +63,10 @@ export function getLlmStatus() {
     provider: cfg.configured ? cfg.provider : 'none',
     model: cfg.configured ? cfg.model : null,
     available: cfg.configured,
+    configured: cfg.configured,
+    live_verified: Boolean(cfg.configured && lastLiveVerifiedAt),
+    last_live_verified_at: lastLiveVerifiedAt,
+    last_live_error: lastLiveError,
     mode: cfg.configured ? 'external_grounded_llm' : 'deterministic_fallback',
     base_url_configured: Boolean(cfg.baseUrl),
   };
@@ -202,6 +209,8 @@ export async function generateGroundedCompletion({
         };
       }
 
+      lastLiveVerifiedAt = new Date().toISOString();
+      lastLiveError = null;
       return {
         available: true,
         source_label: 'LLM_INTERPRETATION',
@@ -213,6 +222,7 @@ export async function generateGroundedCompletion({
     } catch (err) {
       const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
       lastReason = isTimeout ? 'provider_timeout' : 'provider_network_error';
+      lastLiveError = lastReason;
       if (attempt < maxRetries && !isTimeout) {
         await new Promise(r => setTimeout(r, 250 * (2 ** attempt)));
         continue;

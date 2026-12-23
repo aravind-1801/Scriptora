@@ -18,6 +18,9 @@ import { handleIntelligenceRoutes } from './routes/intelligenceRoutes.js';
 import { handlePlanningRoutes } from './routes/planningRoutes.js';
 import { handleProposalRoutes } from './routes/proposalRoutes.js';
 import { handleProductionRoutes } from './routes/productionRoutes.js';
+import { getLlmStatus } from './services/rag/llmProvider.js';
+import { getEmbeddingConfig } from './services/rag/embeddingProvider.js';
+import { getCommercialRegistryState } from './services/ml/commercialModelRegistry.js';
 
 const PORT = process.env.PORT || 8000;
 
@@ -72,8 +75,15 @@ export const server = http.createServer(async (req, res) => {
         commit: process.env.RENDER_GIT_COMMIT || null,
         capabilities: {
           tier1Deterministic: true,
-          tier2Ml: false,
-          tier3Llm: false
+          tier2Ml: getCommercialRegistryState().approved_models.length > 0,
+          tier3Llm: getLlmStatus().live_verified,
+          rag: {
+            enabled: true,
+            embeddingConfigured: getEmbeddingConfig().externalConfigured,
+            embeddingProductionSemantic: getEmbeddingConfig().live_verified,
+            persistentStore: durableCheck.ok ? mode : 'memory'
+          },
+          llmConfigured: getLlmStatus().available
         }
       });
     }

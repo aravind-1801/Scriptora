@@ -16,7 +16,7 @@ import { normalizeForSearch } from './screenplayChunker.js';
 const EMBED_DEFAULTS = Object.freeze({
   nvidia: {
     baseUrl: 'https://integrate.api.nvidia.com/v1',
-    model: 'nvidia/nv-embedqa-e5-v5',
+    model: 'snowflake/arctic-embed-l',
     dimensions: 1024,
   },
   openai: {
@@ -25,6 +25,9 @@ const EMBED_DEFAULTS = Object.freeze({
     dimensions: 1536,
   },
 });
+
+let lastEmbVerifiedAt = null;
+let lastEmbError = null;
 
 function resolveEmbeddingConfig() {
   const explicitProvider = (process.env.SCRIPTORA_EMBEDDING_PROVIDER || '').trim().toLowerCase();
@@ -92,7 +95,11 @@ export function getEmbeddingConfig() {
     model: cfg.model,
     dimensions: cfg.dimensions,
     index_version: `${cfg.provider}:${cfg.model}:${cfg.dimensions}`,
+    configured: cfg.externalConfigured,
     externalConfigured: cfg.externalConfigured,
+    live_verified: Boolean(cfg.externalConfigured && lastEmbVerifiedAt),
+    last_live_verified_at: lastEmbVerifiedAt,
+    last_live_error: lastEmbError,
     is_production_semantic: cfg.isProductionSemantic,
   };
 }
@@ -251,6 +258,8 @@ export async function embedTexts(
       allVectors.push(...batchVectors);
     }
 
+    lastEmbVerifiedAt = new Date().toISOString();
+    lastEmbError = null;
     return {
       provider: cfg.provider,
       model: cfg.model,
@@ -260,6 +269,7 @@ export async function embedTexts(
       vectors: allVectors,
     };
   } catch (err) {
+    lastEmbError = String(err?.message || 'embedding_provider_failed');
     if (!allowLocalFallback) {
       throw err;
     }

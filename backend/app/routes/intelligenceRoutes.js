@@ -15,15 +15,73 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
   const capMatch = pathname.match(/^\/intelligence\/([a-zA-Z0-9_-]+)\/capabilities$/);
   if (capMatch && method === 'GET') {
     const user = await getAuthUser(req, true);
-    const access = authService.checkScriptAccess(user, capMatch[1], 'Viewer');
+    const scriptId = capMatch[1];
+    const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
     if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
+    const consentKey = `${user.id}:${scriptId}`;
+    const consentRec = db.ragConsents?.[consentKey] || null;
+    const emb = getEmbeddingConfig();
+    const llm = getLlmStatus();
     sendJson(res, 200, {
-      deterministic: true,
-      rag: { enabled: true, modes: ['bm25', 'dense', 'hybrid'], embedding: getEmbeddingConfig() },
-      llm: getLlmStatus(),
-      commercial_ml: getCommercialRegistryState(),
+      deterministic: { available: true },
+      rag: {
+        enabled: true,
+        bm25: true,
+        dense: true,
+        hybrid: true,
+        persistent_index: false,
+        modes: ['bm25', 'dense', 'hybrid'],
+        embedding: emb,
+        consent_granted: Boolean(consentRec?.granted),
+        consent_updated_at: consentRec?.updated_at || null,
+      },
+      llm,
+      embeddings: emb,
+      commercial_ml: {
+        ...getCommercialRegistryState(),
+        inference_enabled: getCommercialRegistryState().approved_models.length > 0,
+      },
       source_labels: ['MEASURED_FACT', 'DETERMINISTIC_RULE', 'ML_PREDICTION', 'LLM_INTERPRETATION', 'USER_CONFIRMED', 'UNAVAILABLE']
     });
+    return true;
+  }
+
+  const ragConsentMatch = pathname.match(/^\/intelligence\/([a-zA-Z0-9_-]+)\/rag\/consent$/);
+  if (ragConsentMatch && method === 'GET') {
+    const user = await getAuthUser(req, true);
+    const scriptId = ragConsentMatch[1];
+    const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+    if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
+    const rec = db.ragConsents?.[`${user.id}:${scriptId}`] || null;
+    sendJson(res, 200, { script_id: scriptId, granted: Boolean(rec?.granted), updated_at: rec?.updated_at || null });
+    return true;
+  }
+
+  if (ragConsentMatch && method === 'POST') {
+    const user = await getAuthUser(req, true);
+    const scriptId = ragConsentMatch[1];
+    const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+    if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
+    const body = await readBody(req);
+    const granted = Boolean(body.granted);
+    if (!db.ragConsents) db.ragConsents = {};
+    const rec = { user_id: user.id, script_id: scriptId, granted, updated_at: new Date().toISOString() };
+    db.ragConsents[`${user.id}:${scriptId}`] = rec;
+    if (!granted) {
+      deleteRagIndex(user.id, scriptId);
+    }
+    sendJson(res, 200, { script_id: scriptId, granted: rec.granted, updated_at: rec.updated_at });
+    return true;
+  }
+
+  if (ragConsentMatch && method === 'DELETE') {
+    const user = await getAuthUser(req, true);
+    const scriptId = ragConsentMatch[1];
+    const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+    if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
+    if (db.ragConsents) delete db.ragConsents[`${user.id}:${scriptId}`];
+    deleteRagIndex(user.id, scriptId);
+    sendJson(res, 200, { script_id: scriptId, granted: false, revoked: true });
     return true;
   }
 
@@ -65,6 +123,10 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
     const screenplay = db.screenplays?.[scriptId] || null;
     if (!screenplay) { sendJson(res, 404, { error: 'Screenplay not found' }); return true; }
     const script = db.scripts.find(s => s.id === scriptId) || null;
+    const isE2ee = Boolean(script?.isE2ee || script?.encrypted);
+    // Authoritative server-side consent: NEVER trust client-supplied aiConsentGranted.
+    const serverConsent = Boolean(db.ragConsents?.[`${user.id}:${scriptId}`]?.granted);
+    const effectiveMode = (!serverConsent && !isE2ee && mode !== 'bm25') ? 'bm25' : mode;
     const analysis = intelligenceService.analyzeIntelligence(scriptId);
     const result = await queryScreenplayRag({
       scriptId,
@@ -72,10 +134,10 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
       screenplay,
       query: body.query.trim(),
       category: String(body.category || 'general'),
-      mode,
+      mode: effectiveMode,
       topK: Math.min(Math.max(Number(body.topK || 5), 1), 15),
-      isE2ee: Boolean(script?.isE2ee || script?.encrypted),
-      aiConsentGranted: Boolean(body.aiConsentGranted),
+      isE2ee,
+      aiConsentGranted: serverConsent,
       deterministicSummary: analysis?.summary || null
     });
     sendJson(res, 200, result);
