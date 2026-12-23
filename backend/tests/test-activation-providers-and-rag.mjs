@@ -252,8 +252,8 @@ await runTest('RAG handles Tamil/Unicode, cross-user isolation, deletion, and E2
     });
     assert.ok(ok.evidence.length >= 1);
     assert.equal(ok.evidence[0].scene_id, 'sc_ta');
-    assert.equal(deleteRagIndex('user_B', 's_uni'), false);
-    assert.equal(deleteRagIndex('user_A', 's_uni'), true);
+    assert.equal((await deleteRagIndex('user_B', 's_uni')).deleted, false);
+    assert.equal((await deleteRagIndex('user_A', 's_uni')).deleted, true);
   } finally {
     restore();
   }

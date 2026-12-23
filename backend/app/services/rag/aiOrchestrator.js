@@ -20,16 +20,31 @@ import {
 import { loadApprovedXgbModel, extractScreenplaySceneFeatures } from '../ml/xgbRunner.js';
 
 let cachedXgbInstance = null;
-function getShotSizeXgbModel() {
+let cachedXgbError = null;
+export function getShotSizeXgbModel() {
   if (cachedXgbInstance) return cachedXgbInstance;
   const manifest = APPROVED_COMMERCIAL_MODELS.find(m => m.model_id === 'scriptora_prose_storyboard_shot_size_v1');
-  if (!manifest) return null;
+  if (!manifest) { cachedXgbError = 'no_approved_manifest'; return null; }
   try {
     cachedXgbInstance = loadApprovedXgbModel(resolveApprovedModelPath(manifest), manifest);
+    cachedXgbError = null;
     return cachedXgbInstance;
-  } catch (_) {
+  } catch (err) {
+    cachedXgbError = err?.message || 'xgb_load_failed';
     return null;
   }
+}
+
+export function getXgbRuntimeStatus() {
+  const model = getShotSizeXgbModel();
+  return {
+    loaded: Boolean(model),
+    model_id: model ? model.manifest.model_id : null,
+    version: model ? model.manifest.version : null,
+    artifact_sha256_verified: Boolean(model),
+    schema_sha256_verified: Boolean(model),
+    error: cachedXgbError,
+  };
 }
 import { getLlmStatus, generateGroundedCompletion } from './llmProvider.js';
 import { getEmbeddingConfig } from './embeddingProvider.js';
@@ -64,7 +79,7 @@ export function classifyIntent(message = '') {
   if (/\b(theme|thematic|meaning|message|symbol|motif)\b/.test(q)) matched.push('theme');
   if (/\b(format|lint|heading|fountain|fdx|standard|page)\b/.test(q)) matched.push('formatting');
   if (/\b(production|breakdown|call sheet|shoot|location|cast|prop|vehicle|costume|schedule|budget|storyboard)\b/.test(q)) matched.push('production');
-  if (/\b(xgboost|random forest|predict|salience|shot size|shot-size|camera shot|storyboard|ml|model|regression|classif|cluster)\b/.test(q)) matched.push('commercial_ml');
+  if (/\b(xgboost|random forest|predict\w*|salience|shot[\s-]sizes?|camera shots?|storyboards?|ml|models?|regression|classif\w*|cluster\w*)\b/.test(q)) matched.push('commercial_ml');
   return matched;
 }
 
@@ -190,6 +205,8 @@ export async function runAiOrchestrator({
   scriptId = null,
   conversationId = null,
   category = null,
+  sceneId = null,
+  sceneNumber = null,
   message,
   isE2ee = false,
   consentGranted = false,
@@ -241,7 +258,7 @@ export async function runAiOrchestrator({
     } catch (_) {}
   }
 
-  // 3. RAG retrieval (BM25-only when no consent; hybrid when consented)
+  // 3. RAG retrieval (STRICTLY BM25-only when no consent; hybrid when consented)
   if (screenplay && scriptId && Array.isArray(screenplay.scenes) && screenplay.scenes.length > 0) {
     const ragMode = consentGranted ? 'hybrid' : 'bm25';
     try {
@@ -251,29 +268,57 @@ export async function runAiOrchestrator({
         screenplay,
         query: q,
         mode: ragMode,
+        isE2ee,
+        consentGranted,
         topK: 5,
       });
-      capabilitiesInvoked.push(`rag_${ragMode}`);
+      capabilitiesInvoked.push(`rag_${ragResult.mode}`);
     } catch (_) {}
   }
 
-  // 4. Approved commercial ML inference (XGBoost PROSE shot-size model — real tree evaluation)
+  // 4. Approved commercial ML inference (XGBoost PROSE shot-size model — scene-targeted or multi-scene)
   const mlState = getCommercialRegistryState();
   if (intents.includes('commercial_ml')) {
     const xgbModel = getShotSizeXgbModel();
     if (xgbModel && screenplay && Array.isArray(screenplay.scenes) && screenplay.scenes.length > 0) {
       capabilitiesInvoked.push('xgboost_shot_size_v1');
-      const targetScene = screenplay.scenes[0];
-      const feats = extractScreenplaySceneFeatures(targetScene);
-      const pred = xgbModel.predict(feats);
+      // Select target scene(s): explicit sceneId/sceneNumber > "scene N" in query > top RAG scene > up to 3 scenes
+      let targets = [];
+      const qSceneMatch = q.match(/\bscene\s+(\d+)\b/i);
+      const reqNum = sceneNumber || (qSceneMatch ? Number(qSceneMatch[1]) : null);
+      if (sceneId) {
+        targets = screenplay.scenes.filter(s => String(s.id) === String(sceneId));
+      } else if (reqNum && Number.isFinite(reqNum)) {
+        const idx = reqNum - 1;
+        if (screenplay.scenes[idx]) targets = [screenplay.scenes[idx]];
+      } else if (ragResult?.results?.[0]?.chunk?.scene_id) {
+        const found = screenplay.scenes.find(s => String(s.id) === String(ragResult.results[0].chunk.scene_id));
+        if (found) targets = [found];
+      }
+      if (targets.length === 0) {
+        targets = screenplay.scenes.slice(0, 3);
+      }
+
+      const scenePredictions = targets.map(sc => {
+        const feats = extractScreenplaySceneFeatures(sc);
+        const pred = xgbModel.predict(feats);
+        return {
+          scene_id: sc.id || null,
+          scene_heading: sc.heading || sc.id || 'Scene',
+          ...pred,
+        };
+      });
+      const primary = scenePredictions[0];
       mlStatus = {
         available: true,
         status: 'active',
         approved_models: mlState.approved_models.length,
-        scene_evaluated: targetScene.heading || targetScene.id || 'Scene 1',
-        prediction: pred,
+        scene_evaluated: primary.scene_heading,
+        prediction: primary,
+        scenes: scenePredictions,
         features_used: xgbModel.artifact.feature_names,
         attribution: xgbModel.manifest.attribution,
+        limitations: 'Modest LOPO Macro-F1 (0.1905 vs 0.1238 baseline across 3 productions); director-style suggestion only.',
       };
     } else if (xgbModel) {
       capabilitiesInvoked.push('commercial_ml_gate');
@@ -299,12 +344,18 @@ export async function runAiOrchestrator({
   const llmStatus = getLlmStatus();
   let llmRes = { available: false, reason: 'no_llm_provider_configured' };
 
-  // Build safe prompt: only send screenplay passages when consentGranted OR no screenplay text attached
+  // Build safe prompt: only send screenplay passages & real ML results when consentGranted
+  const summaryWithMl = consentGranted
+    ? {
+        ...(detSlice || {}),
+        ...(mlStatus?.available && mlStatus?.prediction ? { ml_prediction: mlStatus } : {}),
+      }
+    : null;
   const promptData = buildGroundedRagPrompt({
     query: recentHistory ? `${q}\n\nRECENT_CONVERSATION:\n${recentHistory}` : q,
     category: intents[0] || 'general',
     retrievedChunks: (consentGranted && ragResult?.results) ? ragResult.results : [],
-    deterministicSummary: consentGranted ? detSlice : null,
+    deterministicSummary: summaryWithMl,
   });
 
   if (llmStatus.available) {

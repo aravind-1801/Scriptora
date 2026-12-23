@@ -9,8 +9,11 @@ import {
 import { getLlmStatus } from '../services/rag/llmProvider.js';
 import { getEmbeddingConfig } from '../services/rag/embeddingProvider.js';
 import { getCommercialRegistryState } from '../services/ml/commercialModelRegistry.js';
+import { getRagPersistenceRuntimeStatus } from '../services/rag/intelligenceRagService.js';
+import { saveShard, deleteShard, getPersistenceMode } from '../db/cloudStore.js';
 import {
   getOrchestratorCapabilities,
+  getXgbRuntimeStatus,
   listUserConversations,
   getUserConversation,
   deleteUserConversation,
@@ -65,6 +68,8 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
       scriptId,
       conversationId: body.conversationId || null,
       category: typeof body.category === 'string' ? body.category.trim().toLowerCase() : null,
+      sceneId: body.sceneId ? String(body.sceneId) : null,
+      sceneNumber: Number.isFinite(Number(body.sceneNumber)) ? Number(body.sceneNumber) : null,
       message: body.message,
       isE2ee,
       consentGranted,
@@ -90,7 +95,7 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
         bm25: true,
         dense: true,
         hybrid: true,
-        persistent_index: false,
+        persistence: getRagPersistenceRuntimeStatus(),
         modes: ['bm25', 'dense', 'hybrid'],
         embedding: emb,
         consent_granted: Boolean(consentRec?.granted),
@@ -100,7 +105,8 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
       embeddings: emb,
       commercial_ml: {
         ...getCommercialRegistryState(),
-        inference_enabled: getCommercialRegistryState().approved_models.length > 0,
+        runtime: getXgbRuntimeStatus(),
+        inference_enabled: getXgbRuntimeStatus().loaded,
       },
       source_labels: ['MEASURED_FACT', 'DETERMINISTIC_RULE', 'ML_PREDICTION', 'LLM_INTERPRETATION', 'USER_CONFIRMED', 'UNAVAILABLE']
     });
@@ -126,12 +132,31 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
     const body = await readBody(req);
     const granted = Boolean(body.granted);
     if (!db.ragConsents) db.ragConsents = {};
-    const rec = { user_id: user.id, script_id: scriptId, granted, updated_at: new Date().toISOString() };
+    const rec = {
+      user_id: user.id,
+      script_id: scriptId,
+      granted,
+      policy_version: '1.0',
+      updated_at: new Date().toISOString(),
+    };
     db.ragConsents[`${user.id}:${scriptId}`] = rec;
-    if (!granted) {
-      deleteRagIndex(user.id, scriptId);
+    let persisted = false;
+    if (getPersistenceMode() !== 'memory') {
+      try {
+        persisted = Boolean(await saveShard('rag_consent', `${user.id}_${scriptId}`, rec, user.id));
+      } catch (_) {}
     }
-    sendJson(res, 200, { script_id: scriptId, granted: rec.granted, updated_at: rec.updated_at });
+    let deletion = null;
+    if (!granted) {
+      deletion = await deleteRagIndex(user.id, scriptId);
+    }
+    sendJson(res, 200, {
+      script_id: scriptId,
+      granted: rec.granted,
+      updated_at: rec.updated_at,
+      persisted,
+      ...(deletion ? { index_deletion: deletion } : {}),
+    });
     return true;
   }
 
@@ -141,8 +166,11 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
     const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
     if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
     if (db.ragConsents) delete db.ragConsents[`${user.id}:${scriptId}`];
-    deleteRagIndex(user.id, scriptId);
-    sendJson(res, 200, { script_id: scriptId, granted: false, revoked: true });
+    if (getPersistenceMode() !== 'memory') {
+      await deleteShard('rag_consent', `${user.id}_${scriptId}`).catch(() => {});
+    }
+    const deletion = await deleteRagIndex(user.id, scriptId);
+    sendJson(res, 200, { script_id: scriptId, granted: false, revoked: true, index_deletion: deletion });
     return true;
   }
 
@@ -154,8 +182,21 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
     if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
     const screenplay = db.screenplays?.[scriptId] || null;
     if (!screenplay) { sendJson(res, 404, { error: 'Screenplay not found' }); return true; }
-    const result = await indexScreenplayForRag({ scriptId, ownerId: user.id, screenplay });
-    sendJson(res, 200, result);
+    const script = db.scripts.find(s => s.id === scriptId) || null;
+    const isE2ee = Boolean(script?.isE2ee || script?.encrypted);
+    const serverConsent = Boolean(db.ragConsents?.[`${user.id}:${scriptId}`]?.granted);
+    const result = await indexScreenplayForRag({
+      scriptId,
+      ownerId: user.id,
+      screenplay,
+      mode: serverConsent ? 'hybrid' : 'bm25_only',
+      isE2ee,
+      consentGranted: serverConsent,
+    });
+    sendJson(res, 200, {
+      ...result,
+      consent_required_for_semantic: !serverConsent,
+    });
     return true;
   }
 
@@ -164,8 +205,8 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
     const scriptId = ragIndexMatch[1];
     const access = authService.checkScriptAccess(user, scriptId, 'Editor');
     if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
-    const deleted = deleteRagIndex(user.id, scriptId);
-    sendJson(res, 200, { script_id: scriptId, deleted });
+    const deletion = await deleteRagIndex(user.id, scriptId);
+    sendJson(res, 200, { script_id: scriptId, ...deletion });
     return true;
   }
 

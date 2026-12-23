@@ -100,7 +100,7 @@ await checkAsync('Index screenplay, hit cache, and delete index cleanly', async 
   assert.equal(r1.cached, false);
   const r2 = await indexScreenplayForRag({ scriptId: 'scr_p8', ownerId: 'user_a', screenplay: SAMPLE_SCREENPLAY });
   assert.equal(r2.cached, true);
-  assert.equal(deleteRagIndex('user_a', 'scr_p8'), true);
+  assert.equal((await deleteRagIndex('user_a', 'scr_p8')).deleted, true);
 });
 
 await checkAsync('Retrieval benchmark: BM25 vs Dense vs Hybrid (RRF)', async () => {
