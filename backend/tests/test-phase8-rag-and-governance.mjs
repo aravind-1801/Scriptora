@@ -171,7 +171,7 @@ check('LLM provider fails closed when no API key is configured', () => {
 
 check('Commercial ML registry fails closed on RESEARCH_ONLY / ds_33 / missing SHA', () => {
   const st = getCommercialRegistryState();
-  assert.equal(st.approved_models.length, 0);
+  assert.equal(st.approved_models.length, 1);
   assert.throws(() => validateCommercialManifest({
     eligibility: 'RESEARCH_ONLY',
     algorithm: 'xgboost_classifier',

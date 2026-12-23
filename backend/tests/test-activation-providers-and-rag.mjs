@@ -52,7 +52,7 @@ function clearEnv() {
 await runTest('Commercial ML gate rejects research-only, missing SHA, unsupported algo', () => {
   const cap = getMlCapabilities();
   assert.equal(cap.researchModelsAllowed, false);
-  assert.equal(getCommercialRegistryState().approved_models.length, 0);
+  assert.equal(getCommercialRegistryState().approved_models.length, 1);
   assert.equal(scoreScriptWithCommercialMl().available, false);
 
   assert.throws(() => validateCommercialManifest({ eligibility: 'RESEARCH_ONLY', commercial_sources: ['ds_33_screenplay_features'] }));

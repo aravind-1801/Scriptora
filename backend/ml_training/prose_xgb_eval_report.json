@@ -1,0 +1,138 @@
+{
+  "model_id": "scriptora_prose_storyboard_shot_size_v1",
+  "artifact_path": "C:\\Users\\DELL\\Desktop\\SCRIPTORA\\backend\\app\\services\\ml\\models\\scriptora_prose_storyboard_shot_size_v1.json",
+  "artifact_bytes": 84250,
+  "artifact_sha256": "37d7cbdad6191e8c403c760f4d79df47832c1cfc2f7989b03683cbd392fafaa1",
+  "feature_schema_sha256": "2a02533fd1d65f60008bb77a06b6e8da787a6ee8e638bc7e5e5b364569f6ad81",
+  "dataset": {
+    "name": "creDreams/PROSE",
+    "url": "https://github.com/creDreams/PROSE",
+    "license": "CC-BY-4.0",
+    "attribution": "Copyright (c) 2026 The PROSE Authors \u2014 https://github.com/creDreams/PROSE (CC BY 4.0)",
+    "episodes": 68,
+    "productions": [
+      "beyond-the-wall",
+      "his-toyboy",
+      "my-cure"
+    ],
+    "total_raw_shots": 2241,
+    "usable_shots": 1878,
+    "excluded": {
+      "ambiguous_or_rare_label": 315,
+      "blank_label": 47,
+      "empty_text": 1
+    },
+    "class_counts": {
+      "WS": 358,
+      "MS": 591,
+      "MCU": 565,
+      "CU": 364
+    }
+  },
+  "evaluation": {
+    "cv_strategy": "leave_one_production_out_3_fold",
+    "overall_xgb_macro_f1": 0.1905,
+    "overall_xgb_balanced_accuracy": 0.1951,
+    "overall_baseline_macro_f1": 0.1238,
+    "overall_baseline_balanced_accuracy": 0.164,
+    "beats_baseline_macro_f1": true,
+    "lopo_folds": [
+      {
+        "held_out_production": "beyond-the-wall",
+        "train_n": 1423,
+        "test_n": 455,
+        "xgb_macro_f1": 0.1892,
+        "xgb_balanced_accuracy": 0.259,
+        "baseline_macro_f1": 0.0771,
+        "baseline_balanced_accuracy": 0.25,
+        "beats_baseline_f1": true
+      },
+      {
+        "held_out_production": "his-toyboy",
+        "train_n": 1223,
+        "test_n": 655,
+        "xgb_macro_f1": 0.1959,
+        "xgb_balanced_accuracy": 0.2922,
+        "baseline_macro_f1": 0.0942,
+        "baseline_balanced_accuracy": 0.25,
+        "beats_baseline_f1": true
+      },
+      {
+        "held_out_production": "my-cure",
+        "train_n": 1110,
+        "test_n": 768,
+        "xgb_macro_f1": 0.1638,
+        "xgb_balanced_accuracy": 0.3128,
+        "baseline_macro_f1": 0.0799,
+        "baseline_balanced_accuracy": 0.25,
+        "beats_baseline_f1": true
+      }
+    ],
+    "confusion_matrix": [
+      [
+        43,
+        76,
+        217,
+        22
+      ],
+      [
+        52,
+        143,
+        364,
+        32
+      ],
+      [
+        72,
+        278,
+        193,
+        22
+      ],
+      [
+        50,
+        177,
+        109,
+        28
+      ]
+    ]
+  },
+  "classification_report": {
+    "WS": {
+      "precision": 0.19815668202764977,
+      "recall": 0.12011173184357542,
+      "f1-score": 0.14956521739130435,
+      "support": 358.0
+    },
+    "MS": {
+      "precision": 0.21216617210682492,
+      "recall": 0.24196277495769883,
+      "f1-score": 0.22608695652173913,
+      "support": 591.0
+    },
+    "MCU": {
+      "precision": 0.21857304643261607,
+      "recall": 0.3415929203539823,
+      "f1-score": 0.26657458563535913,
+      "support": 565.0
+    },
+    "CU": {
+      "precision": 0.2692307692307692,
+      "recall": 0.07692307692307693,
+      "f1-score": 0.11965811965811966,
+      "support": 364.0
+    },
+    "accuracy": 0.2167199148029819,
+    "macro avg": {
+      "precision": 0.224531667449465,
+      "recall": 0.19514762601958335,
+      "f1-score": 0.19047121980163056,
+      "support": 1878.0
+    },
+    "weighted avg": {
+      "precision": 0.2224835309453995,
+      "recall": 0.2167199148029819,
+      "f1-score": 0.20305214886579775,
+      "support": 1878.0
+    }
+  },
+  "xgboost_version": "3.2.0"
+}

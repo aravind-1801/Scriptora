@@ -33,9 +33,9 @@ await test('Intent classifier routes pacing, dialogue, continuity, production, a
   assert.ok(classifyIntent('Run xgboost salience score prediction').includes('commercial_ml'));
 });
 
-await test('Orchestrator capabilities report honest XGBoost licensing status and all 9 modules', () => {
+await test('Orchestrator capabilities report active XGBoost model and all 9 modules', () => {
   const cap = getOrchestratorCapabilities();
-  assert.equal(cap.commercial_ml.xgboost_inference, 'licensing_blocked');
+  assert.equal(cap.commercial_ml.xgboost_inference, 'enabled');
   assert.equal(cap.intelligence_modules.length, 9);
   assert.equal(cap.chatbots.main_ai_chatbot, 'connected_orchestrator');
 });
@@ -87,8 +87,9 @@ await test('Orchestrator enforces E2EE consent, conversation isolation, ML gate,
       userId: 'u_orch_1', scriptId: 'sc_orch_1', conversationId: e2eeBlocked.conversation_id,
       message: 'Run xgboost prediction on pacing', isE2ee: false, consentGranted: false,
     });
-    assert.equal(mlResp.ml_predictions.status, 'licensing_blocked');
-    assert.ok(mlResp.capabilities_invoked.includes('commercial_ml_gate'));
+    assert.equal(mlResp.ml_predictions.status, 'active');
+    assert.ok(mlResp.ml_predictions.prediction?.predicted_class);
+    assert.ok(mlResp.capabilities_invoked.includes('xgboost_shot_size_v1'));
     assert.ok(mlResp.capabilities_invoked.includes('rag_bm25'));
 
     // Cross-user isolation

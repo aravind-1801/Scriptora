@@ -12,7 +12,25 @@
 import crypto from 'node:crypto';
 import { db } from '../../models/db.js';
 import * as intelligenceService from '../intelligenceService.js';
-import { getCommercialRegistryState } from '../ml/commercialModelRegistry.js';
+import {
+  APPROVED_COMMERCIAL_MODELS,
+  getCommercialRegistryState,
+  resolveApprovedModelPath,
+} from '../ml/commercialModelRegistry.js';
+import { loadApprovedXgbModel, extractScreenplaySceneFeatures } from '../ml/xgbRunner.js';
+
+let cachedXgbInstance = null;
+function getShotSizeXgbModel() {
+  if (cachedXgbInstance) return cachedXgbInstance;
+  const manifest = APPROVED_COMMERCIAL_MODELS.find(m => m.model_id === 'scriptora_prose_storyboard_shot_size_v1');
+  if (!manifest) return null;
+  try {
+    cachedXgbInstance = loadApprovedXgbModel(resolveApprovedModelPath(manifest), manifest);
+    return cachedXgbInstance;
+  } catch (_) {
+    return null;
+  }
+}
 import { getLlmStatus, generateGroundedCompletion } from './llmProvider.js';
 import { getEmbeddingConfig } from './embeddingProvider.js';
 import { retrieveEvidence } from './intelligenceRagService.js';
@@ -46,7 +64,7 @@ export function classifyIntent(message = '') {
   if (/\b(theme|thematic|meaning|message|symbol|motif)\b/.test(q)) matched.push('theme');
   if (/\b(format|lint|heading|fountain|fdx|standard|page)\b/.test(q)) matched.push('formatting');
   if (/\b(production|breakdown|call sheet|shoot|location|cast|prop|vehicle|costume|schedule|budget|storyboard)\b/.test(q)) matched.push('production');
-  if (/\b(xgboost|random forest|predict|salience|score|ml|model|regression|classif|cluster)\b/.test(q)) matched.push('commercial_ml');
+  if (/\b(xgboost|random forest|predict|salience|shot size|shot-size|camera shot|storyboard|ml|model|regression|classif|cluster)\b/.test(q)) matched.push('commercial_ml');
   return matched;
 }
 
@@ -239,16 +257,42 @@ export async function runAiOrchestrator({
     } catch (_) {}
   }
 
-  // 4. Fail-closed commercial ML registry (never fabricate predictions)
+  // 4. Approved commercial ML inference (XGBoost PROSE shot-size model — real tree evaluation)
   const mlState = getCommercialRegistryState();
   if (intents.includes('commercial_ml')) {
-    capabilitiesInvoked.push('commercial_ml_gate');
-    mlStatus = {
-      available: mlState.approved_models.length > 0,
-      status: mlState.approved_models.length > 0 ? 'available' : 'licensing_blocked',
-      approved_models: mlState.approved_models.length,
-      note: mlState.approved_models.length > 0 ? 'Approved model available.' : 'No commercially approved XGBoost or ML model is currently deployed (0/77 research models cleared).',
-    };
+    const xgbModel = getShotSizeXgbModel();
+    if (xgbModel && screenplay && Array.isArray(screenplay.scenes) && screenplay.scenes.length > 0) {
+      capabilitiesInvoked.push('xgboost_shot_size_v1');
+      const targetScene = screenplay.scenes[0];
+      const feats = extractScreenplaySceneFeatures(targetScene);
+      const pred = xgbModel.predict(feats);
+      mlStatus = {
+        available: true,
+        status: 'active',
+        approved_models: mlState.approved_models.length,
+        scene_evaluated: targetScene.heading || targetScene.id || 'Scene 1',
+        prediction: pred,
+        features_used: xgbModel.artifact.feature_names,
+        attribution: xgbModel.manifest.attribution,
+      };
+    } else if (xgbModel) {
+      capabilitiesInvoked.push('commercial_ml_gate');
+      mlStatus = {
+        available: true,
+        status: 'active_no_scene_selected',
+        approved_models: mlState.approved_models.length,
+        model_id: xgbModel.manifest.model_id,
+        note: 'Select a screenplay with scenes to run XGBoost shot-size prediction.',
+      };
+    } else {
+      capabilitiesInvoked.push('commercial_ml_gate');
+      mlStatus = {
+        available: false,
+        status: 'model_unavailable',
+        approved_models: 0,
+        note: 'Approved XGBoost artifact unavailable.',
+      };
+    }
   }
 
   // 5. LLM Reasoning via Groq (or configured OpenAI-compatible provider)

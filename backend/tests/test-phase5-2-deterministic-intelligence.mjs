@@ -211,7 +211,7 @@ async function runTests() {
     const otherToken = 'mock-user:p52-u2:bob@scriptora.studio:Bob Outsider';
 
     const health = await request('/api/health');
-    assert(health.status === 200 && health.body.capabilities?.tier1Deterministic === true && health.body.capabilities?.tier2Ml === false, 'GET /api/health reports Phase 5.2 deterministic capability truthfully');
+    assert(health.status === 200 && health.body.capabilities?.tier1Deterministic === true && health.body.capabilities?.tier2Ml === true, 'GET /api/health reports dynamic deterministic + approved commercial ML capability truthfully');
 
     const unauthIntel = await request('/api/intelligence/any-id/analysis');
     assert(unauthIntel.status === 401, 'Unauthenticated GET /api/intelligence/:id/analysis rejected (401)');
