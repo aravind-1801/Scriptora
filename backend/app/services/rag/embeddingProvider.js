@@ -15,8 +15,8 @@ import { normalizeForSearch } from './screenplayChunker.js';
 
 const EMBED_DEFAULTS = Object.freeze({
   gemini: {
-    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    model: 'text-embedding-004',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    model: 'gemini-embedding-001',
     dimensions: 768,
   },
   nvidia: {
@@ -205,18 +205,66 @@ export async function embedTexts(
   }
 
   const allVectors = [];
-  const endpoint = `${cfg.baseUrl}/embeddings`;
   const effectiveBatch = Math.max(1, Math.min(batchSize, 96));
+
+  function l2Normalize(vec) {
+    let sumSq = 0;
+    for (let i = 0; i < vec.length; i++) sumSq += vec[i] * vec[i];
+    const norm = Math.sqrt(sumSq);
+    if (!Number.isFinite(norm) || norm === 0) {
+      throw new Error('EMBEDDING_VALIDATION_ERROR: zero or non-finite vector norm.');
+    }
+    return vec.map(x => x / norm);
+  }
 
   try {
     for (let start = 0; start < arr.length; start += effectiveBatch) {
       const slice = arr.slice(start, start + effectiveBatch);
-      const payload = {
-        model: cfg.model,
-        input: slice,
-      };
-      if (cfg.provider === 'nvidia') {
-        payload.input_type = inputType === 'query' ? 'query' : 'passage';
+      const isGemini = cfg.provider === 'gemini';
+      const taskType = inputType === 'query' ? 'RETRIEVAL_QUERY' : 'RETRIEVAL_DOCUMENT';
+
+      let endpoint;
+      let headers;
+      let payload;
+
+      if (isGemini) {
+        const cleanModel = cfg.model.replace(/^models\//, '');
+        headers = {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': cfg.apiKey,
+        };
+        if (slice.length === 1) {
+          endpoint = `${cfg.baseUrl}/models/${encodeURIComponent(cleanModel)}:embedContent`;
+          payload = {
+            model: `models/${cleanModel}`,
+            content: { parts: [{ text: slice[0] }] },
+            taskType,
+            outputDimensionality: cfg.dimensions,
+          };
+        } else {
+          endpoint = `${cfg.baseUrl}/models/${encodeURIComponent(cleanModel)}:batchEmbedContents`;
+          payload = {
+            requests: slice.map(text => ({
+              model: `models/${cleanModel}`,
+              content: { parts: [{ text }] },
+              taskType,
+              outputDimensionality: cfg.dimensions,
+            })),
+          };
+        }
+      } else {
+        endpoint = `${cfg.baseUrl}/embeddings`;
+        headers = {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfg.apiKey}`,
+        };
+        payload = {
+          model: cfg.model,
+          input: slice,
+        };
+        if (cfg.provider === 'nvidia') {
+          payload.input_type = inputType === 'query' ? 'query' : 'passage';
+        }
       }
 
       let respData = null;
@@ -225,15 +273,18 @@ export async function embedTexts(
         try {
           const resp = await fetchImpl(endpoint, {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${cfg.apiKey}`,
-            },
+            headers,
             body: JSON.stringify(payload),
             signal: AbortSignal.timeout(Math.max(1000, timeoutMs)),
           });
+          if (resp.status === 401 || resp.status === 403) {
+            throw new Error(`EMBEDDING_AUTH_ERROR_${resp.status}`);
+          }
+          if (resp.status === 404) {
+            throw new Error('EMBEDDING_MODEL_UNAVAILABLE_404');
+          }
           if (resp.status === 429 || resp.status >= 500) {
-            lastErr = new Error(`EMBEDDING_HTTP_${resp.status}`);
+            lastErr = new Error(resp.status === 429 ? 'EMBEDDING_RATE_LIMITED_429' : `EMBEDDING_HTTP_${resp.status}`);
             if (attempt < maxRetries) {
               await new Promise(r => setTimeout(r, 250 * (2 ** attempt)));
               continue;
@@ -247,8 +298,9 @@ export async function embedTexts(
           break;
         } catch (err) {
           lastErr = err;
+          const isAuthOr404 = /EMBEDDING_(AUTH_ERROR|MODEL_UNAVAILABLE)/.test(String(err?.message || ''));
           const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError';
-          if (attempt < maxRetries && !isTimeout) {
+          if (attempt < maxRetries && !isTimeout && !isAuthOr404) {
             await new Promise(r => setTimeout(r, 250 * (2 ** attempt)));
             continue;
           }
@@ -256,10 +308,25 @@ export async function embedTexts(
         }
       }
 
-      const rawItems = Array.isArray(respData?.data) ? respData.data : [];
-      rawItems.sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
-      const batchVectors = rawItems.map(it => it.embedding);
+      let batchVectors;
+      if (isGemini) {
+        if (slice.length === 1) {
+          const vals = respData?.embedding?.values ?? respData?.embeddings?.[0]?.values;
+          batchVectors = [vals];
+        } else {
+          const items = Array.isArray(respData?.embeddings) ? respData.embeddings : [];
+          batchVectors = items.map(it => it?.values);
+        }
+      } else {
+        const rawItems = Array.isArray(respData?.data) ? respData.data : [];
+        rawItems.sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+        batchVectors = rawItems.map(it => it.embedding);
+      }
+
       validateVectors(batchVectors, slice.length, cfg.dimensions);
+      if (isGemini) {
+        batchVectors = batchVectors.map(l2Normalize);
+      }
       allVectors.push(...batchVectors);
     }
 

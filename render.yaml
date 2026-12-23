@@ -41,13 +41,13 @@ services:
       - key: SCRIPTORA_LLM_BASE_URL
         value: https://api.groq.com/openai/v1
       - key: SCRIPTORA_EMBEDDING_PROVIDER
-        value: nvidia
+        value: gemini
       - key: SCRIPTORA_EMBEDDING_MODEL
-        value: snowflake/arctic-embed-l
+        value: gemini-embedding-001
       - key: SCRIPTORA_EMBEDDING_DIM
-        value: "1024"
+        value: "768"
       - key: SCRIPTORA_EMBEDDING_API_KEY
         sync: false
       - key: SCRIPTORA_EMBEDDING_BASE_URL
-        sync: false
+        value: https://generativelanguage.googleapis.com/v1beta
 
