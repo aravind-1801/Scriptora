@@ -10,6 +10,7 @@ import {
   resolveAnalysisSync,
   resolveProductionExtractionSync
 } from '../utils/intelligenceClient.js';
+import { sendAiChatMessage } from '../services/aiChatClient.js';
 
 export const vectorDetails = {
   pacing: {
@@ -1121,8 +1122,14 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
   async function ask(q) {
     if (!q || !answerBox) return;
     answerBox.classList.remove('hidden');
-    answerBox.textContent = 'Computing deterministic answer...';
-    const ans = await api.queryIntelligence(q, scriptId);
+    answerBox.textContent = 'Analyzing via central AI orchestrator...';
+    let ans = '';
+    try {
+      const orch = await sendAiChatMessage({ message: q, scriptId });
+      ans = orch?.answer || '';
+    } catch (_) {
+      ans = await api.queryIntelligence(q, scriptId);
+    }
     answerBox.textContent = ans;
   }
 

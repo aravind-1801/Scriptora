@@ -14,6 +14,11 @@ import crypto from 'node:crypto';
 import { normalizeForSearch } from './screenplayChunker.js';
 
 const EMBED_DEFAULTS = Object.freeze({
+  gemini: {
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    model: 'text-embedding-004',
+    dimensions: 768,
+  },
   nvidia: {
     baseUrl: 'https://integrate.api.nvidia.com/v1',
     model: 'snowflake/arctic-embed-l',

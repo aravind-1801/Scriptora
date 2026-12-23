@@ -17,6 +17,7 @@ import { buildGroundedRagPrompt } from './ragPromptBuilder.js';
 import { validateRagResponse } from './ragResponseValidator.js';
 import { getLlmStatus, generateGroundedCompletion } from './llmProvider.js';
 import { getEmbeddingConfig } from './embeddingProvider.js';
+import { saveShard, loadShard, deleteShard, getPersistenceMode } from '../../db/cloudStore.js';
 
 const MAX_INDEXES = 64;
 const indexStore = new Map();
@@ -47,8 +48,51 @@ export async function indexScreenplayForRag({ scriptId, ownerId, screenplay, for
       embedding_model: existing.vector.model,
       embedding_index_version: existing.vector.indexVersion,
       is_production_semantic: existing.vector.isProductionSemantic,
+      persistent_store: getPersistenceMode(),
       cached: true,
     };
+  }
+
+  // Attempt durable hydration from cloudStore (supabase-storage or postgres) after restart
+  if (!force && !existing && getPersistenceMode() !== 'memory') {
+    try {
+      const persisted = await loadShard('rag_index', `${ownerId || 'anon'}_${scriptId}`);
+      if (
+        persisted &&
+        persisted.content_sha256 === canonical.content_sha256 &&
+        persisted.index_version === targetEmb.index_version &&
+        Array.isArray(persisted.items)
+      ) {
+        const bm25 = new Bm25KeywordRetriever().index(canonical.chunks);
+        const vector = new VectorRetriever();
+        vector.model = persisted.model;
+        vector.dimensions = persisted.dimensions;
+        vector.indexVersion = persisted.index_version;
+        vector.isProductionSemantic = Boolean(persisted.is_production_semantic);
+        vector.items = persisted.items;
+        indexStore.set(key, {
+          owner_id: ownerId,
+          script_id: scriptId,
+          content_sha256: canonical.content_sha256,
+          canonical,
+          bm25,
+          vector,
+          indexed_at: persisted.indexed_at || new Date().toISOString(),
+        });
+        return {
+          script_id: scriptId,
+          content_sha256: canonical.content_sha256,
+          scene_count: canonical.scene_count,
+          block_count: canonical.block_count,
+          embedding_model: vector.model,
+          embedding_index_version: vector.indexVersion,
+          is_production_semantic: vector.isProductionSemantic,
+          persistent_store: getPersistenceMode(),
+          hydrated_from_store: true,
+          cached: true,
+        };
+      }
+    } catch (_) {}
   }
 
   const bm25 = new Bm25KeywordRetriever().index(canonical.chunks);
@@ -58,6 +102,7 @@ export async function indexScreenplayForRag({ scriptId, ownerId, screenplay, for
     const oldest = indexStore.keys().next().value;
     if (oldest) indexStore.delete(oldest);
   }
+  const nowIso = new Date().toISOString();
   indexStore.set(key, {
     owner_id: ownerId,
     script_id: scriptId,
@@ -65,8 +110,32 @@ export async function indexScreenplayForRag({ scriptId, ownerId, screenplay, for
     canonical,
     bm25,
     vector,
-    indexed_at: new Date().toISOString(),
+    indexed_at: nowIso,
   });
+
+  // Persist non-E2EE RAG index durably via cloudStore
+  const storeMode = getPersistenceMode();
+  let persistedOk = false;
+  if (storeMode !== 'memory') {
+    try {
+      persistedOk = await saveShard(
+        'rag_index',
+        `${ownerId || 'anon'}_${scriptId}`,
+        {
+          owner_id: ownerId,
+          script_id: scriptId,
+          content_sha256: canonical.content_sha256,
+          model: vector.model,
+          dimensions: vector.dimensions,
+          index_version: vector.indexVersion,
+          is_production_semantic: vector.isProductionSemantic,
+          items: vector.items,
+          indexed_at: nowIso,
+        },
+        ownerId
+      );
+    } catch (_) {}
+  }
 
   return {
     script_id: scriptId,
@@ -76,12 +145,16 @@ export async function indexScreenplayForRag({ scriptId, ownerId, screenplay, for
     embedding_model: vector.model,
     embedding_index_version: vector.indexVersion,
     is_production_semantic: vector.isProductionSemantic,
+    persistent_store: persistedOk ? storeMode : 'memory',
     cached: false,
   };
 }
 
 export function deleteRagIndex(ownerId, scriptId) {
   if (!scriptId) return false;
+  if (getPersistenceMode() !== 'memory') {
+    deleteShard('rag_index', `${ownerId || 'anon'}_${scriptId}`).catch(() => {});
+  }
   return indexStore.delete(storeKey(ownerId, scriptId));
 }
 

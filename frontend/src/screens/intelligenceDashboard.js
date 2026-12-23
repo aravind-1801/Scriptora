@@ -5,6 +5,7 @@ import * as api from '../services/api.js';
 import { showToast } from '../components/toast.js';
 import { openModal, closeModal } from '../utils/popupPosition.js';
 import { resolveScreenplaySync, resolveAnalysisSync } from '../utils/intelligenceClient.js';
+import { sendAiChatMessage } from '../services/aiChatClient.js';
 
 function formatVectorBadge(statusObj) {
   if (!statusObj || statusObj.supported === false) {
@@ -334,7 +335,13 @@ export function attachIntelligenceDashboardEvents(navigate) {
       aiTitle.textContent = 'Screenplay Answer';
       aiBody.textContent = 'Inspecting screenplay blocks...';
 
-      const answer = await api.queryIntelligence(q, scriptId);
+      let answer = '';
+      try {
+        const orch = await sendAiChatMessage({ message: q, scriptId });
+        answer = orch?.answer || '';
+      } catch (_) {
+        answer = await api.queryIntelligence(q, scriptId);
+      }
       aiBody.textContent = answer;
       queryInput.value = '';
     };
