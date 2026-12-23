@@ -30,4 +30,24 @@ services:
         sync: false
       - key: JWT_SECRET
         generateValue: true
+      - key: NVIDIA_API_KEY
+        sync: false
+      - key: SCRIPTORA_LLM_PROVIDER
+        value: nvidia
+      - key: SCRIPTORA_LLM_MODEL
+        value: meta/llama-3.1-8b-instruct
+      - key: SCRIPTORA_LLM_API_KEY
+        sync: false
+      - key: SCRIPTORA_LLM_BASE_URL
+        sync: false
+      - key: SCRIPTORA_EMBEDDING_PROVIDER
+        value: nvidia
+      - key: SCRIPTORA_EMBEDDING_MODEL
+        value: nvidia/nv-embedqa-e5-v5
+      - key: SCRIPTORA_EMBEDDING_DIM
+        value: "1024"
+      - key: SCRIPTORA_EMBEDDING_API_KEY
+        sync: false
+      - key: SCRIPTORA_EMBEDDING_BASE_URL
+        sync: false
 

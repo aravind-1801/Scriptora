@@ -128,3 +128,11 @@ scriptora-pdf-imports/
 !/scriptora_dataset/phase_6.2/
 !/scriptora_dataset/phase_6.3/
 !/scriptora_dataset/phase_6.4/
+
+# ============================================================================
+# 11. Local Launch Film & Unwanted Research Mirrors
+# ============================================================================
+/scriptora_launch_film/
+/SCRIPTORA-LAUNCH-FILM/
+/OG_ML/
+/og_ml/
