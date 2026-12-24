@@ -297,14 +297,14 @@ try {
     }
   });
 
-  await test('6. Scoring methodology excludes descriptive-only categories & discloses rubrics and coverage', () => {
+  await test('6. Scoring methodology evaluates 7 deterministic categories, keeps AI modules separate & discloses rubrics and coverage', () => {
     const out = analyzeScreenplayDeterministic(db.screenplays[TEST_SCRIPT_ID], { script: { id: TEST_SCRIPT_ID } });
-    assert.equal(out.scores.characterArc, null, 'characterArc must not be scored purely from counts');
-    assert.equal(out.scores.storyStructure, null, 'storyStructure must not be scored purely from counts');
+    assert(typeof out.scores.characterArc === 'number' && out.scores.characterArc >= 0 && out.scores.characterArc <= 100, 'characterArc must be a valid 0-100 deterministic index');
+    assert(typeof out.scores.storyStructure === 'number' && out.scores.storyStructure >= 0 && out.scores.storyStructure <= 100, 'storyStructure must be a valid 0-100 deterministic index');
     assert.equal(out.scores.emotion, null);
     assert.equal(out.scores.theme, null);
     assert.equal(out.scores.cinema, null);
-    assert.equal(out.scoreCoverage.evaluatedCount, 5);
+    assert.equal(out.scoreCoverage.evaluatedCount, 7);
     assert(out.scoreRubrics.pacing.method && out.scoreRubrics.pacing.evidence && out.scoreRubrics.pacing.limitations && out.scoreRubrics.pacing.improve);
     assert.equal(out.vectorStatus.emotion.status, 'llm_assisted_no_ml');
     assert.equal(out.vectorStatus.theme.status, 'llm_assisted_no_ml');
@@ -445,23 +445,26 @@ try {
     assert.equal(s1State.visible, false);
     assert.equal(s1State.importDisabled, true);
 
-    // Switch to scene 2 with importable findings -> toolbar visible
+    // Switch to scene 2 with importable findings, none selected -> toolbar stays hidden until 1+ selected
     const s2State = computeImportToolbarState(scene2, []);
-    assert.equal(s2State.visible, true);
+    assert.equal(s2State.hasImportable, true);
+    assert.equal(s2State.visible, false);
     assert.equal(s2State.importableCount, 2);
     assert.equal(s2State.selectAllChecked, false);
 
-    // Select all on scene 2
+    // Select all on scene 2 -> toolbar becomes visible
     const s2All = computeImportToolbarState(scene2, s2State.importableIds);
+    assert.equal(s2All.visible, true);
     assert.equal(s2All.selectAllChecked, true);
     assert.equal(s2All.selectedCount, 2);
     assert.equal(s2All.buttonLabel, 'Add 2 to Script Breakdown');
 
-    // Switch to scene 3 -> old scene 2 selections cleared / excluded
+    // Switch to scene 3 -> old scene 2 selections cleared / excluded -> toolbar hides again
     const s3State = computeImportToolbarState(scene3, s2All.selectedIds);
     assert.equal(s3State.selectedCount, 0);
     assert.equal(s3State.importDisabled, true);
-    assert.equal(s3State.visible, true);
+    assert.equal(s3State.hasImportable, true);
+    assert.equal(s3State.visible, false);
 
     // Verify DOM always renders #findings-import-toolbar and uses single .onchange bindings
     const ia = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');

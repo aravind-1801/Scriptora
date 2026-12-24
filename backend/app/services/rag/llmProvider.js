@@ -107,6 +107,32 @@ function parseJsonPayload(rawText) {
   }
 }
 
+export function formatSafeLlmErrorMessage(reason = '') {
+  switch (String(reason || '')) {
+    case 'no_llm_provider_configured':
+      return 'AI provider is not configured on the server yet.';
+    case 'provider_auth_error_401':
+      return 'AI provider authentication failed (401). Please verify the configured provider and API key.';
+    case 'provider_auth_error_403':
+      return 'AI provider access was denied (403). Please verify provider permissions.';
+    case 'provider_rate_limited':
+      return 'AI provider is temporarily rate-limited (429). Please retry in a moment.';
+    case 'provider_timeout':
+      return 'AI provider request timed out. Please retry.';
+    case 'provider_network_error':
+      return 'Could not reach the AI provider due to a network error. Please retry.';
+    case 'malformed_provider_response':
+      return 'AI provider returned an unexpected response format. Please retry.';
+    case 'explicit_ai_consent_required':
+      return 'Explicit AI consent is required before sending screenplay content to an external AI provider.';
+    default:
+      if (/^provider_http_\d+/.test(String(reason || ''))) {
+        return `AI provider returned an error (${reason.replace('provider_http_', 'HTTP ')}). Please retry.`;
+      }
+      return 'AI generation is currently unavailable. Please check the AI provider configuration.';
+  }
+}
+
 export async function generateGroundedCompletion({
   systemPrompt = '',
   userPrompt = '',
@@ -157,7 +183,7 @@ export async function generateGroundedCompletion({
   const payload = {
     model: cfg.model,
     temperature: 0.1,
-    max_tokens: 1500,
+    max_tokens: 2000,
     messages: [
       ...(systemPrompt ? [{ role: 'system', content: systemPrompt }] : []),
       { role: 'user', content: userPrompt },

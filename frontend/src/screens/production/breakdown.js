@@ -4,6 +4,7 @@ import { renderProdSubNav, cleanScriptParam, renderRequiresScriptScreen } from '
 import { store } from '../../state/store.js';
 import * as api from '../../services/api.js';
 import { showToast } from '../../components/toast.js';
+import { getProductionCategoryStyle, formatSceneListLabel } from '../../utils/productionCategoryStyles.js';
 import { exportBreakdownPdf } from '../../services/pdfExport.js';
 import { prepareExportPayload, exportClientPdf, exportClientCsv } from '../../utils/exportClient.js';
 import { openModal, closeModal } from '../../utils/popupPosition.js';
@@ -757,6 +758,7 @@ export async function attachBreakdownEvents(navigate, fromParam = null, scriptPa
       const isEditing = activeEditingItemId === item.id;
 
       const catCfg = CATEGORY_CONFIG[item.category] || { icon: 'label' };
+      const catStyle = getProductionCategoryStyle(item.category);
 
       // Status badge: remove prominent Confirmed badge per visual cleanup, preserve Needs Review & Excluded states
       const statusBadge = isReview
@@ -765,9 +767,9 @@ export async function attachBreakdownEvents(navigate, fromParam = null, scriptPa
         ? `<span class="px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-medium flex items-center gap-1">Excluded</span>`
         : '';
 
-      // Multi-scene pills
+      // Multi-scene pills (full labels: Scene 2 / Scenes 2, 4, 5)
       const scenesArr = Array.isArray(item.scenes) && item.scenes.length > 0 ? item.scenes : [item.sceneNumber];
-      const scenesDisplay = scenesArr.map(s => `Sc ${s}`).join(', ');
+      const scenesDisplay = formatSceneListLabel(scenesArr);
 
       return `
         <div class="bg-white rounded-xl border border-slate-200/80 p-3.5 sm:p-4 shadow-xs hover:border-slate-300 transition-colors flex flex-col gap-2.5" data-id="${item.id}">
@@ -779,9 +781,9 @@ export async function attachBreakdownEvents(navigate, fromParam = null, scriptPa
                 <span class="material-symbols-outlined text-[13px]">movie</span>
                 <span>${scenesDisplay}</span>
               </span>
-              <span class="px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-[11px] font-medium text-slate-700 flex items-center gap-1 shrink-0">
-                <span class="material-symbols-outlined text-[13px] text-slate-400">${catCfg.icon}</span>
-                <span>${item.category}</span>
+              <span class="px-2 py-0.5 rounded-md ${catStyle.badgeClass} text-[11px] font-semibold flex items-center gap-1 shrink-0">
+                <span class="material-symbols-outlined text-[13px]">${catCfg.icon}</span>
+                <span>${catStyle.label}</span>
               </span>
               ${statusBadge}
             </div>

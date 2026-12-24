@@ -67,37 +67,84 @@ function titleCase(str) {
     .replace(/\b([a-z])/g, (_, ch) => ch.toUpperCase());
 }
 
-function makeDeterministicId(scriptId, sceneNumber, category, normalizedKey) {
-  const cleanKey = `${category}:${sceneNumber}:${normalizedKey}`.toLowerCase();
+function normalizeEntityKey(name) {
+  return String(name || '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .replace(/^[.,;:!?\-]+|[.,;:!?\-]+$/g, '')
+    .toUpperCase();
+}
+
+function makeDeterministicId(scriptId, category, normalizedKey) {
+  const cleanKey = `${category}:${normalizedKey}`.toLowerCase();
   let h = 0x811c9dc5;
   for (let i = 0; i < cleanKey.length; i++) {
     h ^= cleanKey.charCodeAt(i);
     h = Math.imul(h, 0x01000193);
   }
-  return `det-${(scriptId || 'scr').slice(0, 8)}-${sceneNumber}-${(h >>> 0).toString(36)}`;
+  return `det-${(scriptId || 'scr').slice(0, 8)}-${(h >>> 0).toString(36)}`;
 }
 
 /**
- * Deterministically extract grounded production breakdown elements and scene-level
- * production notes from a SCRIPTORA screenplay object.
+ * Deterministically extract and CONSOLIDATE grounded production breakdown
+ * elements screenplay-wide (one entity record per category + canonical name,
+ * retaining all associated scenes, sceneIds, blockIds, and evidence passages).
  */
 export function extractProductionBreakdownDeterministic(screenplay, scriptId = null) {
   const scenesRaw = Array.isArray(screenplay?.scenes) ? screenplay.scenes : [];
-  const items = [];
+  const entityMap = new Map(); // `${category}:${normName}` -> consolidated item
   const sceneSummaries = [];
   const notes = [];
-  const seenPerScene = new Set(); // `${sceneNumber}:${category}:${normName}`
 
   const addItem = (entry) => {
-    const normName = String(entry.name || '').trim().toUpperCase();
+    const normName = normalizeEntityKey(entry.name);
     if (!normName) return;
-    const dedupKey = `${entry.sceneNumber}:${entry.category}:${normName}`;
-    if (seenPerScene.has(dedupKey)) return;
-    seenPerScene.add(dedupKey);
-    items.push({
-      id: makeDeterministicId(scriptId, entry.sceneNumber, entry.category, normName),
+    const dedupKey = `${entry.category}:${normName}`;
+    const evidenceEntry = {
+      sceneNumber: Number(entry.sceneNumber || 1),
+      sceneId: entry.sceneId || `scene-${entry.sceneNumber || 1}`,
+      blockId: entry.sourceBlockId || null,
+      blockType: entry.sourceBlockType || null,
+      snippet: String(entry.sourceSnippet || ''),
+      rule: entry.extractionRule || 'deterministic_rule',
+      confidence: typeof entry.confidence === 'number' ? entry.confidence : 0.65,
+    };
+
+    if (entityMap.has(dedupKey)) {
+      const existing = entityMap.get(dedupKey);
+      if (!existing.scenes.includes(evidenceEntry.sceneNumber)) {
+        existing.scenes.push(evidenceEntry.sceneNumber);
+        existing.scenes.sort((a, b) => a - b);
+      }
+      if (!existing.sceneIds.includes(evidenceEntry.sceneId)) {
+        existing.sceneIds.push(evidenceEntry.sceneId);
+      }
+      const alreadyHasSnippet = existing.evidence.some(
+        ev => ev.sceneNumber === evidenceEntry.sceneNumber && ev.snippet === evidenceEntry.snippet
+      );
+      if (!alreadyHasSnippet) {
+        existing.evidence.push(evidenceEntry);
+      }
+      if (evidenceEntry.blockId && !existing.sourceBlockIds.includes(evidenceEntry.blockId)) {
+        existing.sourceBlockIds.push(evidenceEntry.blockId);
+      }
+      // Keep earliest scene for legacy sceneNumber/sceneId compatibility
+      existing.sceneNumber = existing.scenes[0];
+      existing.sceneId = existing.sceneIds[0];
+      existing.confidence = Math.max(existing.confidence || 0, evidenceEntry.confidence);
+      existing.extractionConfidence = existing.confidence;
+      return;
+    }
+
+    entityMap.set(dedupKey, {
+      id: makeDeterministicId(scriptId, entry.category, normName),
       scriptId,
-      ...entry
+      canonicalName: normName,
+      ...entry,
+      scenes: [evidenceEntry.sceneNumber],
+      sceneIds: [evidenceEntry.sceneId],
+      sourceBlockIds: evidenceEntry.blockId ? [evidenceEntry.blockId] : [],
+      evidence: [evidenceEntry],
     });
   };
 
@@ -273,6 +320,7 @@ export function extractProductionBreakdownDeterministic(screenplay, scriptId = n
     });
   });
 
+  const items = [...entityMap.values()].sort((a, b) => a.sceneNumber - b.sceneNumber || a.category.localeCompare(b.category) || a.name.localeCompare(b.name));
   const byCategory = {};
   for (const item of items) {
     byCategory[item.category] = (byCategory[item.category] || 0) + 1;

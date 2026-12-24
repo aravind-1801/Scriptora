@@ -40,6 +40,17 @@ export function renderIndividualAnalysisSelectorScreen() {
   const hasContent = (analysis?.summary?.wordCount || 0) > 0;
   const extraction = resolveProductionExtractionSync(screenplay, scriptId);
 
+  const readCachedAiScore = (moduleKey) => {
+    try {
+      const hash = analysis?.contentSha256 || 'default';
+      const raw = sessionStorage.getItem(`scriptora_mod_insight:${scriptId}:${moduleKey}:${hash}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return typeof parsed?.score === 'number' && Number.isFinite(parsed.score) ? parsed.score : null;
+    } catch {
+      return null;
+    }
+  };
   const localWorkspace = isLocalMode();
   const tiles = [
     {
@@ -49,7 +60,7 @@ export function renderIndividualAnalysisSelectorScreen() {
       icon: 'speed',
       score: hasContent ? (scores.pacing ?? null) : null,
       badge: 'Evaluated',
-      telemetry: hasContent ? `${m.totalScenes || 0} scenes · med ${Math.round(m.sceneLengthDistribution?.median || 0)}w` : '0 scenes authored'
+      telemetry: hasContent ? `${m.totalScenes || 0} ${(m.totalScenes || 0) === 1 ? 'scene' : 'scenes'} · med ${Math.round(m.sceneLengthDistribution?.median || 0)}w` : '0 scenes authored'
     },
     {
       type: 'dialogue',
@@ -83,20 +94,18 @@ export function renderIndividualAnalysisSelectorScreen() {
       title: 'Character Distribution',
       desc: 'Speaking roles, dialogue share, co-occurrence & 4-quarter presence.',
       icon: 'alt_route',
-      score: null,
-      hideScoreSlot: true,
+      score: hasContent ? (scores.characterArc ?? null) : null,
       badge: 'Measured',
-      telemetry: hasContent ? `${m.speakingCharacters || 0} speaking · ${m.totalDialogueWords || 0}w` : '0 characters'
+      telemetry: hasContent ? `${m.speakingCharacters || 0} speaking · ${m.totalDialogueWords || 0} words` : '0 characters'
     },
     {
       type: 'story-structure',
       title: 'Segment Balance',
       desc: 'Positional 4-quarter word & scene distribution across your script.',
       icon: 'account_tree',
-      score: null,
-      hideScoreSlot: true,
+      score: hasContent ? (scores.storyStructure ?? null) : null,
       badge: 'Positional',
-      telemetry: hasContent ? `4 quarters · ${m.totalWords || 0}w (${m.totalScenes || 0} sc)` : '0 scenes'
+      telemetry: hasContent ? `4 quarters · ${m.totalWords || 0} words` : '0 scenes'
     },
     {
       type: 'scene',
@@ -106,7 +115,7 @@ export function renderIndividualAnalysisSelectorScreen() {
       score: null,
       hideScoreSlot: true,
       badge: 'Facts',
-      telemetry: hasContent ? `${m.totalScenes || 0} scene${m.totalScenes === 1 ? '' : 's'} ready` : '0 scenes'
+      telemetry: hasContent ? `${m.totalScenes || 0} ${(m.totalScenes || 0) === 1 ? 'scene' : 'scenes'} ready` : '0 scenes'
     },
     {
       type: 'production',
@@ -115,40 +124,37 @@ export function renderIndividualAnalysisSelectorScreen() {
       icon: 'movie_creation',
       score: hasContent ? (scores.production ?? null) : null,
       badge: 'Rule Pre-Fill',
-      telemetry: hasContent ? `${extraction.totalExtracted || 0} extracted (${m.sceneHeadingDistribution?.uniqueLocationsCount || 0} locs)` : '0 elements'
+      telemetry: hasContent ? `${extraction.totalExtracted || 0} entities (${m.sceneHeadingDistribution?.uniqueLocationsCount || 0} locations)` : '0 elements'
     },
     {
       type: 'emotion',
       title: 'Emotion',
-      desc: 'LLM-assisted emotional tone, tension & scene shifts.',
+      desc: 'Emotional tone, shifts, tension & scene-linked insights.',
       icon: 'favorite',
-      score: null,
+      score: hasContent ? readCachedAiScore('emotion') : null,
       isAiModule: true,
-      hideScoreSlot: true,
-      badge: 'LLM-Assisted',
-      telemetry: localWorkspace ? 'Local mode · Cloud req.' : 'AI analysis · Consent req.'
+      badge: 'AI Analysis',
+      telemetry: localWorkspace ? 'Local workspace' : (hasContent ? 'Auto-analyzed' : 'Add scenes')
     },
     {
       type: 'theme',
       title: 'Theme',
-      desc: 'LLM-assisted thematic threads, conflicts & ending review.',
+      desc: 'Thematic threads, conflicting beliefs & ending review.',
       icon: 'lightbulb',
-      score: null,
+      score: hasContent ? readCachedAiScore('theme') : null,
       isAiModule: true,
-      hideScoreSlot: true,
-      badge: 'LLM-Assisted',
-      telemetry: localWorkspace ? 'Local mode · Cloud req.' : 'AI analysis · Consent req.'
+      badge: 'AI Analysis',
+      telemetry: localWorkspace ? 'Local workspace' : (hasContent ? 'Auto-analyzed' : 'Add scenes')
     },
     {
       type: 'cinema',
       title: 'Cinema',
-      desc: 'LLM-assisted visual storytelling potential in written script.',
+      desc: 'Visual storytelling potential in the written screenplay.',
       icon: 'videocam',
-      score: null,
+      score: hasContent ? readCachedAiScore('cinema') : null,
       isAiModule: true,
-      hideScoreSlot: true,
-      badge: 'LLM-Assisted',
-      telemetry: localWorkspace ? 'Local mode · Cloud req.' : 'Written script · Consent req.'
+      badge: 'AI Analysis',
+      telemetry: localWorkspace ? 'Local workspace' : (hasContent ? 'Auto-analyzed' : 'Add scenes')
     }
   ];
 

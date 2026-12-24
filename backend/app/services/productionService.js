@@ -351,8 +351,8 @@ const IMPORTABLE_PRODUCTION_CATEGORIES = new Set([
   'Cast', 'Locations', 'Props', 'Vehicles', 'Costumes', 'Practical FX', 'Animals'
 ]);
 
-function normalizeEvidenceDedupKey(sceneNumber, category, name) {
-  return `${Number(sceneNumber || 1)}|${String(category || '').trim().toLowerCase()}|${String(name || '').trim().toUpperCase()}`;
+function normalizeEvidenceDedupKey(_sceneNumber, category, name) {
+  return `${String(category || '').trim().toLowerCase()}|${String(name || '').trim().replace(/\s+/g, ' ').toUpperCase()}`;
 }
 
 export function importBreakdownEvidence(scriptId, evidenceIds = [], { userId = null, userName = null } = {}) {
@@ -1197,37 +1197,51 @@ export function autoExtractProductionBreakdown(scriptId, { apply = false, screen
     };
   }
 
+  const makeEntityKey = (cat, nm) =>
+    `${String(cat || '').trim().toLowerCase()}:${String(nm || '').trim().replace(/\s+/g, ' ').toUpperCase()}`;
+
   const existingForScript = db.productionBreakdown.filter(b => b.scriptId === scriptId);
   const protectedKeys = new Set();
-  const existingKeys = new Set();
   let preservedConfirmedCount = 0;
 
   for (const item of existingForScript) {
-    const k = `${item.sceneNumber}:${String(item.category || '').toLowerCase()}:${String(item.name || '').trim().toUpperCase()}`;
-    existingKeys.add(k);
+    const k = makeEntityKey(item.category, item.name);
     if (item.isHumanConfirmed || item.userCorrection || item.provenance !== 'deterministic_rule') {
       protectedKeys.add(k);
       preservedConfirmedCount++;
     }
   }
 
-  // Also ensure any soft-deleted manual/confirmed item is respected (don't aggressively re-add same session id match)
+  // Also ensure any soft-deleted manual/confirmed item is respected
   let addedCount = 0;
   let updatedCount = 0;
 
   for (const cand of extracted.items) {
-    const k = `${cand.sceneNumber}:${String(cand.category || '').toLowerCase()}:${String(cand.name || '').trim().toUpperCase()}`;
+    const k = makeEntityKey(cand.category, cand.name);
     if (protectedKeys.has(k)) {
       continue;
     }
     const existingIdx = db.productionBreakdown.findIndex(
       b => b.scriptId === scriptId &&
-        (b.id === cand.id || `${b.sceneNumber}:${String(b.category || '').toLowerCase()}:${String(b.name || '').trim().toUpperCase()}` === k)
+        (b.id === cand.id || makeEntityKey(b.category, b.name) === k)
     );
     if (existingIdx !== -1) {
       // Refresh non-confirmed deterministic metadata cleanly without touching user fields
       const cur = db.productionBreakdown[existingIdx];
       if (!cur.isHumanConfirmed && !cur.userCorrection) {
+        const mergedScenes = [...new Set([...(Array.isArray(cur.scenes) ? cur.scenes : [Number(cur.sceneNumber || 1)]), ...(Array.isArray(cand.scenes) ? cand.scenes : [Number(cand.sceneNumber || 1)])])].filter(Number.isFinite).sort((a, b) => a - b);
+        const mergedSceneIds = [...new Set([...(Array.isArray(cur.sceneIds) ? cur.sceneIds : (cur.sceneId ? [cur.sceneId] : [])), ...(Array.isArray(cand.sceneIds) ? cand.sceneIds : (cand.sceneId ? [cand.sceneId] : []))])].filter(Boolean);
+        const existingEvKeys = new Set((Array.isArray(cur.evidence) ? cur.evidence : []).map(e => `${e.sceneNumber}:${e.sourceSnippet}`));
+        const mergedEvidence = [...(Array.isArray(cur.evidence) ? cur.evidence : [])];
+        for (const ev of (Array.isArray(cand.evidence) ? cand.evidence : [])) {
+          const ek = `${ev.sceneNumber}:${ev.sourceSnippet}`;
+          if (!existingEvKeys.has(ek)) { existingEvKeys.add(ek); mergedEvidence.push(ev); }
+        }
+        cur.scenes = mergedScenes;
+        cur.sceneIds = mergedSceneIds;
+        cur.sceneNumber = mergedScenes[0] || cur.sceneNumber;
+        cur.sceneId = mergedSceneIds[0] || cur.sceneId;
+        cur.evidence = mergedEvidence;
         cur.sourceSnippet = cand.sourceSnippet;
         cur.extractionRule = cand.extractionRule;
         cur.confidence = cand.confidence;

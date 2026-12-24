@@ -10,7 +10,9 @@ export function computeImportToolbarState(findings = [], selectedEvidenceIds = [
   const validSelected = [...new Set((Array.isArray(selectedEvidenceIds) ? selectedEvidenceIds : []).map(String))]
     .filter(id => importableSet.has(id));
   return {
-    visible: importableIds.length > 0,
+    // Bulk toolbar stays completely hidden until at least one valid item is selected.
+    visible: validSelected.length > 0,
+    hasImportable: importableIds.length > 0,
     importableCount: importableIds.length,
     importableIds,
     selectedIds: validSelected,

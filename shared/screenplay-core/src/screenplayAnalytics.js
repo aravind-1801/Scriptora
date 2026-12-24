@@ -642,11 +642,40 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     ? Math.max(20, Math.min(88, Math.round(headingCoverage * 48 + locClarityRatio * 40)))
     : null;
 
-  // 6. Character distribution: presence across positional quarters (NOT speaker count alone)
-  const characterDistributionScore = null; // Descriptive presence only; psychological arc requires LLM/ML review.
+  // 6. Character Distribution index (0-100): measures presence spread across positional quarters
+  //    & dialogue share balance — NOT raw character count or psychological arc quality.
+  let characterDistributionScore = null;
+  if (speakingCharCount >= 1 && totalScenes >= 1) {
+    const leadProg = characterPresenceProgression[0]?.quartileScenes || [0, 0, 0, 0];
+    const leadQuartersPresent = leadProg.filter(c => c > 0).length;
+    const expectedQuarters = Math.min(4, totalScenes);
+    const spreadPts = Math.round((leadQuartersPresent / Math.max(1, expectedQuarters)) * 45);
+    const shareBalancePts = speakingCharCount >= 2
+      ? (topSpeakerShare <= 55 ? 35 : (topSpeakerShare <= 75 ? 28 : (topSpeakerShare <= 90 ? 20 : 12)))
+      : 22;
+    const presenceConsistencyPts = characterDialogueDistribution.slice(0, 4).reduce((acc, c) => acc + (c.sceneCount >= 2 ? 5 : 2), 0);
+    characterDistributionScore = Math.max(20, Math.min(90, spreadPts + shareBalancePts + Math.min(10, presenceConsistencyPts)));
+  }
 
-  // 7. Segment balance: quartile word distribution evenness (NOT scene count alone)
-  const structureBalanceScore = null; // Descriptive positional quarters only; plot structure requires LLM/ML review.
+  // 7. Segment Balance index (0-100): measures BOTH word & scene distribution evenness across Q1-Q4.
+  // Act/Quartile word & scene balance (strictly positional quartiles; every scene belongs to exactly 1 quarter)
+  const quartileWords = [0, 0, 0, 0];
+  const quartileSceneCounts = [0, 0, 0, 0];
+  sceneWordCountProgression.forEach((sc, idx) => {
+    const q = Math.min(3, Math.floor((idx / Math.max(1, totalScenes)) * 4));
+    quartileWords[q] += sc.words;
+    quartileSceneCounts[q] += 1;
+  });
+
+  let structureBalanceScore = null;
+  if (totalScenes >= 2 && totalWords > 0) {
+    const qWShares = quartileWords.map(w => w / Math.max(1, totalWords));
+    const qSShares = quartileSceneCounts.map(s => s / Math.max(1, totalScenes));
+    const wordDev = qWShares.reduce((sum, p) => sum + Math.abs(p - 0.25), 0) / 1.5; // 0 = perfectly even, 1 = all in 1 quarter
+    const sceneDev = qSShares.reduce((sum, p) => sum + Math.abs(p - 0.25), 0) / 1.5;
+    const combinedBalance = Math.max(0, 1 - (wordDev * 0.65 + sceneDev * 0.35));
+    structureBalanceScore = Math.max(20, Math.min(90, Math.round(28 + combinedBalance * 62)));
+  }
 
   // Overall score averages ONLY genuinely evaluated, non-null categories and discloses coverage
   const categoryEntries = [
@@ -655,11 +684,13 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     ['formatting', formattingScore],
     ['continuity', continuityIndicatorScore],
     ['production', productionReadinessScore],
+    ['characterArc', characterDistributionScore],
+    ['storyStructure', structureBalanceScore],
   ];
   const evaluatedEntries = categoryEntries.filter(([, v]) => typeof v === 'number' && Number.isFinite(v));
   const excludedCategories = [
     ...categoryEntries.filter(([, v]) => v === null).map(([k]) => k),
-    'characterArc', 'storyStructure', 'emotion', 'theme', 'cinema'
+    'emotion', 'theme', 'cinema'
   ];
   const overallTelemetryIndex = evaluatedEntries.length > 0
     ? Math.round(evaluatedEntries.reduce((a, [, v]) => a + v, 0) / evaluatedEntries.length)
@@ -702,18 +733,18 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       improve: 'Ensure each scene heading includes a clear INT./EXT. prefix and location.'
     },
     characterArc: {
-      evaluated: false,
-      method: 'Descriptive appearance stats only; psychological arc scoring is not computed from counts.',
-      evidence: `${speakingCharCount} speaking character(s) tracked across positional quarters.`,
-      limitations: 'No validated ML arc scorer exists; use LLM-assisted analysis when authorized.',
-      improve: 'Inspect speaker balance across quarters for unintended disappearances.'
+      evaluated: characterDistributionScore !== null,
+      method: 'Evaluates lead character spread across positional quarters and speaking share balance — not raw character count or psychological depth.',
+      evidence: `${speakingCharCount} speaking character(s); top speaker share ${topSpeakerShare}%.`,
+      limitations: 'Measures distribution across scenes only, not character arc quality.',
+      improve: 'Check whether key characters vanish unexpectedly across quarters.'
     },
     storyStructure: {
-      evaluated: false,
-      method: 'Descriptive positional quarters only; act/plot-beat quality is not computed from counts.',
-      evidence: `${totalScenes} scenes divided into 4 positional quarters.`,
-      limitations: 'Quarters are positional, not narrative acts.',
-      improve: 'Use LLM-assisted analysis for turning-point and story-arc review.'
+      evaluated: structureBalanceScore !== null,
+      method: 'Evaluates evenness of both word count (65%) and scene count (35%) across the four positional quarters Q1–Q4.',
+      evidence: `Q1: ${quartileWords[0]}w (${quartileSceneCounts[0]}), Q2: ${quartileWords[1]}w (${quartileSceneCounts[1]}), Q3: ${quartileWords[2]}w (${quartileSceneCounts[2]}), Q4: ${quartileWords[3]}w (${quartileSceneCounts[3]}).`,
+      limitations: 'Positional quarters are not story acts or plot beats.',
+      improve: 'Review unusually heavy or sparse quarters to confirm intentional pacing.'
     }
   };
 
@@ -787,15 +818,6 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
         : 'Full PDF pagination layout is verified during export.'
     }
   ];
-
-  // Act/Quartile word & scene balance (strictly positional quartiles; every scene belongs to exactly 1 quarter)
-  const quartileWords = [0, 0, 0, 0];
-  const quartileSceneCounts = [0, 0, 0, 0];
-  sceneWordCountProgression.forEach((sc, idx) => {
-    const q = Math.min(3, Math.floor((idx / Math.max(1, totalScenes)) * 4));
-    quartileWords[q] += sc.words;
-    quartileSceneCounts[q] += 1;
-  });
 
   const characterAppearancesByScene = sceneWordCountProgression.map(sc => ({
     sceneNumber: sc.sceneNumber,

@@ -126,7 +126,7 @@ await test('6. UI includes Pacing High/Low, S1 labels, 4-box Scene Breakdown, Im
   assert(ia.includes('S${sc.sceneNumber}') && ia.includes('S${c.sceneNumber}'), 'Charts must use compact S1/S2 labels');
   assert(ia.includes('1. Location &amp; Setting') && ia.includes('2. Speaking Characters') && ia.includes('3. Props') && ia.includes('4. Other Production Elements'), 'Scene Breakdown must show 4 compact boxes');
   assert(ia.includes('findings-select-all') && ia.includes('btn-import-selected-breakdown'), 'Tracked Evidence must support bulk import to Script Breakdown');
-  assert(ia.includes('btn-run-module-insight'), 'Emotion/Theme/Cinema modules must wire Analyze with AI');
+  assert(ia.includes('module-insight-output') && ia.includes('api.fetchModuleInsight('), 'Emotion/Theme/Cinema modules must auto-load grounded AI insights');
 
   const dash = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceDashboard.js'), 'utf8');
   assert(dash.includes('btn-scoring-help') && dash.includes('score-eye-btn'), 'Dashboard must include scoring help and eye icons');

@@ -144,19 +144,21 @@ await test('3. Emotion, Theme, and Cinema enforce consent, pass Context Calibrat
   }
 });
 
-await test('4. attachIndividualAnalysisEvents declares availableChars, wires consent modal, revoke, and updates #char-q-chart', () => {
+await test('4. attachIndividualAnalysisEvents declares availableChars, auto-loads AI modules with cache & unified consent, and updates #char-q-chart', () => {
   const ia = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');
   const fnBody = ia.slice(ia.indexOf('export function attachIndividualAnalysisEvents'));
   assert(fnBody.includes('const availableChars = getAvailableCharacters(screenplay, analysis);'), 'availableChars MUST be declared inside attachIndividualAnalysisEvents');
-  assert(fnBody.includes('ensureUnifiedAiConsent(') && fnBody.includes('revokeRagConsent('), 'Must wire full server-side consent lifecycle');
-  assert(fnBody.includes('ensureUnifiedAiConsent('), 'Must prompt user before sending screenplay content');
-  assert(fnBody.includes('insightRequestInFlight'), 'Must guard against duplicate concurrent AI requests');
+  assert(fnBody.includes('ensureUnifiedAiConsent('), 'Must verify unified account-level consent before sending screenplay content');
+  assert(fnBody.includes('scriptora_mod_insight:'), 'Must cache AI module insights by content hash in sessionStorage');
+  assert(fnBody.includes('__scriptoraModuleInsightInFlight'), 'Must guard against duplicate concurrent AI requests');
+  assert(!ia.includes('btn-revoke-module-consent'), 'Revoke Consent button must be removed from analysis modules');
+  assert(!ia.includes('btn-run-module-insight'), 'Manual Analyze with AI button must be removed in favor of auto-load');
   assert(fnBody.includes("document.getElementById('char-q-chart')"), 'Character selector must update visual 4-quarter chart');
 
   const sel = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysisSelector.js'), 'utf8');
   assert(!sel.includes('ML Pending'), 'Selector must not show obsolete ML Pending labels');
   assert(!sel.includes('Not yet supported'), 'Selector must not show obsolete Not yet supported labels');
-  assert(sel.includes('LLM-Assisted') && sel.includes('Measured') && sel.includes('Positional'), 'Selector must use honest status badges');
+  assert(sel.includes('Measured') && sel.includes('Positional'), 'Selector must use honest status badges');
 
   const apiJs = fs.readFileSync(path.join(repoRoot, 'frontend/src/services/api.js'), 'utf8');
   assert(apiJs.includes("reason: 'local_mode'"), 'fetchModuleInsight must return distinct local_mode reason');

@@ -2032,12 +2032,15 @@ export async function autoExtractLocalBreakdown(scriptId, { apply = false, scree
     return { ...extracted, applied: false, addedCount: 0 };
   }
 
+  const makeEntityKey = (cat, nm) =>
+    `${String(cat || '').trim().toLowerCase()}:${String(nm || '').trim().replace(/\s+/g, ' ').toUpperCase()}`;
+
   const existing = await getProductionSection(scriptId, 'breakdown', []);
   const protectedKeys = new Set();
   let preservedConfirmedCount = 0;
 
   for (const item of existing) {
-    const k = `${item.sceneNumber}:${String(item.category || '').toLowerCase()}:${String(item.name || '').trim().toUpperCase()}`;
+    const k = makeEntityKey(item.category, item.name);
     if (item.isHumanConfirmed || item.userCorrection || item.provenance !== 'deterministic_rule') {
       protectedKeys.add(k);
       preservedConfirmedCount++;
@@ -2049,14 +2052,34 @@ export async function autoExtractLocalBreakdown(scriptId, { apply = false, scree
   const merged = [...existing];
 
   for (const cand of extracted.items) {
-    const k = `${cand.sceneNumber}:${String(cand.category || '').toLowerCase()}:${String(cand.name || '').trim().toUpperCase()}`;
+    const k = makeEntityKey(cand.category, cand.name);
     if (protectedKeys.has(k)) continue;
     const idx = merged.findIndex(
-      b => b.id === cand.id || `${b.sceneNumber}:${String(b.category || '').toLowerCase()}:${String(b.name || '').trim().toUpperCase()}` === k
+      b => b.id === cand.id || makeEntityKey(b.category, b.name) === k
     );
     if (idx !== -1) {
       if (!merged[idx].isHumanConfirmed && !merged[idx].userCorrection) {
-        merged[idx] = { ...merged[idx], sourceSnippet: cand.sourceSnippet, extractionRule: cand.extractionRule, confidence: cand.confidence, uncertain: cand.uncertain };
+        const cur = merged[idx];
+        const mergedScenes = [...new Set([...(Array.isArray(cur.scenes) ? cur.scenes : [Number(cur.sceneNumber || 1)]), ...(Array.isArray(cand.scenes) ? cand.scenes : [Number(cand.sceneNumber || 1)])])].filter(Number.isFinite).sort((a, b) => a - b);
+        const mergedSceneIds = [...new Set([...(Array.isArray(cur.sceneIds) ? cur.sceneIds : (cur.sceneId ? [cur.sceneId] : [])), ...(Array.isArray(cand.sceneIds) ? cand.sceneIds : (cand.sceneId ? [cand.sceneId] : []))])].filter(Boolean);
+        const existingEvKeys = new Set((Array.isArray(cur.evidence) ? cur.evidence : []).map(e => `${e.sceneNumber}:${e.sourceSnippet}`));
+        const mergedEvidence = [...(Array.isArray(cur.evidence) ? cur.evidence : [])];
+        for (const ev of (Array.isArray(cand.evidence) ? cand.evidence : [])) {
+          const ek = `${ev.sceneNumber}:${ev.sourceSnippet}`;
+          if (!existingEvKeys.has(ek)) { existingEvKeys.add(ek); mergedEvidence.push(ev); }
+        }
+        merged[idx] = {
+          ...cur,
+          scenes: mergedScenes,
+          sceneIds: mergedSceneIds,
+          sceneNumber: mergedScenes[0] || cur.sceneNumber,
+          sceneId: mergedSceneIds[0] || cur.sceneId,
+          evidence: mergedEvidence,
+          sourceSnippet: cand.sourceSnippet,
+          extractionRule: cand.extractionRule,
+          confidence: cand.confidence,
+          uncertain: cand.uncertain
+        };
         updatedCount++;
       }
     } else {
@@ -2080,8 +2103,8 @@ const LOCAL_IMPORTABLE_CATEGORIES = new Set([
   'Cast', 'Locations', 'Props', 'Vehicles', 'Costumes', 'Practical FX', 'Animals'
 ]);
 
-function localEvidenceDedupKey(sceneNumber, category, name) {
-  return `${Number(sceneNumber || 1)}|${String(category || '').trim().toLowerCase()}|${String(name || '').trim().toUpperCase()}`;
+function localEvidenceDedupKey(_sceneNumber, category, name) {
+  return `${String(category || '').trim().toLowerCase()}|${String(name || '').trim().replace(/\s+/g, ' ').toUpperCase()}`;
 }
 
 export async function importLocalBreakdownEvidence(scriptId, evidenceIds = [], { screenplayOverride = null } = {}) {

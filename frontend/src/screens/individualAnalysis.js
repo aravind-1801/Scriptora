@@ -13,6 +13,7 @@ import {
 import { sendAiChatMessage } from '../services/aiChatClient.js';
 import { ensureUnifiedAiConsent, getAccountAiConsent, revokeAccountAiConsent, getRagConsent, revokeRagConsent } from '../services/intelligenceRagClient.js';
 import { computeImportToolbarState } from '../utils/importToolbarState.js';
+import { getProductionCategoryStyle, formatSceneListLabel, formatSceneCountLabel } from '../utils/productionCategoryStyles.js';
 export { computeImportToolbarState };
 
 function renderQuarterBarsHtml(qBars = [0, 0, 0, 0]) {
@@ -21,8 +22,8 @@ function renderQuarterBarsHtml(qBars = [0, 0, 0, 0]) {
   return safe.map((count, i) => {
     const pct = count > 0 ? Math.max(14, Math.round((count / maxV) * 100)) : 4;
     return `
-      <div class="flex-1 flex flex-col items-center gap-1">
-        <span class="text-[10px] font-semibold text-slate-700 tabular-nums">${count} sc</span>
+      <div class="flex-1 flex flex-col items-center gap-1 min-w-0">
+        <span class="text-[10px] font-semibold text-slate-700 tabular-nums whitespace-nowrap">${formatSceneCountLabel(count)}</span>
         <div class="w-full h-16 flex items-end bg-slate-100 rounded-md overflow-hidden p-0.5">
           <div class="w-full ${count > 0 ? 'bg-blue-600' : 'bg-slate-200'} rounded-sm transition-all" style="height:${pct}%;"></div>
         </div>
@@ -402,47 +403,64 @@ function buildVectorFindings(type, analysis, extraction, currentSceneData, curre
   }
 
   if (type === 'production') {
-    return (extraction?.items || []).slice(0, 20).map(it => ({
-      scene: `SCENE ${String(it.sceneNumber).padStart(2, '0')}`,
-      tag: `${it.category} · ${it.uncertain ? 'Needs Review' : 'Detected'}`,
-      title: it.name,
-      desc: `Source snippet: "${it.sourceSnippet || ''}"`,
-      targetScene: it.sceneNumber || 1,
-      productionImportable: true,
-      evidenceId: it.id,
-      importItem: {
-        evidenceId: it.id,
-        name: it.name,
+    return (extraction?.items || []).slice(0, 30).map(it => {
+      const catStyle = getProductionCategoryStyle(it.category);
+      const sceneLabel = formatSceneListLabel(it.scenes || [it.sceneNumber || 1]);
+      return {
+        scene: sceneLabel,
+        tag: catStyle.label,
+        tagClass: catStyle.badgeClass,
         category: it.category,
-        sceneNumber: it.sceneNumber || 1,
-        sourceSnippet: it.sourceSnippet || '',
-        extractionRule: it.extractionRule || 'rule_match',
-        status: 'Needs Review'
-      }
-    }));
+        title: it.name,
+        desc: it.sourceSnippet ? `Source snippet: "${it.sourceSnippet}"` : '',
+        targetScene: it.sceneNumber || 1,
+        productionImportable: true,
+        evidenceId: it.id,
+        importItem: {
+          evidenceId: it.id,
+          name: it.name,
+          category: it.category,
+          sceneNumber: it.sceneNumber || 1,
+          scenes: it.scenes || [it.sceneNumber || 1],
+          sourceSnippet: it.sourceSnippet || '',
+          extractionRule: it.extractionRule || 'rule_match',
+          status: 'Needs Review'
+        }
+      };
+    });
   }
 
   if (type === 'scene') {
     const scNum = currentSceneData.number || 1;
-    const scItems = (extraction?.items || []).filter(it => Number(it.sceneNumber) === Number(scNum));
-    return scItems.slice(0, 16).map(it => ({
-      scene: `SCENE ${String(it.sceneNumber).padStart(2, '0')}`,
-      tag: `${it.category} · Needs Review`,
-      title: it.name,
-      desc: it.sourceSnippet ? `Source snippet: "${it.sourceSnippet}"` : 'Detected in this scene.',
-      targetScene: it.sceneNumber || 1,
-      productionImportable: true,
-      evidenceId: it.id,
-      importItem: {
-        evidenceId: it.id,
-        name: it.name,
+    const scItems = (extraction?.items || []).filter(it => {
+      const arr = Array.isArray(it.scenes) && it.scenes.length > 0 ? it.scenes : [it.sceneNumber];
+      return arr.some(n => Number(n) === Number(scNum));
+    });
+    return scItems.slice(0, 24).map(it => {
+      const catStyle = getProductionCategoryStyle(it.category);
+      const sceneLabel = formatSceneListLabel(it.scenes || [it.sceneNumber || scNum]);
+      return {
+        scene: sceneLabel,
+        tag: catStyle.label,
+        tagClass: catStyle.badgeClass,
         category: it.category,
-        sceneNumber: it.sceneNumber || 1,
-        sourceSnippet: it.sourceSnippet || '',
-        extractionRule: it.extractionRule || 'rule_match',
-        status: 'Needs Review'
-      }
-    }));
+        title: it.name,
+        desc: it.sourceSnippet ? `Source snippet: "${it.sourceSnippet}"` : 'Detected in this scene.',
+        targetScene: it.sceneNumber || scNum,
+        productionImportable: true,
+        evidenceId: it.id,
+        importItem: {
+          evidenceId: it.id,
+          name: it.name,
+          category: it.category,
+          sceneNumber: it.sceneNumber || scNum,
+          scenes: it.scenes || [it.sceneNumber || scNum],
+          sourceSnippet: it.sourceSnippet || '',
+          extractionRule: it.extractionRule || 'rule_match',
+          status: 'Needs Review'
+        }
+      };
+    });
   }
   if (type === 'character-arc') return currentCharData.findings || [];
 
@@ -507,31 +525,14 @@ function renderRealPacingChart(progression = [], medianWords = 0) {
 }
 
 function renderAiModulePanel(moduleKey, title, desc) {
-  const localMode = isLocalMode();
   return `
-    <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-3">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="flex items-center gap-2">
-          <span class="material-symbols-outlined text-blue-600 text-[20px]">auto_awesome</span>
-          <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">${escapeHtml(title)}</h2>
-        </div>
-        <div class="flex items-center gap-2 shrink-0">
-          <button type="button" id="btn-revoke-module-consent" class="hidden px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-600 text-[11px] font-medium cursor-pointer transition-colors">
-            Revoke Consent
-          </button>
-          <button type="button" id="btn-run-module-insight" data-module-key="${escapeHtml(moduleKey)}" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white text-xs font-semibold cursor-pointer transition-colors">
-            Analyze with AI
-          </button>
-        </div>
+    <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-3" id="ai-module-panel" data-module-key="${escapeHtml(moduleKey)}">
+      <div class="flex items-center gap-2">
+        <span class="material-symbols-outlined text-blue-600 text-[20px]">auto_awesome</span>
+        <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">${escapeHtml(title)}</h2>
       </div>
       <p class="text-xs text-slate-600 leading-relaxed">${escapeHtml(desc)}</p>
-      <div class="flex items-center justify-between gap-2 text-[11px]">
-        <span id="module-consent-status" class="px-2 py-0.5 rounded-full ${localMode ? 'bg-amber-50 text-amber-700 border border-amber-200' : 'bg-slate-100 text-slate-600 border border-slate-200'} font-medium">
-          ${localMode ? 'Local Workspace · Cloud required for AI' : 'Checking AI consent status...'}
-        </span>
-        <span class="text-slate-400">LLM-Assisted · No Trained ML Scorer</span>
-      </div>
-      <div id="module-insight-output" class="hidden p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 text-xs text-slate-700 leading-relaxed whitespace-pre-wrap"></div>
+      <div id="module-insight-output" class="p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 text-xs text-slate-700 leading-relaxed whitespace-pre-wrap">Loading analysis...</div>
     </section>
   `;
 }
@@ -764,11 +765,11 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
             </div>
             <span id="char-role-badge" class="px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-xs font-semibold shrink-0">${escapeHtml(currentCharData.role || 'Character')}</span>
           </div>
-          <div class="flex items-center justify-between gap-2" id="char-arc-selector-row">
-            <div class="flex items-center gap-2">
-              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 font-mono">Character</span>
-              <div class="relative inline-flex items-center shrink-0">
-                <select id="analysis-char-selector" class="h-7 pl-2.5 pr-6 rounded-lg bg-white border border-slate-200 text-slate-800 text-xs font-semibold appearance-none cursor-pointer focus:outline-none">
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 min-w-0" id="char-arc-selector-row">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0">Character</span>
+              <div class="relative inline-flex items-center min-w-0 max-w-full">
+                <select id="analysis-char-selector" class="h-7 pl-2.5 pr-6 rounded-lg bg-white border border-slate-200 text-slate-800 text-xs font-semibold appearance-none cursor-pointer focus:outline-none max-w-full">
                   ${availableChars.length > 0
                     ? availableChars.map(c => `<option value="${escapeHtml(c.name)}" ${c.name.toUpperCase() === (currentCharData.name || '').toUpperCase() ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')
                     : '<option value="">No characters yet</option>'}
@@ -776,7 +777,7 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
                 <span class="material-symbols-outlined text-[14px] text-slate-500 absolute right-1.5 pointer-events-none">expand_more</span>
               </div>
             </div>
-            <span class="text-[11px] text-slate-500 font-medium" id="char-scenes-count">${escapeHtml(currentCharData.scenesCount)}</span>
+            <span class="text-[11px] text-slate-500 font-medium whitespace-nowrap shrink-0" id="char-scenes-count">${escapeHtml(currentCharData.scenesCount)}</span>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
             <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
@@ -812,7 +813,7 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
                 ${adv.characterIntelligence.coOccurrencePairs.slice(0, 6).map(p => `
                   <div class="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-100 flex items-center justify-between">
                     <span class="font-medium text-slate-800 truncate">${escapeHtml(p.charA)} + ${escapeHtml(p.charB)}</span>
-                    <span class="font-mono text-[11px] text-blue-700 shrink-0">${p.sharedSceneCount} sc</span>
+                    <span class="text-[11px] font-semibold text-blue-700 shrink-0 whitespace-nowrap">${formatSceneCountLabel(p.sharedSceneCount)}</span>
                   </div>
                 `).join('')}
               </div>
@@ -849,7 +850,8 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
                     <div class="w-full ${['bg-blue-300', 'bg-blue-500', 'bg-blue-600', 'bg-indigo-700'][i]} rounded-sm" style="height:${hPct}%;"></div>
                   </div>
                   <span class="text-[10px] font-bold text-slate-700">Q${i + 1}</span>
-                  <span class="text-[10px] text-slate-500 tabular-nums">${qWords[i]}w · ${qScenes[i]} sc</span>
+                  <span class="text-[10px] text-slate-600 tabular-nums leading-tight text-center">${qWords[i]} words</span>
+                  <span class="text-[10px] text-slate-500 tabular-nums leading-tight text-center">${formatSceneCountLabel(qScenes[i])}</span>
                 </div>`;
             }).join('')}
           </div>
@@ -895,7 +897,7 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
                 ${adv.structureAnalysis.acts.map(a => `
                   <div class="p-2 rounded-lg bg-emerald-50/50 border border-emerald-200">
                     <strong class="text-slate-900 block truncate">${escapeHtml(a.label)}</strong>
-                    <span class="text-[11px] text-slate-600">Sc ${a.startScene}–${a.endScene} (${a.sceneCount} sc · ${a.wordCount}w)</span>
+                    <span class="text-[11px] text-slate-600">Scenes ${a.startScene}–${a.endScene} (${a.sceneCount} scene${a.sceneCount === 1 ? '' : 's'} · ${a.wordCount} words)</span>
                   </div>
                 `).join('')}
               </div>
@@ -1119,8 +1121,8 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
 
         <div class="bg-white rounded-2xl py-4 px-6 shadow-xs border border-slate-200/80 flex items-center justify-between">
           <div class="flex items-baseline gap-1.5">
-            <span class="font-heading font-extrabold text-3xl sm:text-4xl ${displayScore === '—' ? 'text-slate-400' : 'text-blue-600'} tracking-tight">${displayScore}</span>
-            <span class="text-xs font-semibold text-slate-400">${displayScore === '—' ? 'Not evaluated' : '/ 100'}</span>
+            <span id="analysis-main-score-value" class="font-heading font-extrabold text-3xl sm:text-4xl ${displayScore === '—' ? 'text-slate-400' : 'text-blue-600'} tracking-tight">${displayScore}</span>
+            <span id="analysis-main-score-label" class="text-xs font-semibold text-slate-400">${displayScore === '—' ? (['emotion', 'theme', 'cinema'].includes(type) ? 'Loading...' : 'Not evaluated') : '/ 100'}</span>
           </div>
           <span class="text-[11px] text-slate-400">${escapeHtml(script.title)} · ${analysis?.summary?.wordCount || 0} words</span>
         </div>
@@ -1128,20 +1130,20 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
         ${renderMainVisualContent(type, analysis, extraction, { availableScenes, currentSceneData, availableChars, currentCharData })}
 
         <div class="flex flex-col gap-3" id="analysis-findings-container">
-          <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <span class="text-xs font-bold uppercase tracking-wider text-slate-500 font-heading">Tracked Evidence &amp; Findings</span>
               <span id="findings-count-tag" class="text-[11px] text-slate-400 font-medium">${detail.findings.length} item${detail.findings.length === 1 ? '' : 's'}</span>
             </div>
-            <div id="findings-import-toolbar" class="flex items-center gap-2 ${detail.findings.some(f => f.productionImportable) ? '' : 'hidden'}">
-              <label class="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 cursor-pointer select-none">
-                <input type="checkbox" id="findings-select-all" class="rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
-                <span>Select all</span>
-              </label>
-              <button type="button" id="btn-import-selected-breakdown" disabled class="px-2.5 py-1 rounded-lg bg-blue-600 disabled:bg-slate-200 disabled:text-slate-400 hover:bg-blue-700 text-white text-[11px] font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed">
-                Add 0 to Script Breakdown
-              </button>
-            </div>
+          </div>
+          <div id="findings-import-toolbar" class="hidden w-full flex items-center justify-center gap-2.5 flex-wrap py-2 px-3 rounded-xl bg-blue-50/60 border border-blue-100">
+            <label class="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none">
+              <input type="checkbox" id="findings-select-all" class="rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
+              <span>Select all</span>
+            </label>
+            <button type="button" id="btn-import-selected-breakdown" disabled class="px-3 py-1.5 rounded-lg bg-blue-600 disabled:bg-slate-200 disabled:text-slate-400 hover:bg-blue-700 text-white text-[11px] font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed">
+              Add 0 to Script Breakdown
+            </button>
           </div>
           <div id="findings-list" class="flex flex-col gap-3">
             ${detail.findings.length === 0
@@ -1153,7 +1155,7 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
                       ${f.productionImportable ? `<input type="checkbox" class="finding-import-cb rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0" data-import-idx="${idx}" data-evidence-id="${escapeHtml(f.evidenceId || f.importItem?.evidenceId || '')}" />` : ''}
                       <span class="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">${escapeHtml(f.scene)}</span>
                     </div>
-                    <span class="text-[11px] font-medium text-slate-400 truncate">${escapeHtml(f.tag)}</span>
+                    <span class="text-[11px] font-semibold px-2 py-0.5 rounded-md ${f.tagClass || 'bg-slate-100 text-slate-600'} shrink-0">${escapeHtml(f.tag)}</span>
                   </div>
                   <div class="flex flex-col">
                     <h3 class="text-xs sm:text-sm font-bold text-slate-900">${escapeHtml(f.title)}</h3>
@@ -1283,7 +1285,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
               ${f.productionImportable ? `<input type="checkbox" class="finding-import-cb rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0" data-import-idx="${idx}" data-evidence-id="${escapeHtml(f.evidenceId || f.importItem?.evidenceId || '')}" />` : ''}
               <span class="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">${escapeHtml(f.scene)}</span>
             </div>
-            <span class="text-[11px] font-medium text-slate-400 truncate">${escapeHtml(f.tag)}</span>
+            <span class="text-[11px] font-semibold px-2 py-0.5 rounded-md ${f.tagClass || 'bg-slate-100 text-slate-600'} shrink-0">${escapeHtml(f.tag)}</span>
           </div>
           <div class="flex flex-col">
             <h3 class="text-xs sm:text-sm font-bold text-slate-900">${escapeHtml(f.title)}</h3>
@@ -1451,123 +1453,112 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     };
   });
 
-  // AI Module insight trigger (Emotion, Theme, Cinema) with server-verified consent flow
-  const insightBtn = document.getElementById('btn-run-module-insight');
+  // AI Module automatic loading (Emotion, Theme, Cinema) with content-hash caching & unified consent
   const insightOut = document.getElementById('module-insight-output');
-  const consentBadge = document.getElementById('module-consent-status');
-  const revokeBtn = document.getElementById('btn-revoke-module-consent');
-  let moduleConsentGranted = false;
-  let insightRequestInFlight = false;
+  const scoreValEl = document.getElementById('analysis-main-score-value');
+  const scoreLabelEl = document.getElementById('analysis-main-score-label');
+  const isAiModule = ['emotion', 'theme', 'cinema'].includes(type);
 
-  const paintConsentStatus = (label, tone = 'neutral') => {
-    if (!consentBadge) return;
-    consentBadge.textContent = label;
-    const toneMap = {
-      ok: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
-      warn: 'bg-amber-50 text-amber-700 border border-amber-200',
-      neutral: 'bg-slate-100 text-slate-600 border border-slate-200',
-    };
-    consentBadge.className = `px-2 py-0.5 rounded-full font-medium ${toneMap[tone] || toneMap.neutral}`;
-    if (revokeBtn) revokeBtn.classList.toggle('hidden', !moduleConsentGranted || isLocalMode());
+  const paintModuleScore = (val) => {
+    const num = Number(val);
+    if (!Number.isFinite(num)) return;
+    const rounded = Math.max(0, Math.min(100, Math.round(num)));
+    if (scoreValEl) {
+      scoreValEl.textContent = String(rounded);
+      scoreValEl.classList.remove('text-slate-400');
+      scoreValEl.classList.add('text-blue-600');
+    }
+    if (scoreLabelEl) scoreLabelEl.textContent = '/ 100';
   };
 
-  if (insightBtn && insightOut) {
-    if (isLocalMode()) {
-      paintConsentStatus('Local Workspace · Cloud required for AI', 'warn');
-    } else if (scriptId) {
-      getRagConsent(scriptId, getAuthTokenSafe())
-        .then(c => {
-          moduleConsentGranted = Boolean(c?.granted);
-          paintConsentStatus(moduleConsentGranted ? 'AI Consent Granted' : 'Consent Required Before Analysis', moduleConsentGranted ? 'ok' : 'warn');
-        })
-        .catch(() => {
-          paintConsentStatus('Consent status unavailable', 'neutral');
-        });
+  const formatModuleInsightText = (res) => {
+    let txt = String(res.answer || '').trim();
+    const ev = Array.isArray(res.evidence) ? res.evidence : [];
+    if (ev.length > 0) {
+      txt += `\n\nEvidence:\n${ev.slice(0, 4).map(e => `• Scene ${e.scene_number || '?'}: "${String(e.quote || '').slice(0, 120)}"`).join('\n')}`;
     }
+    const lim = Array.isArray(res.limitations) && res.limitations.length > 0
+      ? `\n\nLimitations: ${res.limitations.join(' ')}`
+      : '';
+    const prov = res.provider || res.model
+      ? `\n\nSource: ${[res.provider, res.model].filter(Boolean).join(' · ')}`
+      : '';
+    return txt + lim + prov;
+  };
 
-    if (revokeBtn) {
-      revokeBtn.onclick = async () => {
-        if (!scriptId || isLocalMode()) return;
-        revokeBtn.disabled = true;
-        try {
-          await revokeRagConsent(scriptId, getAuthTokenSafe());
-          moduleConsentGranted = false;
-          paintConsentStatus('Consent Revoked · External AI Blocked', 'warn');
-          showToast('AI analysis consent revoked');
-        } catch (_) {
-          showToast('Could not revoke consent right now', 'error');
-        } finally {
-          revokeBtn.disabled = false;
-        }
-      };
-    }
+  if (isAiModule && insightOut && scriptId) {
+    const contentHash = analysis?.contentSha256 || 'default';
+    const cacheKey = `scriptora_mod_insight:${scriptId}:${type}:${contentHash}`;
+    const expectedScriptId = scriptId;
+    const expectedType = type;
 
-    insightBtn.onclick = async () => {
-      if (insightRequestInFlight) return;
-      const key = insightBtn.getAttribute('data-module-key');
-
-      if (isLocalMode()) {
-        insightOut.classList.remove('hidden');
-        insightOut.textContent = 'External AI analysis requires a cloud-connected screenplay and explicit consent. Your Local Workspace screenplay stays on this device and was not uploaded.';
-        return;
+    let cached = null;
+    try {
+      const raw = sessionStorage.getItem(cacheKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.available && parsed.answer) cached = parsed;
       }
+    } catch (_) {
+      cached = null;
+    }
 
-      const token = getAuthTokenSafe();
-      insightRequestInFlight = true;
-      insightBtn.disabled = true;
-      const origLabel = insightBtn.textContent;
-      insightBtn.textContent = 'Analyzing...';
-      insightOut.classList.remove('hidden');
-
-      try {
-        // Check authoritative unified account-level consent (or per-screenplay for E2EE)
-        const isE2eeScript = Boolean(script?.isE2ee || script?.encrypted);
-        const consent = await ensureUnifiedAiConsent({
-          scriptId,
-          scriptTitle: script?.title || 'Screenplay',
-          isE2ee: isE2eeScript,
-          token,
-        });
-        if (!consent.granted) {
-          insightOut.textContent = consent.cancelled
-            ? 'AI analysis cancelled. No screenplay content was sent to an external provider.'
-            : 'Could not save AI authorization. No screenplay content was sent.';
-          paintConsentStatus('Authorization Required', 'warn');
-          return;
-        }
-        moduleConsentGranted = true;
-        paintConsentStatus('AI Authorization Active', 'ok');
-
+    if (cached) {
+      insightOut.textContent = formatModuleInsightText(cached);
+      if (cached.score != null) paintModuleScore(cached.score);
+    } else if (isLocalMode()) {
+      insightOut.textContent = 'External AI analysis requires a cloud-connected screenplay. Your Local Workspace screenplay stays on this device and was not uploaded.';
+      if (scoreLabelEl && scoreValEl?.textContent === '—') scoreLabelEl.textContent = 'Local only';
+    } else {
+      window.__scriptoraModuleInsightInFlight = window.__scriptoraModuleInsightInFlight || new Set();
+      if (!window.__scriptoraModuleInsightInFlight.has(cacheKey)) {
+        window.__scriptoraModuleInsightInFlight.add(cacheKey);
         insightOut.textContent = 'Analyzing screenplay scenes...';
-        const res = await api.fetchModuleInsight(scriptId, key);
-        if (res?.available && res?.answer) {
-          let txt = String(res.answer).trim();
-          const ev = Array.isArray(res.evidence) ? res.evidence : [];
-          if (ev.length > 0) {
-            txt += `\n\nEvidence:\n${ev.slice(0, 4).map(e => `• Scene ${e.scene_number || '?'}: "${String(e.quote || '').slice(0, 120)}"`).join('\n')}`;
+        if (scoreLabelEl && scoreValEl?.textContent === '—') scoreLabelEl.textContent = 'Analyzing...';
+
+        (async () => {
+          try {
+            const token = getAuthTokenSafe();
+            const isE2eeScript = Boolean(script?.isE2ee || script?.encrypted);
+            const consent = await ensureUnifiedAiConsent({
+              scriptId: expectedScriptId,
+              scriptTitle: script?.title || 'Screenplay',
+              isE2ee: isE2eeScript,
+              token,
+            });
+            if (store.state.selectedScriptId && store.state.selectedScriptId !== expectedScriptId) return;
+            if (!consent.granted) {
+              insightOut.textContent = consent.cancelled
+                ? 'AI analysis requires authorization. No screenplay content was sent to an external provider.'
+                : 'Could not save AI authorization. No screenplay content was sent.';
+              if (scoreLabelEl && scoreValEl?.textContent === '—') scoreLabelEl.textContent = 'Not evaluated';
+              return;
+            }
+
+            const res = await api.fetchModuleInsight(expectedScriptId, expectedType);
+            // Ignore stale response if user navigated away
+            const liveOut = document.getElementById('module-insight-output');
+            if (!liveOut || (store.state.selectedScriptId && store.state.selectedScriptId !== expectedScriptId)) return;
+
+            if (res?.available && res?.answer) {
+              try { sessionStorage.setItem(cacheKey, JSON.stringify(res)); } catch (_) {}
+              liveOut.textContent = formatModuleInsightText(res);
+              if (res.score != null) paintModuleScore(res.score);
+              else if (scoreLabelEl && scoreValEl?.textContent === '—') scoreLabelEl.textContent = 'Not evaluated';
+            } else {
+              liveOut.textContent = res?.text || 'AI analysis is currently unavailable. Please try again later.';
+              if (scoreLabelEl && scoreValEl?.textContent === '—') scoreLabelEl.textContent = 'Unavailable';
+            }
+          } catch (err) {
+            const liveOut = document.getElementById('module-insight-output');
+            if (liveOut) liveOut.textContent = err?.message || 'Could not reach the AI analysis service right now.';
+            if (scoreLabelEl && scoreValEl?.textContent === '—') scoreLabelEl.textContent = 'Unavailable';
+          } finally {
+            window.__scriptoraModuleInsightInFlight.delete(cacheKey);
           }
-          const lim = Array.isArray(res.limitations) && res.limitations.length > 0
-            ? `\n\nLimitations: ${res.limitations.join(' ')}`
-            : '';
-          const prov = res.provider || res.model
-            ? `\n\nSource: LLM-assisted interpretation (${[res.provider, res.model].filter(Boolean).join(' · ')})`
-            : '\n\nSource: LLM-assisted interpretation (no trained ML scorer)';
-          insightOut.textContent = txt + lim + prov;
-        } else {
-          if (res?.source === 'consent_required') {
-            moduleConsentGranted = false;
-            paintConsentStatus('Consent Required Before Analysis', 'warn');
-          }
-          insightOut.textContent = res?.text || 'AI analysis is currently unavailable. Please try again later.';
-        }
-      } catch (err) {
-        insightOut.textContent = err?.message || 'Could not reach the AI analysis service right now.';
-      } finally {
-        insightRequestInFlight = false;
-        insightBtn.disabled = false;
-        insightBtn.textContent = origLabel;
+        })();
       }
-    };
+    }
   }
 
   // Bind checkboxes and authoritative bulk import handler (single assignment prevents duplicate listeners)
