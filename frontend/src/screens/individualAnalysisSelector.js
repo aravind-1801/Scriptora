@@ -2,6 +2,7 @@ import { renderHeader } from '../components/header.js';
 import { renderBottomNav } from '../components/bottomNav.js';
 import { store } from '../state/store.js';
 import * as api from '../services/api.js';
+import { isLocalMode } from '../services/dataMode.js';
 import { resolveScreenplaySync, resolveAnalysisSync, resolveProductionExtractionSync } from '../utils/intelligenceClient.js';
 
 export function renderIndividualAnalysisSelectorScreen() {
@@ -39,105 +40,115 @@ export function renderIndividualAnalysisSelectorScreen() {
   const hasContent = (analysis?.summary?.wordCount || 0) > 0;
   const extraction = resolveProductionExtractionSync(screenplay, scriptId);
 
+  const localWorkspace = isLocalMode();
   const tiles = [
     {
       type: 'pacing',
       title: 'Pacing',
-      desc: 'Measured scene word progression, length variance, and transitions.',
+      desc: 'Scene word progression, length variance, and transitions.',
       icon: 'speed',
-      score: hasContent ? scores.pacing : 0,
-      badge: 'Telemetry',
-      telemetry: hasContent ? `${m.totalScenes || 0} scenes · med ${m.sceneLengthDistribution?.median || 0}w` : '0 scenes authored'
+      score: hasContent ? (scores.pacing ?? null) : null,
+      badge: 'Evaluated',
+      telemetry: hasContent ? `${m.totalScenes || 0} scenes · med ${Math.round(m.sceneLengthDistribution?.median || 0)}w` : '0 scenes authored'
     },
     {
       type: 'dialogue',
       title: 'Dialogue',
-      desc: 'Dialogue volume, density, average block length, and character turn share.',
+      desc: 'Dialogue volume, density, block length, and speaker share.',
       icon: 'chat',
-      score: hasContent ? scores.dialogue : 0,
-      badge: 'Telemetry',
+      score: hasContent ? (scores.dialogue ?? null) : null,
+      badge: 'Evaluated',
       telemetry: hasContent ? `${m.totalDialogueWords || 0}w · ${m.averageDialogueLength?.totalDialogueBlocks || 0} lines` : '0 dialogue lines'
     },
     {
       type: 'formatting',
       title: 'Formatting',
-      desc: 'Deterministic Fountain/FDX P2 rule linter (ds_27 CC0-1.0 compliance).',
+      desc: 'Standard heading, cue, dialogue, and action checks.',
       icon: 'rule',
-      score: hasContent ? scores.formatting : 0,
-      badge: 'P2 Rules',
-      telemetry: hasContent ? `${Math.round((fmt.conformanceRate || 0) * 100)}% pass (${fmt.warningCount || 0} warn)` : 'Ready for linting'
+      score: hasContent ? (scores.formatting ?? null) : null,
+      badge: 'Checklist',
+      telemetry: hasContent ? `${Math.round((fmt.conformanceRate || 0) * 100)}% pass (${fmt.warningCount || 0} notes)` : 'Ready to check'
     },
     {
       type: 'continuity',
       title: 'Continuity',
-      desc: 'Deterministic INT/EXT, DAY/NIGHT progression & cue typo checks.',
+      desc: 'Character spelling, prefix clarity, and abrupt time jumps.',
       icon: 'linear_scale',
-      score: hasContent ? scores.continuity : 0,
+      score: hasContent ? (scores.continuity ?? null) : null,
       badge: 'Heuristic',
       telemetry: hasContent ? `${cont.issuesCount || 0} flagged item${cont.issuesCount === 1 ? '' : 's'}` : 'No scenes indexed'
     },
     {
       type: 'character-arc',
       title: 'Character Distribution',
-      desc: 'Measured speaking-role scene presence & quartile spread (Arc ML pending).',
+      desc: 'Speaking roles, dialogue share, co-occurrence & 4-quarter presence.',
       icon: 'alt_route',
-      score: hasContent ? scores.characterArc : 0,
-      badge: 'Partial',
-      telemetry: hasContent ? `${m.uniqueCharacters || 0} chars (${m.speakingCharacters || 0} speaking)` : '0 characters'
+      score: null,
+      hideScoreSlot: true,
+      badge: 'Measured',
+      telemetry: hasContent ? `${m.speakingCharacters || 0} speaking · ${m.totalDialogueWords || 0}w` : '0 characters'
     },
     {
       type: 'story-structure',
       title: 'Segment Balance',
-      desc: 'Positional 4-segment word balance across scenes (Turning-Point ML pending).',
+      desc: 'Positional 4-quarter word & scene distribution across your script.',
       icon: 'account_tree',
-      score: hasContent ? scores.storyStructure : 0,
-      badge: 'Partial',
-      telemetry: hasContent ? `${m.totalScenes || 0} scenes indexed` : '0 scenes'
+      score: null,
+      hideScoreSlot: true,
+      badge: 'Positional',
+      telemetry: hasContent ? `4 quarters · ${m.totalWords || 0}w (${m.totalScenes || 0} sc)` : '0 scenes'
     },
     {
       type: 'scene',
       title: 'Scene Breakdown',
-      desc: 'Per-scene measured word count, dialogue ratio, cast, and slugline facts.',
+      desc: 'Per-scene location, speaking cast, props & production elements.',
       icon: 'movie',
-      score: hasContent ? (m.totalScenes > 0 ? 100 : 0) : 0,
+      score: null,
+      hideScoreSlot: true,
       badge: 'Facts',
       telemetry: hasContent ? `${m.totalScenes || 0} scene${m.totalScenes === 1 ? '' : 's'} ready` : '0 scenes'
     },
     {
       type: 'production',
       title: 'Production',
-      desc: 'Rule-based Cast, Locations, Props, Vehicles, Costumes, FX & Animals.',
+      desc: 'Extracted Cast, Locations, Props, Vehicles, Costumes, FX & Animals.',
       icon: 'movie_creation',
-      score: hasContent ? scores.production : 0,
+      score: hasContent ? (scores.production ?? null) : null,
       badge: 'Rule Pre-Fill',
       telemetry: hasContent ? `${extraction.totalExtracted || 0} extracted (${m.sceneHeadingDistribution?.uniqueLocationsCount || 0} locs)` : '0 elements'
     },
     {
       type: 'emotion',
       title: 'Emotion',
-      desc: 'Emotional subtext & sentiment trajectories (Requires Phase 5.4 Commercial ML).',
+      desc: 'LLM-assisted emotional tone, tension & scene shifts.',
       icon: 'favorite',
       score: null,
-      badge: 'ML Pending',
-      telemetry: 'Not yet supported'
+      isAiModule: true,
+      hideScoreSlot: true,
+      badge: 'LLM-Assisted',
+      telemetry: localWorkspace ? 'Local mode · Cloud req.' : 'AI analysis · Consent req.'
     },
     {
       type: 'theme',
       title: 'Theme',
-      desc: 'Thematic spine & motif inference (Requires Commercial ML/LLM).',
+      desc: 'LLM-assisted thematic threads, conflicts & ending review.',
       icon: 'lightbulb',
       score: null,
-      badge: 'ML Pending',
-      telemetry: 'Not yet supported'
+      isAiModule: true,
+      hideScoreSlot: true,
+      badge: 'LLM-Assisted',
+      telemetry: localWorkspace ? 'Local mode · Cloud req.' : 'AI analysis · Consent req.'
     },
     {
       type: 'cinema',
       title: 'Cinema',
-      desc: 'Subjective visual aesthetic evaluation (Requires Commercial ML/LLM).',
+      desc: 'LLM-assisted visual storytelling potential in written script.',
       icon: 'videocam',
       score: null,
-      badge: 'ML Pending',
-      telemetry: 'Not yet supported'
+      isAiModule: true,
+      hideScoreSlot: true,
+      badge: 'LLM-Assisted',
+      telemetry: localWorkspace ? 'Local mode · Cloud req.' : 'Written script · Consent req.'
     }
   ];
 
@@ -173,18 +184,20 @@ export function renderIndividualAnalysisSelectorScreen() {
             <a href="/intelligence/analysis/${tile.type}" class="analysis-tile group flex flex-col justify-between p-3.5 rounded-xl bg-white border border-slate-200/80 shadow-xs hover:shadow-sm hover:border-blue-300 transition-all active:scale-[0.98] min-h-[154px] no-underline text-inherit cursor-pointer" data-keyword="${tile.title.toLowerCase()} ${tile.desc.toLowerCase()} ${tile.badge.toLowerCase()}">
               <div>
                 <div class="flex items-center justify-between gap-1">
-                  <div class="w-8 h-8 rounded-lg ${tile.score === null ? 'bg-slate-100 text-slate-400' : 'bg-blue-50 text-blue-600 group-hover:bg-blue-600 group-hover:text-white'} flex items-center justify-center transition-colors">
+                  <div class="w-8 h-8 rounded-lg ${tile.isAiModule ? 'bg-blue-50 text-blue-600 group-hover:bg-blue-600 group-hover:text-white' : (tile.hideScoreSlot || tile.score !== null ? 'bg-blue-50 text-blue-600 group-hover:bg-blue-600 group-hover:text-white' : 'bg-slate-100 text-slate-400')} flex items-center justify-center transition-colors">
                     <span class="material-symbols-outlined text-[19px]">${tile.icon}</span>
                   </div>
-                  <span class="text-[9px] font-semibold px-1.5 py-0.5 rounded ${tile.score === null ? 'bg-slate-100 text-slate-500' : 'bg-blue-50 text-blue-700'}">${tile.badge}</span>
+                  <span class="text-[9px] font-semibold px-1.5 py-0.5 rounded ${tile.isAiModule ? 'bg-indigo-50 text-indigo-700' : 'bg-blue-50 text-blue-700'}">${tile.badge}</span>
                 </div>
                 <h2 class="font-heading font-bold text-slate-900 mt-2.5 text-sm leading-tight">${tile.title}</h2>
                 <p class="text-[11px] text-slate-500 mt-1 line-clamp-2 leading-relaxed">${tile.desc}</p>
               </div>
 
-              <div class="pt-2 flex items-center justify-between border-t border-slate-100">
-                <span class="text-[10px] text-slate-500 truncate max-w-[105px]">${tile.telemetry}</span>
-                <span class="text-xs font-mono font-bold ${tile.score === null ? 'text-slate-400' : 'text-blue-600'}">${tile.score === null ? 'N/A' : tile.score}</span>
+              <div class="pt-2 flex items-center justify-between gap-1 border-t border-slate-100">
+                <span class="text-[10px] text-slate-500 truncate">${tile.telemetry}</span>
+                ${tile.hideScoreSlot
+                  ? `<span class="material-symbols-outlined text-[15px] text-blue-600 shrink-0">${tile.isAiModule ? 'auto_awesome' : 'chevron_right'}</span>`
+                  : `<span class="text-xs font-bold tabular-nums ${tile.score === null ? 'text-slate-400' : 'text-blue-600'} shrink-0">${tile.score === null ? '—' : tile.score}</span>`}
               </div>
             </a>
           `).join('')}

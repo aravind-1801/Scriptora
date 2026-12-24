@@ -11,8 +11,65 @@ import {
   resolveProductionExtractionSync
 } from '../utils/intelligenceClient.js';
 import { sendAiChatMessage } from '../services/aiChatClient.js';
+import { getRagConsent, setRagConsent, revokeRagConsent } from '../services/intelligenceRagClient.js';
 import { computeImportToolbarState } from '../utils/importToolbarState.js';
 export { computeImportToolbarState };
+
+function renderQuarterBarsHtml(qBars = [0, 0, 0, 0]) {
+  const safe = [0, 1, 2, 3].map(i => Number(qBars?.[i] || 0));
+  const maxV = Math.max(1, ...safe);
+  return safe.map((count, i) => {
+    const pct = count > 0 ? Math.max(14, Math.round((count / maxV) * 100)) : 4;
+    return `
+      <div class="flex-1 flex flex-col items-center gap-1">
+        <span class="text-[10px] font-semibold text-slate-700 tabular-nums">${count} sc</span>
+        <div class="w-full h-16 flex items-end bg-slate-100 rounded-md overflow-hidden p-0.5">
+          <div class="w-full ${count > 0 ? 'bg-blue-600' : 'bg-slate-200'} rounded-sm transition-all" style="height:${pct}%;"></div>
+        </div>
+        <span class="text-[10px] font-semibold text-slate-500">Q${i + 1}</span>
+      </div>`;
+  }).join('');
+}
+
+function getAuthTokenSafe() {
+  try {
+    return localStorage.getItem('scriptora_token') || localStorage.getItem('token') || null;
+  } catch {
+    return null;
+  }
+}
+
+function promptModuleAiConsentModal(scriptTitle) {
+  return new Promise((resolve) => {
+    const existing = document.getElementById('module-ai-consent-modal');
+    if (existing) existing.remove();
+    const wrap = document.createElement('div');
+    wrap.id = 'module-ai-consent-modal';
+    wrap.className = 'scriptora-modal-overlay fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex';
+    wrap.innerHTML = `
+      <div class="scriptora-modal-card w-full max-w-sm bg-white rounded-2xl p-5 flex flex-col gap-3 shadow-xl border border-slate-200">
+        <div class="flex items-center gap-2 text-slate-900">
+          <span class="material-symbols-outlined text-blue-600 text-[20px]">verified_user</span>
+          <h3 class="font-heading font-bold text-sm">External AI Analysis Consent</h3>
+        </div>
+        <p class="text-xs text-slate-600 leading-relaxed">
+          To analyze <strong>${escapeHtml(scriptTitle || 'this screenplay')}</strong> with Emotion, Theme, or Cinema AI, relevant screenplay passages will be sent to SCRIPTORA's configured external AI provider.
+        </p>
+        <p class="text-[11px] text-slate-500 leading-relaxed">
+          Consent is saved per user and screenplay. You can revoke it anytime right from this screen.
+        </p>
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <button id="btn-module-consent-cancel" type="button" class="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">Cancel</button>
+          <button id="btn-module-consent-allow" type="button" class="px-3.5 py-1.5 rounded-lg bg-blue-600 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer">Allow &amp; Analyze</button>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    const finish = (val) => { wrap.remove(); resolve(val); };
+    wrap.querySelector('#btn-module-consent-cancel').onclick = () => finish(false);
+    wrap.querySelector('#btn-module-consent-allow').onclick = () => finish(true);
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) finish(false); });
+  });
+}
 
 export const vectorDetails = {
   pacing: {
@@ -445,18 +502,30 @@ function renderRealPacingChart(progression = [], medianWords = 0) {
 }
 
 function renderAiModulePanel(moduleKey, title, desc) {
+  const localMode = isLocalMode();
   return `
     <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-3">
-      <div class="flex items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="flex items-center gap-2">
           <span class="material-symbols-outlined text-blue-600 text-[20px]">auto_awesome</span>
           <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">${escapeHtml(title)}</h2>
         </div>
-        <button type="button" id="btn-run-module-insight" data-module-key="${escapeHtml(moduleKey)}" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer transition-colors shrink-0">
-          Analyze with AI
-        </button>
+        <div class="flex items-center gap-2 shrink-0">
+          <button type="button" id="btn-revoke-module-consent" class="hidden px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-rose-50 hover:text-rose-700 hover:border-rose-200 text-slate-600 text-[11px] font-medium cursor-pointer transition-colors">
+            Revoke Consent
+          </button>
+          <button type="button" id="btn-run-module-insight" data-module-key="${escapeHtml(moduleKey)}" class="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white text-xs font-semibold cursor-pointer transition-colors">
+            Analyze with AI
+          </button>
+        </div>
       </div>
       <p class="text-xs text-slate-600 leading-relaxed">${escapeHtml(desc)}</p>
+      <div class="flex items-center justify-between gap-2 text-[11px]">
+        <span id="module-consent-status" class="px-2 py-0.5 rounded-full ${localMode ? 'bg-amber-50 text-amber-700 border border-amber-200' : 'bg-slate-100 text-slate-600 border border-slate-200'} font-medium">
+          ${localMode ? 'Local Workspace · Cloud required for AI' : 'Checking AI consent status...'}
+        </span>
+        <span class="text-slate-400">LLM-Assisted · No Trained ML Scorer</span>
+      </div>
       <div id="module-insight-output" class="hidden p-3.5 rounded-xl bg-slate-50 border border-slate-200/70 text-xs text-slate-700 leading-relaxed whitespace-pre-wrap"></div>
     </section>
   `;
@@ -718,8 +787,17 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
               <span id="char-avg-words" class="font-mono font-bold text-slate-900">${escapeHtml(currentCharData.avgWordsPerBlock)}</span>
             </div>
           </div>
-          <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-600" id="char-q-summary">
-            ${escapeHtml(currentCharData.qSummary)}
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Scene Appearances Across 4 Quarters</span>
+              <span class="text-[10px] text-slate-400">Positional presence</span>
+            </div>
+            <div id="char-q-chart" class="flex items-end gap-2">
+              ${renderQuarterBarsHtml(currentCharData.quartileBars)}
+            </div>
+            <div class="text-[11px] text-slate-600 pt-1 border-t border-slate-200/60" id="char-q-summary">
+              ${escapeHtml(currentCharData.qSummary)}
+            </div>
           </div>
           <p id="char-synthesis-desc" class="text-[11px] text-slate-500 leading-relaxed">${escapeHtml(currentCharData.synthesis)}</p>
           ${(adv.characterIntelligence?.coOccurrencePairs || []).length > 0 ? `
@@ -740,17 +818,38 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
 
     case 'story-structure': {
       const q = t.positionalQuartileWords || {};
-      const totalW = Math.max(1, q.totalWords || 0);
-      const qPcts = [q.q1Words || 0, q.q2Words || 0, q.q3Words || 0, q.q4Words || 0].map(w => Math.round((w / totalW) * 100));
+      const qWords = [q.q1Words || 0, q.q2Words || 0, q.q3Words || 0, q.q4Words || 0];
+      const qScenes = [q.q1Scenes || 0, q.q2Scenes || 0, q.q3Scenes || 0, q.q4Scenes || 0];
+      const sumW = qWords.reduce((a, b) => a + b, 0);
+      const totalW = Math.max(1, sumW);
+      const qPcts = qWords.map(w => (sumW > 0 ? Math.round((w / totalW) * 100) : 0));
+      const maxQW = Math.max(1, ...qWords);
       const dist = m.sceneLengthDistribution || {};
       return `
         <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
-          <div class="flex items-center justify-between">
+          <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <span class="material-symbols-outlined text-blue-600 text-[20px]">account_tree</span>
               <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Positional Segment Distribution</h2>
             </div>
-            <span class="px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-xs font-semibold">Positional Facts Only</span>
+            <span class="px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-xs font-semibold shrink-0">Positional Quarters</span>
+          </div>
+          <div class="grid grid-cols-4 gap-2 pt-1">
+            ${[0, 1, 2, 3].map(i => {
+              const hPct = qWords[i] > 0 ? Math.max(12, Math.round((qWords[i] / maxQW) * 100)) : 4;
+              return `
+                <div class="flex flex-col items-center gap-1 p-2 rounded-xl bg-slate-50 border border-slate-100">
+                  <span class="text-[11px] font-bold text-slate-900 tabular-nums">${qPcts[i]}%</span>
+                  <div class="w-full h-16 flex items-end bg-slate-100 rounded-md p-0.5">
+                    <div class="w-full ${['bg-blue-300', 'bg-blue-500', 'bg-blue-600', 'bg-indigo-700'][i]} rounded-sm" style="height:${hPct}%;"></div>
+                  </div>
+                  <span class="text-[10px] font-bold text-slate-700">Q${i + 1}</span>
+                  <span class="text-[10px] text-slate-500 tabular-nums">${qWords[i]}w · ${qScenes[i]} sc</span>
+                </div>`;
+            }).join('')}
+          </div>
+          <div class="text-[11px] text-slate-500 text-center">
+            Total across 4 segments: <strong class="text-slate-700">${sumW} words</strong> · <strong class="text-slate-700">${m.totalScenes || 0} scenes</strong>
           </div>
           <div class="space-y-2 text-xs">
             <div class="flex justify-between text-[11px] font-semibold text-slate-600">
@@ -1100,6 +1199,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
   const screenplay = resolveScreenplaySync(scriptId);
   const analysis = resolveAnalysisSync(script, screenplay);
   const availableScenes = getAvailableScenes(screenplay);
+  const availableChars = getAvailableCharacters(screenplay, analysis);
 
   const backBtn = document.getElementById('analysis-back-btn');
   if (backBtn) {
@@ -1242,6 +1342,8 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
       setEl('char-avg-words', charData.avgWordsPerBlock);
       setEl('char-q-summary', charData.qSummary);
       setEl('char-synthesis-desc', charData.synthesis);
+      const qChart = document.getElementById('char-q-chart');
+      if (qChart) qChart.innerHTML = renderQuarterBarsHtml(charData.quartileBars);
       renderFindingsList(charData.findings);
     };
   }
@@ -1317,31 +1419,127 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     };
   });
 
-  // AI Module insight trigger (Emotion, Theme, Cinema)
+  // AI Module insight trigger (Emotion, Theme, Cinema) with server-verified consent flow
   const insightBtn = document.getElementById('btn-run-module-insight');
   const insightOut = document.getElementById('module-insight-output');
+  const consentBadge = document.getElementById('module-consent-status');
+  const revokeBtn = document.getElementById('btn-revoke-module-consent');
+  let moduleConsentGranted = false;
+  let insightRequestInFlight = false;
+
+  const paintConsentStatus = (label, tone = 'neutral') => {
+    if (!consentBadge) return;
+    consentBadge.textContent = label;
+    const toneMap = {
+      ok: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
+      warn: 'bg-amber-50 text-amber-700 border border-amber-200',
+      neutral: 'bg-slate-100 text-slate-600 border border-slate-200',
+    };
+    consentBadge.className = `px-2 py-0.5 rounded-full font-medium ${toneMap[tone] || toneMap.neutral}`;
+    if (revokeBtn) revokeBtn.classList.toggle('hidden', !moduleConsentGranted || isLocalMode());
+  };
+
   if (insightBtn && insightOut) {
+    if (isLocalMode()) {
+      paintConsentStatus('Local Workspace · Cloud required for AI', 'warn');
+    } else if (scriptId) {
+      getRagConsent(scriptId, getAuthTokenSafe())
+        .then(c => {
+          moduleConsentGranted = Boolean(c?.granted);
+          paintConsentStatus(moduleConsentGranted ? 'AI Consent Granted' : 'Consent Required Before Analysis', moduleConsentGranted ? 'ok' : 'warn');
+        })
+        .catch(() => {
+          paintConsentStatus('Consent status unavailable', 'neutral');
+        });
+    }
+
+    if (revokeBtn) {
+      revokeBtn.onclick = async () => {
+        if (!scriptId || isLocalMode()) return;
+        revokeBtn.disabled = true;
+        try {
+          await revokeRagConsent(scriptId, getAuthTokenSafe());
+          moduleConsentGranted = false;
+          paintConsentStatus('Consent Revoked · External AI Blocked', 'warn');
+          showToast('AI analysis consent revoked');
+        } catch (_) {
+          showToast('Could not revoke consent right now', 'error');
+        } finally {
+          revokeBtn.disabled = false;
+        }
+      };
+    }
+
     insightBtn.onclick = async () => {
+      if (insightRequestInFlight) return;
       const key = insightBtn.getAttribute('data-module-key');
-      insightOut.classList.remove('hidden');
-      insightOut.textContent = 'Analyzing screenplay scenes...';
+
+      if (isLocalMode()) {
+        insightOut.classList.remove('hidden');
+        insightOut.textContent = 'External AI analysis requires a cloud-connected screenplay and explicit consent. Your Local Workspace screenplay stays on this device and was not uploaded.';
+        return;
+      }
+
+      const token = getAuthTokenSafe();
+      insightRequestInFlight = true;
       insightBtn.disabled = true;
+      const origLabel = insightBtn.textContent;
+      insightBtn.textContent = 'Analyzing...';
+      insightOut.classList.remove('hidden');
+
       try {
+        // Check authoritative server-stored consent first
+        let granted = moduleConsentGranted;
+        try {
+          const c = await getRagConsent(scriptId, token);
+          granted = Boolean(c?.granted);
+          moduleConsentGranted = granted;
+        } catch (_) {}
+
+        if (!granted) {
+          const approved = await promptModuleAiConsentModal(script?.title || 'Screenplay');
+          if (!approved) {
+            insightOut.textContent = 'AI analysis cancelled. No screenplay content was sent to an external provider.';
+            paintConsentStatus('Consent Required Before Analysis', 'warn');
+            return;
+          }
+          const saved = await setRagConsent(scriptId, true, token);
+          if (!saved?.granted) {
+            insightOut.textContent = 'Could not save AI consent. No screenplay content was sent.';
+            return;
+          }
+          moduleConsentGranted = true;
+          paintConsentStatus('AI Consent Granted', 'ok');
+        }
+
+        insightOut.textContent = 'Analyzing screenplay scenes...';
         const res = await api.fetchModuleInsight(scriptId, key);
         if (res?.available && res?.answer) {
           let txt = String(res.answer).trim();
           const ev = Array.isArray(res.evidence) ? res.evidence : [];
           if (ev.length > 0) {
-            txt += `\n\nEvidence:\n${ev.slice(0, 3).map(e => `• Scene ${e.scene_number || '?'}: "${String(e.quote || '').slice(0, 100)}"`).join('\n')}`;
+            txt += `\n\nEvidence:\n${ev.slice(0, 4).map(e => `• Scene ${e.scene_number || '?'}: "${String(e.quote || '').slice(0, 120)}"`).join('\n')}`;
           }
-          insightOut.textContent = txt;
+          const lim = Array.isArray(res.limitations) && res.limitations.length > 0
+            ? `\n\nLimitations: ${res.limitations.join(' ')}`
+            : '';
+          const prov = res.provider || res.model
+            ? `\n\nSource: LLM-assisted interpretation (${[res.provider, res.model].filter(Boolean).join(' · ')})`
+            : '\n\nSource: LLM-assisted interpretation (no trained ML scorer)';
+          insightOut.textContent = txt + lim + prov;
         } else {
-          insightOut.textContent = res?.text || 'AI generation is currently unavailable. Please check the AI provider configuration.';
+          if (res?.source === 'consent_required') {
+            moduleConsentGranted = false;
+            paintConsentStatus('Consent Required Before Analysis', 'warn');
+          }
+          insightOut.textContent = res?.text || 'AI analysis is currently unavailable. Please try again later.';
         }
-      } catch (_) {
-        insightOut.textContent = 'AI generation is currently unavailable. Please check the AI provider configuration.';
+      } catch (err) {
+        insightOut.textContent = err?.message || 'Could not reach the AI analysis service right now.';
       } finally {
+        insightRequestInFlight = false;
         insightBtn.disabled = false;
+        insightBtn.textContent = origLabel;
       }
     };
   }

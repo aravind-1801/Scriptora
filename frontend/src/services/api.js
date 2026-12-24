@@ -2984,10 +2984,20 @@ export async function saveIntelligenceBrief(scriptId, type = 'logline', text = '
 }
 
 export async function fetchModuleInsight(scriptId, moduleKey) {
-  if (!scriptId || !moduleKey || isLocalMode()) {
+  if (!scriptId || !moduleKey) {
     return {
       available: false,
-      text: 'AI generation is currently unavailable. Please check the AI provider configuration.'
+      reason: 'missing_script',
+      text: 'Select a screenplay first before running this analysis.'
+    };
+  }
+  if (isLocalMode()) {
+    return {
+      available: false,
+      reason: 'local_mode',
+      analysis_type: 'llm_assisted_interpretation',
+      ml_scoring_available: false,
+      text: 'External AI analysis requires a cloud-connected screenplay and explicit consent. Your Local Workspace screenplay stays on this device and was not uploaded.'
     };
   }
   try {
@@ -2995,10 +3005,32 @@ export async function fetchModuleInsight(scriptId, moduleKey) {
       method: 'POST',
       body: JSON.stringify({ module: moduleKey })
     });
-    if (data) return data;
-  } catch (_) {}
+    if (data && typeof data === 'object') return data;
+  } catch (err) {
+    const status = err?.status || null;
+    if (status === 401 || status === 403) {
+      return {
+        available: false,
+        reason: `http_auth_${status}`,
+        text: 'Please sign in with access to this screenplay to run AI analysis.'
+      };
+    }
+    if (status === 429) {
+      return {
+        available: false,
+        reason: 'provider_rate_limited',
+        text: 'The AI service is temporarily busy. Please wait a moment and try again.'
+      };
+    }
+    return {
+      available: false,
+      reason: 'provider_network_error',
+      text: 'Could not reach the AI analysis service right now. Check your connection and try again.'
+    };
+  }
   return {
     available: false,
+    reason: 'llm_unavailable',
     text: 'AI generation is currently unavailable. Please check the AI provider configuration.'
   };
 }

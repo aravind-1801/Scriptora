@@ -841,10 +841,15 @@ export async function generateModuleInsight({
     };
   }
 
+  const scriptMeta = db.scripts.find(s => s.id === scriptId) || null;
+  const ctxIndustry = scriptMeta?.context?.industry || scriptMeta?.industry || null;
+  const ctxFormat = scriptMeta?.context?.format || scriptMeta?.format || null;
+  const cinemaContextNote = [ctxFormat ? `Format: ${ctxFormat}` : '', ctxIndustry ? `Tradition: ${ctxIndustry}` : ''].filter(Boolean).join(', ');
+
   const moduleFocus = {
-    emotion: 'emotional tone, shifts, and tension grounded in written scenes (LLM-assisted interpretation, not trained ML scoring)',
-    theme: 'thematic threads, character choices, and core conflicts grounded in written scenes (LLM-assisted interpretation, not trained ML scoring)',
-    cinema: 'cinematic potential in the WRITTEN screenplay (visual storytelling, atmosphere, framing opportunities — do NOT pretend to analyze footage)',
+    emotion: 'emotional tone, shifts, tension, release, vulnerability, and turning points grounded in written scenes (LLM-assisted interpretation, not trained ML scoring)',
+    theme: 'thematic threads, central questions, opposing beliefs, character choices, motifs, and whether the ending reinforces or challenges them (LLM-assisted interpretation, not trained ML scoring)',
+    cinema: `cinematic potential in the WRITTEN screenplay (visual storytelling, imagery, atmosphere, lighting, framing, sound/silence, show-don't-tell — do NOT pretend to analyze footage)${cinemaContextNote ? `. Context Calibration: ${cinemaContextNote}` : ''}`,
   };
 
   const promptData = buildGroundedRagPrompt({

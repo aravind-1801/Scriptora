@@ -788,11 +788,13 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     }
   ];
 
-  // Act/Quartile word balance (strictly positional quartiles, not ML act classification)
+  // Act/Quartile word & scene balance (strictly positional quartiles; every scene belongs to exactly 1 quarter)
   const quartileWords = [0, 0, 0, 0];
+  const quartileSceneCounts = [0, 0, 0, 0];
   sceneWordCountProgression.forEach((sc, idx) => {
     const q = Math.min(3, Math.floor((idx / Math.max(1, totalScenes)) * 4));
     quartileWords[q] += sc.words;
+    quartileSceneCounts[q] += 1;
   });
 
   const characterAppearancesByScene = sceneWordCountProgression.map(sc => ({
@@ -923,6 +925,10 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
         q2Words: quartileWords[1],
         q3Words: quartileWords[2],
         q4Words: quartileWords[3],
+        q1Scenes: quartileSceneCounts[0],
+        q2Scenes: quartileSceneCounts[1],
+        q3Scenes: quartileSceneCounts[2],
+        q4Scenes: quartileSceneCounts[3],
         totalWords
       }
     },
@@ -1031,7 +1037,7 @@ function buildEmptyAnalysisResponse({ script, screenplay, context, contentSha256
       consecutiveShortSceneDetection: [],
       sceneTransitionFrequency: { explicitTransitions: 0, transitionsPerScene: 0 },
       characterPresenceProgression: [],
-      positionalQuartileWords: { q1Words: 0, q2Words: 0, q3Words: 0, q4Words: 0, totalWords: 0 }
+      positionalQuartileWords: { q1Words: 0, q2Words: 0, q3Words: 0, q4Words: 0, q1Scenes: 0, q2Scenes: 0, q3Scenes: 0, q4Scenes: 0, totalWords: 0 }
     },
     formatting: {
       ruleSetVersion: P2_RULES.rule_set_version,
