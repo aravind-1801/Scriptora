@@ -1,24 +1,36 @@
 /**
  * SCRIPTORA — Main AI Chatbot Orchestrator API Client.
  */
-const API_BASE_URL = (import.meta.env?.VITE_API_URL || 'http://localhost:8000/api').replace(/\/+$/, '');
+const API_BASE_URL = (
+  import.meta.env?.VITE_API_URL ||
+  import.meta.env?.VITE_API_BASE_URL ||
+  (typeof window !== 'undefined' && window.location?.hostname?.endsWith('github.io')
+    ? 'https://scriptora-vbxx.onrender.com/api'
+    : 'http://localhost:8000/api')
+).replace(/\/+$/, '');
 
-function getStoredToken() {
+export function getCanonicalAuthToken() {
   try {
-    return localStorage.getItem('scriptora_token') || localStorage.getItem('token') || null;
+    return (
+      localStorage.getItem('scriptora_auth_token') ||
+      localStorage.getItem('scriptora_token') ||
+      localStorage.getItem('token') ||
+      null
+    );
   } catch {
     return null;
   }
 }
 
-async function aiFetch(path, { method = 'GET', body = null, token = null } = {}) {
-  const authToken = token || getStoredToken();
+async function aiFetch(path, { method = 'GET', body = null, token = null, timeoutMs = 30000 } = {}) {
+  const authToken = token || getCanonicalAuthToken();
   const headers = { 'Content-Type': 'application/json' };
   if (authToken) headers.Authorization = `Bearer ${authToken}`;
   const resp = await fetch(`${API_BASE_URL}${path}`, {
     method,
     headers,
     ...(body !== null ? { body: JSON.stringify(body) } : {}),
+    ...(typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   });
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) {

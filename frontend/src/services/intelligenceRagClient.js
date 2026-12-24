@@ -3,11 +3,31 @@
  * Self-contained ES module connecting cleanly to the backend RAG endpoints
  * without altering existing deterministic Intelligence dashboard workflows.
  */
-const API_BASE_URL = (import.meta.env?.VITE_API_URL || 'http://localhost:8000/api').replace(/\/+$/, '');
+const API_BASE_URL = (
+  import.meta.env?.VITE_API_URL ||
+  import.meta.env?.VITE_API_BASE_URL ||
+  (typeof window !== 'undefined' && window.location?.hostname?.endsWith('github.io')
+    ? 'https://scriptora-vbxx.onrender.com/api'
+    : 'http://localhost:8000/api')
+).replace(/\/+$/, '');
+
+function resolveStoredAuthToken() {
+  try {
+    return (
+      localStorage.getItem('scriptora_auth_token') ||
+      localStorage.getItem('scriptora_token') ||
+      localStorage.getItem('token') ||
+      null
+    );
+  } catch {
+    return null;
+  }
+}
 
 async function ragFetch(path, { method = 'GET', body = null, token = null } = {}) {
+  const authToken = token || resolveStoredAuthToken();
   const headers = { 'Content-Type': 'application/json' };
-  if (token) headers.Authorization = `Bearer ${token}`;
+  if (authToken) headers.Authorization = `Bearer ${authToken}`;
   const resp = await fetch(`${API_BASE_URL}${path}`, {
     method,
     headers,

@@ -5,7 +5,9 @@ import * as api from '../services/api.js';
 import { showToast } from '../components/toast.js';
 import { openModal, closeModal } from '../utils/popupPosition.js';
 import { resolveScreenplaySync, resolveAnalysisSync } from '../utils/intelligenceClient.js';
-import { sendAiChatMessage } from '../services/aiChatClient.js';
+import { sendAiChatMessage, getCanonicalAuthToken } from '../services/aiChatClient.js';
+import { getRagConsent, setRagConsent } from '../services/intelligenceRagClient.js';
+import { isLocalMode } from '../services/dataMode.js';
 
 function formatVectorBadge(statusObj) {
   if (!statusObj || statusObj.supported === false) {
@@ -313,14 +315,46 @@ export function attachIntelligenceDashboardEvents(navigate) {
   }
 
   let activeBriefType = null;
+  let briefRequestInFlight = false;
   const aiRegen = document.getElementById('ai-regen-btn');
   const aiEdit = document.getElementById('ai-edit-btn');
   const aiSave = document.getElementById('ai-save-btn');
   const aiTextarea = document.getElementById('ai-edit-textarea');
 
+  const promptBriefConsentModal = (titleText) => new Promise((resolve) => {
+    const existing = document.getElementById('brief-ai-consent-modal');
+    if (existing) existing.remove();
+    const wrap = document.createElement('div');
+    wrap.id = 'brief-ai-consent-modal';
+    wrap.className = 'scriptora-modal-overlay fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex';
+    wrap.innerHTML = `
+      <div class="scriptora-modal-card w-full max-w-sm bg-white rounded-2xl p-5 flex flex-col gap-3 shadow-xl border border-slate-200">
+        <div class="flex items-center gap-2 text-slate-900">
+          <span class="material-symbols-outlined text-blue-600 text-[20px]">verified_user</span>
+          <h3 class="font-heading font-bold text-sm">External AI Consent Required</h3>
+        </div>
+        <p class="text-xs text-slate-600 leading-relaxed">
+          Generating a Logline or Synopsis for <strong>${titleText}</strong> sends screenplay content to SCRIPTORA's configured external AI provider.
+        </p>
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <button id="btn-brief-consent-cancel" type="button" class="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">Cancel</button>
+          <button id="btn-brief-consent-allow" type="button" class="px-3.5 py-1.5 rounded-lg bg-blue-600 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer">Allow &amp; Generate</button>
+        </div>
+      </div>`;
+    document.body.appendChild(wrap);
+    const done = (v) => { wrap.remove(); resolve(v); };
+    wrap.querySelector('#btn-brief-consent-cancel').onclick = () => done(false);
+    wrap.querySelector('#btn-brief-consent-allow').onclick = () => done(true);
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) done(false); });
+  });
+
   async function renderBrief(type, regenerate = false) {
-    if (!aiContainer || !scriptId) return;
+    if (!aiContainer || !scriptId || briefRequestInFlight) return;
     activeBriefType = type;
+    const activeScript = store.state.scripts?.find(s => s.id === scriptId) || null;
+    const savedLocalText = typeof activeScript?.[type] === 'string' ? activeScript[type].trim() : '';
+    const hasSavedBrief = savedLocalText && !/^Imported from /i.test(savedLocalText);
+
     aiContainer.classList.remove('hidden');
     aiTitle.textContent = type === 'logline' ? 'Logline' : 'Synopsis';
     aiBody.classList.remove('hidden');
@@ -328,10 +362,74 @@ export function attachIntelligenceDashboardEvents(navigate) {
     if (aiSave) aiSave.classList.add('hidden');
     if (aiRegen) aiRegen.classList.remove('hidden');
     if (aiEdit) aiEdit.classList.remove('hidden');
-    aiBody.textContent = regenerate ? 'Regenerating from screenplay...' : 'Loading screenplay brief...';
 
-    const brief = await api.generateIntelligenceBrief(scriptId, type, { regenerate });
-    aiBody.textContent = brief.text;
+    // Display user-saved text immediately without calling external AI.
+    if (!regenerate && hasSavedBrief) {
+      aiBody.textContent = savedLocalText;
+      return;
+    }
+
+    if (isLocalMode()) {
+      aiBody.textContent = hasSavedBrief
+        ? savedLocalText
+        : 'External AI generation requires a cloud-connected screenplay and explicit consent. Your Local Workspace screenplay stays on this device.';
+      return;
+    }
+
+    briefRequestInFlight = true;
+    if (loglineBtn) loglineBtn.disabled = true;
+    if (synopsisBtn) synopsisBtn.disabled = true;
+    if (aiRegen) aiRegen.disabled = true;
+
+    try {
+      const token = getCanonicalAuthToken();
+      let granted = false;
+      try {
+        const c = await getRagConsent(scriptId, token);
+        granted = Boolean(c?.granted);
+      } catch (_) {}
+
+      if (!granted) {
+        const approved = await promptBriefConsentModal(activeScript?.title || 'this screenplay');
+        if (!approved) {
+          aiBody.textContent = hasSavedBrief
+            ? savedLocalText
+            : 'AI generation cancelled. No screenplay content was sent to an external provider.';
+          return;
+        }
+        const saved = await setRagConsent(scriptId, true, token);
+        if (!saved?.granted) {
+          aiBody.textContent = hasSavedBrief
+            ? savedLocalText
+            : 'Could not save AI consent. No screenplay content was sent.';
+          return;
+        }
+      }
+
+      aiBody.textContent = regenerate ? 'Regenerating from full screenplay...' : 'Generating from full screenplay...';
+      const brief = await api.generateIntelligenceBrief(scriptId, type, { regenerate });
+      if (brief?.available && brief?.text) {
+        aiBody.textContent = brief.text;
+      } else if (hasSavedBrief && regenerate) {
+        // Never overwrite saved text when regeneration fails.
+        aiBody.textContent = savedLocalText;
+        showToast(brief?.text || 'Regeneration unavailable; kept your saved text.', 'warning');
+      } else {
+        aiBody.textContent = brief?.text || 'AI generation is currently unavailable. Please check the AI provider configuration.';
+      }
+    } catch (err) {
+      if (hasSavedBrief && regenerate) {
+        aiBody.textContent = savedLocalText;
+        showToast('Could not regenerate right now; kept your saved text.', 'warning');
+      } else {
+        aiBody.textContent = err?.message || 'Could not reach the AI service right now.';
+      }
+    } finally {
+      briefRequestInFlight = false;
+      if (loglineBtn) loglineBtn.disabled = false;
+      if (synopsisBtn) synopsisBtn.disabled = false;
+      if (aiRegen) aiRegen.disabled = false;
+    }
   }
 
   if (loglineBtn) loglineBtn.onclick = () => renderBrief('logline', false);
@@ -443,27 +541,38 @@ export function attachIntelligenceDashboardEvents(navigate) {
       aiBody.textContent = 'Inspecting screenplay blocks...';
 
       let answer = '';
-      try {
-        const dashConvKey = api.getUserStorageKey(`ai_conv_${scriptId || 'global'}_dashboard`);
-        const activeConvId = localStorage.getItem(dashConvKey) || null;
-        const orch = await sendAiChatMessage({
-          message: q,
-          scriptId,
-          conversationId: activeConvId,
-          category: 'general',
-        });
-        if (orch?.conversation_id) localStorage.setItem(dashConvKey, orch.conversation_id);
-        answer = String(orch?.answer || '').trim();
-        const ev = Array.isArray(orch?.evidence) ? orch.evidence : [];
-        if (ev.length > 0) {
-          const refs = ev.slice(0, 3).map(e => {
-            const scLabel = e.scene_number ? `Scene ${e.scene_number}` : (e.scene_heading || e.scene_id || 'Scene');
-            return e.quote ? `• ${scLabel}: "${String(e.quote).slice(0, 100)}"` : `• ${scLabel}`;
+      if (isLocalMode()) {
+        const localAns = await api.queryIntelligence(q, scriptId);
+        answer = `Local-only Answer (deterministic — external AI requires cloud & consent):\n\n${localAns}`;
+      } else {
+        try {
+          const dashConvKey = api.getUserStorageKey(`ai_conv_${scriptId || 'global'}_dashboard`);
+          const activeConvId = localStorage.getItem(dashConvKey) || null;
+          const orch = await sendAiChatMessage({
+            message: q,
+            scriptId,
+            conversationId: activeConvId,
+            category: 'general',
           });
-          answer += `\n\nEvidence:\n${refs.join('\n')}`;
+          if (orch?.conversation_id) localStorage.setItem(dashConvKey, orch.conversation_id);
+          answer = String(orch?.answer || '').trim();
+          const ev = Array.isArray(orch?.evidence) ? orch.evidence : [];
+          if (ev.length > 0) {
+            const refs = ev.slice(0, 3).map(e => {
+              const scLabel = e.scene_number ? `Scene ${e.scene_number}` : (e.scene_heading || e.scene_id || 'Scene');
+              return e.quote ? `• ${scLabel}: "${String(e.quote).slice(0, 100)}"` : `• ${scLabel}`;
+            });
+            answer += `\n\nEvidence:\n${refs.join('\n')}`;
+          }
+        } catch (qErr) {
+          const fallback = await api.queryIntelligence(q, scriptId);
+          const note = qErr?.status === 401
+            ? 'Authentication required — please sign in again.'
+            : 'External AI unavailable.';
+          answer = fallback
+            ? `Deterministic Fact (${note} Showing local measured reply instead of LLM interpretation):\n\n${fallback}`
+            : `AI Unavailable: ${note}`;
         }
-      } catch (_) {
-        answer = await api.queryIntelligence(q, scriptId);
       }
       aiBody.classList.add('whitespace-pre-wrap');
       aiBody.textContent = answer;

@@ -33,7 +33,12 @@ function renderQuarterBarsHtml(qBars = [0, 0, 0, 0]) {
 
 function getAuthTokenSafe() {
   try {
-    return localStorage.getItem('scriptora_token') || localStorage.getItem('token') || null;
+    return (
+      localStorage.getItem('scriptora_auth_token') ||
+      localStorage.getItem('scriptora_token') ||
+      localStorage.getItem('token') ||
+      null
+    );
   } catch {
     return null;
   }
@@ -1383,25 +1388,38 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     answerBox.classList.add('whitespace-pre-wrap');
     answerBox.textContent = 'Analyzing your screenplay...';
     let ans = '';
-    try {
-      const activeConvId = localStorage.getItem(moduleConvKey) || null;
-      const categoryMap = {
-        character: 'character_arc',
-        characters: 'character_arc',
-        arc: 'character_arc',
-        scene: 'structure',
-      };
-      const normCat = categoryMap[type] || type || 'general';
-      const orch = await sendAiChatMessage({
-        message: q,
-        scriptId,
-        conversationId: activeConvId,
-        category: normCat,
-      });
-      if (orch?.conversation_id) localStorage.setItem(moduleConvKey, orch.conversation_id);
-      ans = formatOrchestratorAnswer(orch);
-    } catch (_) {
-      ans = await api.queryIntelligence(q, scriptId);
+    if (isLocalMode()) {
+      const localAns = await api.queryIntelligence(q, scriptId);
+      ans = `Local-only Answer (deterministic — external AI requires cloud & consent):\n\n${localAns}`;
+    } else {
+      try {
+        const activeConvId = localStorage.getItem(moduleConvKey) || null;
+        const categoryMap = {
+          character: 'character_arc',
+          characters: 'character_arc',
+          'character-arc': 'character_arc',
+          arc: 'character_arc',
+          'story-structure': 'structure',
+          scene: 'structure',
+        };
+        const normCat = categoryMap[type] || type || 'general';
+        const orch = await sendAiChatMessage({
+          message: q,
+          scriptId,
+          conversationId: activeConvId,
+          category: normCat,
+        });
+        if (orch?.conversation_id) localStorage.setItem(moduleConvKey, orch.conversation_id);
+        ans = formatOrchestratorAnswer(orch);
+      } catch (qErr) {
+        const fallback = await api.queryIntelligence(q, scriptId);
+        const note = qErr?.status === 401
+          ? 'Authentication required — please sign in again.'
+          : 'External AI unavailable.';
+        ans = fallback
+          ? `Deterministic Fact (${note} Showing local measured reply instead of LLM interpretation):\n\n${fallback}`
+          : `AI Unavailable: ${note}`;
+      }
     }
     answerBox.textContent = ans;
   }

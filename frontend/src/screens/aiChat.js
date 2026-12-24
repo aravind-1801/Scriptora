@@ -130,14 +130,22 @@ export function attachAiChatEvents(navigate) {
     };
   }
 
-  // Load saved history if any
-  if (isLocalMode()) return localRepo.getCachedChatHistory();
-  const saved = localStorage.getItem(api.getUserStorageKey('chat_history'));
-  if (saved) {
+  // Load saved history WITHOUT returning early (must always bind input/send handlers!)
+  if (isLocalMode()) {
     try {
-      const messages = JSON.parse(saved);
-      messages.forEach(m => appendMessage(m.role, m.text, false));
+      const localHistory = localRepo.getCachedChatHistory() || [];
+      if (Array.isArray(localHistory)) {
+        localHistory.forEach(m => appendMessage(m.role, m.text, false));
+      }
     } catch (_) {}
+  } else {
+    const saved = localStorage.getItem(api.getUserStorageKey('chat_history'));
+    if (saved) {
+      try {
+        const messages = JSON.parse(saved);
+        messages.forEach(m => appendMessage(m.role, m.text, false));
+      } catch (_) {}
+    }
   }
 
   // Auto-resize textarea as user types
@@ -218,14 +226,34 @@ export function attachAiChatEvents(navigate) {
       } catch (_) {}
 
       let replyText = '';
-      try {
-        const convKey = api.getUserStorageKey('active_ai_conversation_id');
-        const activeConvId = localStorage.getItem(convKey) || null;
-        const orch = await sendAiChatMessage({ message: q, scriptId: activeScriptId, conversationId: activeConvId });
-        if (orch?.conversation_id) localStorage.setItem(convKey, orch.conversation_id);
-        replyText = String(orch?.answer || '').trim();
-      } catch (_) {
-        replyText = await api.queryIntelligence(q, activeScriptId);
+      if (isLocalMode()) {
+        const localAns = await api.queryIntelligence(q, activeScriptId);
+        replyText = localAns
+          ? `Local-only Answer (deterministic — external AI requires a cloud-connected screenplay and consent):\n\n${localAns}`
+          : 'Local-only mode: Select a screenplay to run deterministic local checks, or sign in to a cloud workspace for external AI reasoning.';
+      } else {
+        try {
+          const convKey = api.getUserStorageKey('active_ai_conversation_id');
+          const activeConvId = localStorage.getItem(convKey) || null;
+          const orch = await sendAiChatMessage({ message: q, scriptId: activeScriptId, conversationId: activeConvId });
+          if (orch?.conversation_id) localStorage.setItem(convKey, orch.conversation_id);
+          replyText = String(orch?.answer || '').trim();
+          const ev = Array.isArray(orch?.evidence) ? orch.evidence : [];
+          if (ev.length > 0) {
+            replyText += `\n\nEvidence:\n${ev.slice(0, 3).map(e => `• Scene ${e.scene_number || '?'}: "${String(e.quote || '').slice(0, 100)}"`).join('\n')}`;
+          }
+          if (orch?.source_label === 'UNAVAILABLE' && !replyText) {
+            replyText = 'AI Unavailable: External reasoning could not be completed right now.';
+          }
+        } catch (chatErr) {
+          const fallback = await api.queryIntelligence(q, activeScriptId);
+          const statusNote = chatErr?.status === 401
+            ? 'Authentication required — please sign in again.'
+            : 'External AI is currently unavailable.';
+          replyText = fallback
+            ? `Deterministic Fact (${statusNote} Showing local measured reply instead of LLM interpretation):\n\n${fallback}`
+            : `AI Unavailable: ${statusNote}`;
+        }
       }
       thinkingEl.remove();
 
