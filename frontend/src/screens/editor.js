@@ -58,9 +58,7 @@ let previousEditorScrollY = null;
 let previousEditorBlockId = null;
 let scheduleDiagnosticsRefresh = () => {};
 let triggerImmediateDiagnosticsRefresh = () => {};
-let autoSaveEnabled = isLocalMode()
-  ? localRepo.getCachedAutoSave()
-  : (typeof localStorage !== 'undefined' ? localStorage.getItem('scriptora_autosave') !== 'false' : true);
+let autoSaveEnabled = false;
 let activeDocumentTab = 'screenplay'; // 'screenplay' or 'titlepage'
 let editorToolbarExpanded = false; // Master visibility control for secondary toolbar rows (Default: collapsed)
 let canEditScreenplay = true;
@@ -1369,9 +1367,25 @@ export async function attachEditorEvents(scriptId, navigate) {
     canEditScreenplay = false;
     currentUserRole = 'Read-Only';
   }
-  if (currentUserRole === 'Editor') {
-    autoSaveEnabled = true;
+  // Collaborator Auto-save MUST default to OFF (false) per user & screenplay.
+  const autoSaveUid = store.state.currentUser?.id || store.state.currentUser?.uid || 'anon';
+  const autoSavePrefKey = `scriptora_autosave:${autoSaveUid}:${scriptId}`;
+  if (isLocalMode()) {
+    autoSaveEnabled = false;
+  } else {
+    try {
+      const savedPref = localStorage.getItem(autoSavePrefKey);
+      autoSaveEnabled = savedPref === 'true';
+    } catch (_) {
+      autoSaveEnabled = false;
+    }
   }
+  const initAsDot = document.getElementById('autosave-dot');
+  const initAsLabel = document.getElementById('autosave-toggle-label');
+  const initAsBtn = document.getElementById('btn-toggle-autosave');
+  if (initAsDot) initAsDot.className = `w-1.5 h-1.5 rounded-full ${autoSaveEnabled ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`;
+  if (initAsLabel) initAsLabel.textContent = autoSaveEnabled ? 'Auto' : 'Off';
+  if (initAsBtn) initAsBtn.title = `Toggle Auto-save (Current: ${autoSaveEnabled ? 'ON' : 'OFF'})`;
 
   // E2EE key-missing notice or non-Owner export & capture deterrence policy
   if (isE2EEEnabledForScript && !e2eeKeyState?.hasKey && !isLocalMode()) {
@@ -1386,7 +1400,7 @@ export async function attachEditorEvents(scriptId, navigate) {
       if (b) {
         b.setAttribute('aria-disabled', 'true');
         b.classList.add('opacity-50');
-        b.title = 'Export is restricted to the screenplay Owner';
+        b.title = 'Export is restricted for collaborators. Please ask the screenplay Owner to export.';
       }
     });
   }
@@ -1430,7 +1444,6 @@ export async function attachEditorEvents(scriptId, navigate) {
   if (collabBtn) {
     collabBtn.onclick = (e) => {
       e.preventDefault();
-      if (hasUnsavedChanges) performSave(false);
       store.setState({ editorReturnScriptId: scriptId, editorReturnUrl: `/editor/${scriptId}` });
       sessionStorage.setItem('scriptora_editor_return', `/editor/${scriptId}`);
       sessionStorage.setItem('scriptora_from_editor', 'true');
@@ -1442,7 +1455,6 @@ export async function attachEditorEvents(scriptId, navigate) {
   if (profileBtn) {
     profileBtn.onclick = (e) => {
       e.preventDefault();
-      if (hasUnsavedChanges) performSave(false);
       store.setState({ editorReturnScriptId: scriptId, editorReturnUrl: `/editor/${scriptId}` });
       sessionStorage.setItem('scriptora_editor_return', `/editor/${scriptId}`);
       sessionStorage.setItem('scriptora_from_editor', 'true');
@@ -1454,8 +1466,92 @@ export async function attachEditorEvents(scriptId, navigate) {
   window.removeEventListener('keydown', handleGlobalKeydown);
   window.addEventListener('keydown', handleGlobalKeydown);
 
+  // Unsaved-changes 3-button exit guard + native beforeunload protection
+  let exitModalOpen = false;
+  function showUnsavedExitModal(onProceed) {
+    if (exitModalOpen) return;
+    exitModalOpen = true;
+    const overlay = document.createElement('div');
+    overlay.id = 'unsaved-exit-modal';
+    overlay.className = 'fixed inset-0 z-[100] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4';
+    overlay.innerHTML = `
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm p-5 flex flex-col gap-3">
+        <div class="flex items-center gap-2 text-slate-900">
+          <span class="material-symbols-outlined text-amber-500 text-[22px]">warning</span>
+          <h3 class="font-heading font-bold text-base">You have unsaved changes</h3>
+        </div>
+        <p class="text-xs text-slate-600 leading-relaxed">Your latest screenplay changes haven't been saved. What would you like to do?</p>
+        <div id="unsaved-exit-error" class="hidden text-xs text-rose-600 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5"></div>
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <button id="btn-unsaved-cancel" type="button" class="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50">Cancel</button>
+          <button id="btn-unsaved-dont-save" type="button" class="px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-xs font-semibold text-rose-700 hover:bg-rose-100">Don't Save</button>
+          <button id="btn-unsaved-save" type="button" class="px-3.5 py-1.5 rounded-lg bg-blue-600 text-xs font-semibold text-white hover:bg-blue-700">Save</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+    const cleanupModal = () => {
+      exitModalOpen = false;
+      overlay.remove();
+    };
+    overlay.querySelector('#btn-unsaved-cancel').onclick = () => cleanupModal();
+    overlay.querySelector('#btn-unsaved-dont-save').onclick = () => {
+      hasUnsavedChanges = false;
+      clearTimeout(saveDebounceTimer);
+      cleanupModal();
+      onProceed();
+    };
+    overlay.querySelector('#btn-unsaved-save').onclick = async () => {
+      const saveB = overlay.querySelector('#btn-unsaved-save');
+      const errBox = overlay.querySelector('#unsaved-exit-error');
+      saveB.disabled = true;
+      saveB.textContent = 'Saving...';
+      try {
+        const res = await performSave(true);
+        if (res && res.success !== false && !hasUnsavedChanges) {
+          cleanupModal();
+          onProceed();
+        } else {
+          errBox.textContent = res?.error || 'Save failed. Your changes are still open in the Editor.';
+          errBox.classList.remove('hidden');
+          saveB.disabled = false;
+          saveB.textContent = 'Save';
+        }
+      } catch (err) {
+        errBox.textContent = err?.message || 'Save failed. Your changes are still open in the Editor.';
+        errBox.classList.remove('hidden');
+        saveB.disabled = false;
+        saveB.textContent = 'Save';
+      }
+    };
+  }
+
+  window.__scriptoraEditorBeforeLeave = (proceed) => {
+    if (canEditScreenplay && hasUnsavedChanges && !autoSaveEnabled) {
+      showUnsavedExitModal(proceed);
+      return true;
+    }
+    if (canEditScreenplay && hasUnsavedChanges && autoSaveEnabled) {
+      // Even with Auto-save ON, protect genuinely failed/unsaved work
+      showUnsavedExitModal(proceed);
+      return true;
+    }
+    proceed();
+    return false;
+  };
+
+  const handleBeforeUnload = (e) => {
+    if (canEditScreenplay && hasUnsavedChanges) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  };
+  window.addEventListener('beforeunload', handleBeforeUnload);
+
   window.__scriptoraEditorCleanup = () => {
     window.removeEventListener('keydown', handleGlobalKeydown);
+    window.removeEventListener('beforeunload', handleBeforeUnload);
+    window.__scriptoraEditorBeforeLeave = null;
     if (typeof window.__scriptoraStopCollabPoll === 'function') {
       window.__scriptoraStopCollabPoll();
       window.__scriptoraStopCollabPoll = null;
@@ -1467,9 +1563,6 @@ export async function attachEditorEvents(scriptId, navigate) {
     if (pageChromeResizeObserver) {
       try { pageChromeResizeObserver.disconnect(); } catch (_) {}
       pageChromeResizeObserver = null;
-    }
-    if (hasUnsavedChanges) {
-      performSave(false);
     }
   };
 
@@ -1582,7 +1675,8 @@ function setupAutoSaveToggle() {
       if (isLocalMode()) {
         localRepo.setAutoSavePreference(autoSaveEnabled).catch(() => {});
       } else {
-        localStorage.setItem('scriptora_autosave', String(autoSaveEnabled));
+        const uid = store.state.currentUser?.id || store.state.currentUser?.uid || 'anon';
+        localStorage.setItem(`scriptora_autosave:${uid}:${currentEditorScriptId || 'global'}`, String(autoSaveEnabled));
       }
 
       if (autoSaveEnabled) {
@@ -1733,8 +1827,25 @@ async function setupEditorCollabIndicators(scriptId) {
       const revRes = await api.getOfficialRevisions(scriptId).catch(() => null);
       if (stopped || currentEditorScriptId !== scriptId) return;
       const role = revRes?.role || 'Viewer';
+      const prevHistoryFp = lastHistoryFp;
       if (revRes && !revRes.error) {
         lastHistoryFp = computeHistoryFingerprint(revRes);
+      }
+
+      // Live canonical screenplay synchronization when Owner saves a new official revision
+      if (prevHistoryFp !== null && lastHistoryFp !== null && lastHistoryFp !== prevHistoryFp && role !== 'Owner') {
+        const latestSp = await api.getScreenplay(scriptId).catch(() => null);
+        if (latestSp && !latestSp.error && Array.isArray(latestSp.scenes) && !stopped && currentEditorScriptId === scriptId) {
+          if (!hasUnsavedChanges || !canEditScreenplay) {
+            currentScreenplay = latestSp;
+            lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: latestSp.scenes || [], title: latestSp.title || '' }));
+            try { renderScreenplayPages(); } catch (_) {}
+            showToast('Updated to the Owner\'s latest official revision.', 'info');
+          } else {
+            lastSyncedBaseScreenplay = JSON.parse(JSON.stringify({ scenes: latestSp.scenes || [], title: latestSp.title || '' }));
+            showToast('Owner saved a new official revision. Your unsaved edits are preserved.', 'warning');
+          }
+        }
       }
 
       if (role === 'Owner' || role === 'Editor') {
@@ -8045,11 +8156,11 @@ function generateScreenplayPdfBlob(screenplay, targetPageNumbers, options = {}) 
   function toggleExport(open) {
     if (!exportModal) return;
     if (open && currentUserRole !== 'Owner') {
-      showToast('Export is restricted to the screenplay Owner.', 'error');
+      showToast('Export is restricted for collaborators. Please ask the screenplay Owner to export.', 'error');
       return;
     }
     if (open && isE2EEEnabledForScript && currentUserRole !== 'Owner') {
-      showToast('Export is restricted to the screenplay Owner while End-to-End Encryption is enabled.', 'error');
+      showToast('Export is restricted for collaborators. Please ask the screenplay Owner to export.', 'error');
       return;
     }
     if (open) {

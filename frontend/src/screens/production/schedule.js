@@ -1461,8 +1461,13 @@ export async function attachScheduleEvents(navigate, fromParam = null, scriptPar
   // ---------------------------------------------------------------------------
   const exportPdfBtn = document.getElementById('btn-export-schedule-pdf');
   if (exportPdfBtn) {
-    exportPdfBtn.onclick = () => {
+    exportPdfBtn.onclick = async () => {
       try {
+        const perms = await api.getUserPermissions(scriptId).catch(() => null);
+        if (!perms || perms.permissionLookupFailed || perms.role !== 'Owner') {
+          showToast('Export is restricted for collaborators. Please ask the screenplay Owner to export.', 'error');
+          return;
+        }
         exportSchedulePdf(days, scenes, {
           title: (store.state.scripts?.find(item => item.id === scriptId) || store.state.activeScript)?.title || 'Screenplay',
           draft: (store.state.scripts?.find(item => item.id === scriptId) || store.state.activeScript)?.draft || 'Draft 1.0'

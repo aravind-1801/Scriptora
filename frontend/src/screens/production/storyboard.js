@@ -1306,9 +1306,14 @@ export function attachStoryboardEvents(navigate, fromParam = null, scriptParam =
 
   // PDF Export
   if (btnExportPdf) {
-    btnExportPdf.onclick = (e) => {
+    btnExportPdf.onclick = async (e) => {
       e.preventDefault();
       try {
+        const perms = await api.getUserPermissions(scriptId).catch(() => null);
+        if (!perms || perms.permissionLookupFailed || perms.role !== 'Owner') {
+          showToast('Export is restricted for collaborators. Please ask the screenplay Owner to export.', 'error');
+          return;
+        }
         const scene = allScenes.find(s => s.id === currentSceneId) || {};
         const script = store.state.scripts?.find(s => s.id === scriptId) || {
           title: 'Screenplay',

@@ -427,6 +427,23 @@ class Router {
   }
 
   navigate(path, replace = false) {
+    if (
+      !this._bypassLeaveGuard &&
+      typeof window !== 'undefined' &&
+      typeof window.__scriptoraEditorBeforeLeave === 'function' &&
+      this.currentPath &&
+      this.normalizePath(this.currentPath) !== this.normalizePath(path)
+    ) {
+      window.__scriptoraEditorBeforeLeave(() => {
+        this._bypassLeaveGuard = true;
+        try {
+          this.navigate(path, replace);
+        } finally {
+          this._bypassLeaveGuard = false;
+        }
+      });
+      return;
+    }
     unlockBodyScroll();
     document.querySelectorAll('#editor-autocomplete-dropdown, .scriptora-popup').forEach(el => {
       try { el.remove(); } catch (_) {}

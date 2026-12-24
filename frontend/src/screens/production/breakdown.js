@@ -1256,6 +1256,11 @@ export async function attachBreakdownEvents(navigate, fromParam = null, scriptPa
   if (exportBreakdownBtn) {
     exportBreakdownBtn.onclick = async () => {
       try {
+        const perms = await api.getUserPermissions(scriptId).catch(() => null);
+        if (!perms || perms.permissionLookupFailed || perms.role !== 'Owner') {
+          showToast('Export is restricted for collaborators. Please ask the screenplay Owner to export.', 'error');
+          return;
+        }
         const list = await api.getProductionBreakdown(scriptId, null, null);
         const activeScript = store.state.scripts?.find(s => s.id === scriptId) || store.state.activeScript || { id: scriptId, title: 'Screenplay', draft: 'Draft 1.0' };
         const payload = prepareExportPayload(activeScript, list);

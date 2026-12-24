@@ -290,7 +290,7 @@ export async function handleProductionRoutes({ req, res, url, pathname, method }
     const access = authService.checkScriptAccess(user, scriptId, 'Owner');
     if (!access.allowed) {
       sendJson(res, access.status, {
-        error: 'Export is restricted to the screenplay Owner.',
+        error: 'Export is restricted for collaborators. Please ask the screenplay Owner to export.',
         code: db.e2ee?.[scriptId]?.enabled ? 'E2EE_EXPORT_RESTRICTED' : 'OWNER_EXPORT_ONLY'
       });
       return true;
