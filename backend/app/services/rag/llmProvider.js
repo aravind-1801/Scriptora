@@ -25,6 +25,11 @@ const PROVIDER_DEFAULTS = Object.freeze({
 let lastLiveVerifiedAt = null;
 let lastLiveError = null;
 
+export function __resetLlmStatusForTests() {
+  lastLiveVerifiedAt = null;
+  lastLiveError = null;
+}
+
 function resolveLlmConfig() {
   const explicitProvider = (process.env.SCRIPTORA_LLM_PROVIDER || '').trim().toLowerCase();
   const explicitKey = (process.env.SCRIPTORA_LLM_API_KEY || '').trim();
@@ -177,16 +182,19 @@ export async function generateGroundedCompletion({
       });
 
       if (resp.status === 401 || resp.status === 403) {
+        const errCode = `provider_auth_error_${resp.status}`;
+        lastLiveError = errCode;
         return {
           available: false,
           source_label: 'UNAVAILABLE',
-          reason: `provider_auth_error_${resp.status}`,
+          reason: errCode,
           provider: cfg.provider,
           model: cfg.model,
         };
       }
       if (resp.status === 429 || resp.status >= 500) {
         lastReason = resp.status === 429 ? 'provider_rate_limited' : `provider_http_${resp.status}`;
+        lastLiveError = lastReason;
         if (attempt < maxRetries) {
           await new Promise(r => setTimeout(r, 250 * (2 ** attempt)));
           continue;
@@ -200,10 +208,12 @@ export async function generateGroundedCompletion({
         };
       }
       if (!resp.ok) {
+        const errCode = `provider_http_${resp.status}`;
+        lastLiveError = errCode;
         return {
           available: false,
           source_label: 'UNAVAILABLE',
-          reason: `provider_http_${resp.status}`,
+          reason: errCode,
           provider: cfg.provider,
           model: cfg.model,
         };
@@ -213,6 +223,7 @@ export async function generateGroundedCompletion({
       const content = data?.choices?.[0]?.message?.content;
       const parsed = parseJsonPayload(content);
       if (!parsed || typeof parsed !== 'object') {
+        lastLiveError = 'malformed_provider_response';
         return {
           available: false,
           source_label: 'UNAVAILABLE',

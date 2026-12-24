@@ -86,7 +86,10 @@ export const server = http.createServer(async (req, res) => {
             persistentStore: durableCheck.ok ? mode : 'memory',
             lastWriteVerified: getRagPersistenceRuntimeStatus().last_write_verified,
           },
-          llmConfigured: getLlmStatus().available
+          llmConfigured: getLlmStatus().available,
+          llmLiveVerified: getLlmStatus().live_verified,
+          llmProvider: getLlmStatus().provider,
+          llmLastError: getLlmStatus().last_live_error
         }
       });
     }
