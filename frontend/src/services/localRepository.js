@@ -37,6 +37,7 @@ const cache = {
   settings: null,
   selectedScriptId: null,
   autoSaveEnabled: true,
+  autoSaveByScript: new Map(),
   theme: 'light',
   scripts: [],
   screenplays: new Map(),
@@ -388,6 +389,38 @@ export function getCachedSelectedScriptId() {
 
 export function getCachedAutoSave() {
   return cache.autoSaveEnabled;
+}
+
+export function getCachedAutoSaveForScript(uid, scriptId) {
+  const key = `pref:autosave:${String(uid || 'anon')}:${String(scriptId || 'global')}`;
+  if (cache.autoSaveByScript && cache.autoSaveByScript.has(key)) {
+    return cache.autoSaveByScript.get(key);
+  }
+  return null;
+}
+
+export async function getAutoSavePreferenceForScript(uid, scriptId) {
+  await initLocalRepository();
+  const key = `pref:autosave:${String(uid || 'anon')}:${String(scriptId || 'global')}`;
+  const raw = await getKv(key, null);
+  if (raw === true || raw === 'true') {
+    cache.autoSaveByScript.set(key, true);
+    return true;
+  }
+  if (raw === false || raw === 'false') {
+    cache.autoSaveByScript.set(key, false);
+    return false;
+  }
+  return null;
+}
+
+export async function setAutoSavePreferenceForScript(uid, scriptId, enabled) {
+  await initLocalRepository();
+  const key = `pref:autosave:${String(uid || 'anon')}:${String(scriptId || 'global')}`;
+  const boolVal = Boolean(enabled);
+  await setKv(key, boolVal);
+  if (cache.autoSaveByScript) cache.autoSaveByScript.set(key, boolVal);
+  return boolVal;
 }
 
 export function getCachedTheme() {
@@ -2173,6 +2206,7 @@ export async function resetLocalWorkspace() {
   cache.settings = { ...DEFAULT_SETTINGS };
   cache.selectedScriptId = null;
   cache.autoSaveEnabled = true;
+  if (cache.autoSaveByScript) cache.autoSaveByScript.clear();
   cache.theme = 'light';
   cache.scripts = [];
   cache.screenplays.clear();

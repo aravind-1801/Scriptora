@@ -393,7 +393,7 @@ class Router {
 
       if (!skipOverlays) {
         if (typeof window.__scriptoraEditorPopstate === 'function') {
-          const handled = window.__scriptoraEditorPopstate(e);
+          const handled = window.__scriptoraEditorPopstate(e, this.getCurrentLocation());
           if (handled) return;
         }
 

@@ -10,6 +10,11 @@ import { openModal, closeModal } from '../utils/popupPosition.js';
 import { openReviewPopup, openHistoryPopup } from '../components/collaboratorsReviewSection.js';
 import { applyConflictResolutions } from '../utils/screenplayDiff.js';
 import {
+  resolveInitialAutoSave,
+  buildAutoSavePrefKey,
+  runEditorBeforeLeaveGuard
+} from '../utils/editorAutosaveAndExit.js';
+import {
   getActiveCollaborators,
   computeReviewFingerprint,
   computeHistoryFingerprint,
@@ -1208,15 +1213,62 @@ export async function attachEditorEvents(scriptId, navigate) {
     if (editorNavStack.length > 0) {
       return handleEditorBack();
     }
-    if (hasUnsavedChanges) {
-      performSave(false);
+    if (canEditScreenplay && hasUnsavedChanges && typeof window.__scriptoraEditorBeforeLeave === 'function') {
+      const targetDest = window.scriptoraRouter?.getRouteFallback?.(`/editor/${scriptId}`) || '/workspace';
+      return window.__scriptoraEditorBeforeLeave(() => {
+        if (window.scriptoraRouter) {
+          window.scriptoraRouter._bypassLeaveGuard = true;
+          try {
+            window.scriptoraRouter.navigate(targetDest, true);
+          } finally {
+            window.scriptoraRouter._bypassLeaveGuard = false;
+          }
+        } else {
+          navigate(targetDest);
+        }
+      });
     }
     return false;
   };
 
-  // Intercept browser Back & phone Back gestures via router popstate hook
-  window.__scriptoraEditorPopstate = () => {
-    return editorBackHandler();
+  // Intercept browser Back & phone system Back gestures via router popstate hook
+  window.__scriptoraEditorPopstate = (_ev, poppedDest = null) => {
+    hideAutocomplete();
+    const rogueAc = document.getElementById('editor-autocomplete-dropdown');
+    if (rogueAc) rogueAc.remove();
+
+    if (activeDocumentTab === 'titlepage') {
+      closeTitlePageDoc();
+      window.history.pushState({ ...(window.history.state || {}), scriptoraPath: `/editor/${scriptId}` }, '', `#/editor/${scriptId}`);
+      return true;
+    }
+    if (editorNavStack.length > 0) {
+      const handled = handleEditorBack();
+      if (handled) {
+        window.history.pushState({ ...(window.history.state || {}), scriptoraPath: `/editor/${scriptId}` }, '', `#/editor/${scriptId}`);
+        return true;
+      }
+    }
+    if (canEditScreenplay && hasUnsavedChanges && typeof window.__scriptoraEditorBeforeLeave === 'function') {
+      const dest = poppedDest || window.scriptoraRouter?.getRouteFallback?.(`/editor/${scriptId}`) || '/workspace';
+      // Restore editor URL immediately so Cancel leaves browser history intact.
+      const editorHashUrl = `#/editor/${scriptId}`;
+      window.history.pushState({ ...(window.history.state || {}), scriptoraPath: `/editor/${scriptId}` }, '', editorHashUrl);
+      window.__scriptoraEditorBeforeLeave(() => {
+        if (window.scriptoraRouter) {
+          window.scriptoraRouter._bypassLeaveGuard = true;
+          try {
+            window.scriptoraRouter.navigate(dest, true);
+          } finally {
+            window.scriptoraRouter._bypassLeaveGuard = false;
+          }
+        } else {
+          navigate(dest);
+        }
+      });
+      return true;
+    }
+    return false;
   };
 
   if (window.scriptoraRouter) {
@@ -1367,25 +1419,44 @@ export async function attachEditorEvents(scriptId, navigate) {
     canEditScreenplay = false;
     currentUserRole = 'Read-Only';
   }
-  // Collaborator Auto-save MUST default to OFF (false) per user & screenplay.
+  // Role-based autosave default with per-user & per-screenplay preference persistence.
+  // Owner defaults ON when no preference exists; Collaborator defaults OFF when no preference exists.
   const autoSaveUid = store.state.currentUser?.id || store.state.currentUser?.uid || 'anon';
-  const autoSavePrefKey = `scriptora_autosave:${autoSaveUid}:${scriptId}`;
+  const autoSavePrefKey = buildAutoSavePrefKey(autoSaveUid, scriptId);
+  let autoSaveToggledInSession = false;
+
+  const applyAutoSaveUi = (enabled) => {
+    const dotEl = document.getElementById('autosave-dot');
+    const lblEl = document.getElementById('autosave-toggle-label');
+    const btnEl = document.getElementById('btn-toggle-autosave');
+    if (dotEl) dotEl.className = `w-1.5 h-1.5 rounded-full ${enabled ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`;
+    if (lblEl) lblEl.textContent = enabled ? 'Auto' : 'Off';
+    if (btnEl) btnEl.title = `Toggle Auto-save (Current: ${enabled ? 'ON' : 'OFF'})`;
+  };
+
   if (isLocalMode()) {
-    autoSaveEnabled = false;
+    const cachedScriptPref = localRepo.getCachedAutoSaveForScript(autoSaveUid, scriptId);
+    const legacyLocalPref = cachedScriptPref === null && currentUserRole === 'Owner'
+      ? localRepo.getCachedAutoSave()
+      : cachedScriptPref;
+    autoSaveEnabled = resolveInitialAutoSave({ role: currentUserRole, storedValue: legacyLocalPref });
+    localRepo.getAutoSavePreferenceForScript(autoSaveUid, scriptId).then(persisted => {
+      if (autoSaveToggledInSession || currentEditorScriptId !== scriptId) return;
+      if (persisted !== null && persisted !== autoSaveEnabled) {
+        autoSaveEnabled = persisted;
+        applyAutoSaveUi(autoSaveEnabled);
+      }
+    }).catch(() => {});
   } else {
     try {
       const savedPref = localStorage.getItem(autoSavePrefKey);
-      autoSaveEnabled = savedPref === 'true';
+      autoSaveEnabled = resolveInitialAutoSave({ role: currentUserRole, storedValue: savedPref });
     } catch (_) {
-      autoSaveEnabled = false;
+      autoSaveEnabled = resolveInitialAutoSave({ role: currentUserRole, storedValue: null });
     }
   }
-  const initAsDot = document.getElementById('autosave-dot');
-  const initAsLabel = document.getElementById('autosave-toggle-label');
-  const initAsBtn = document.getElementById('btn-toggle-autosave');
-  if (initAsDot) initAsDot.className = `w-1.5 h-1.5 rounded-full ${autoSaveEnabled ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`;
-  if (initAsLabel) initAsLabel.textContent = autoSaveEnabled ? 'Auto' : 'Off';
-  if (initAsBtn) initAsBtn.title = `Toggle Auto-save (Current: ${autoSaveEnabled ? 'ON' : 'OFF'})`;
+  applyAutoSaveUi(autoSaveEnabled);
+  window.__scriptoraMarkAutoSaveToggled = () => { autoSaveToggledInSession = true; };
 
   // E2EE key-missing notice or non-Owner export & capture deterrence policy
   if (isE2EEEnabledForScript && !e2eeKeyState?.hasKey && !isLocalMode()) {
@@ -1527,17 +1598,13 @@ export async function attachEditorEvents(scriptId, navigate) {
   }
 
   window.__scriptoraEditorBeforeLeave = (proceed) => {
-    if (canEditScreenplay && hasUnsavedChanges && !autoSaveEnabled) {
-      showUnsavedExitModal(proceed);
-      return true;
-    }
-    if (canEditScreenplay && hasUnsavedChanges && autoSaveEnabled) {
-      // Even with Auto-save ON, protect genuinely failed/unsaved work
-      showUnsavedExitModal(proceed);
-      return true;
-    }
-    proceed();
-    return false;
+    return runEditorBeforeLeaveGuard({
+      canEdit: canEditScreenplay,
+      hasUnsavedChanges,
+      modalOpen: exitModalOpen,
+      showModal: showUnsavedExitModal,
+      proceed,
+    });
   };
 
   const handleBeforeUnload = (e) => {
@@ -1552,6 +1619,8 @@ export async function attachEditorEvents(scriptId, navigate) {
     window.removeEventListener('keydown', handleGlobalKeydown);
     window.removeEventListener('beforeunload', handleBeforeUnload);
     window.__scriptoraEditorBeforeLeave = null;
+    window.__scriptoraEditorPopstate = null;
+    window.__scriptoraMarkAutoSaveToggled = null;
     if (typeof window.__scriptoraStopCollabPoll === 'function') {
       window.__scriptoraStopCollabPoll();
       window.__scriptoraStopCollabPoll = null;
@@ -1672,11 +1741,17 @@ function setupAutoSaveToggle() {
     toggleBtn.onclick = (e) => {
       e.stopPropagation();
       autoSaveEnabled = !autoSaveEnabled;
+      if (typeof window.__scriptoraMarkAutoSaveToggled === 'function') {
+        window.__scriptoraMarkAutoSaveToggled();
+      }
+      const uid = store.state.currentUser?.id || store.state.currentUser?.uid || 'anon';
+      const sid = currentEditorScriptId || 'global';
       if (isLocalMode()) {
-        localRepo.setAutoSavePreference(autoSaveEnabled).catch(() => {});
+        localRepo.setAutoSavePreferenceForScript(uid, sid, autoSaveEnabled).catch(() => {});
       } else {
-        const uid = store.state.currentUser?.id || store.state.currentUser?.uid || 'anon';
-        localStorage.setItem(`scriptora_autosave:${uid}:${currentEditorScriptId || 'global'}`, String(autoSaveEnabled));
+        try {
+          localStorage.setItem(buildAutoSavePrefKey(uid, sid), String(autoSaveEnabled));
+        } catch (_) {}
       }
 
       if (autoSaveEnabled) {
