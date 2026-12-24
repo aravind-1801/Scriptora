@@ -328,6 +328,141 @@ export function getCharacterDetails(charName, screenplay, analysis = null) {
   };
 }
 
+function buildAiModuleFindings(moduleKey, result = null, state = 'ready') {
+  const modLabel = moduleKey === 'emotion' ? 'Emotion' : (moduleKey === 'theme' ? 'Theme' : 'Cinema');
+  if (state === 'loading') {
+    return [{
+      scene: `${modLabel} Analysis`,
+      tag: 'Loading',
+      tagClass: 'bg-blue-50 text-blue-700 border border-blue-200',
+      title: 'Collecting screenplay references',
+      desc: 'Validating scene citations and preparing coverage notes from your screenplay.',
+      targetScene: null,
+      hideEditorButton: true,
+    }];
+  }
+  if (state === 'local_mode') {
+    return [{
+      scene: 'Local Workspace',
+      tag: 'Privacy Mode',
+      tagClass: 'bg-amber-50 text-amber-700 border border-amber-200',
+      title: 'External AI analysis paused on Local Workspace',
+      desc: 'Your Local Workspace screenplay stays strictly on this device and was not sent to an external provider.',
+      targetScene: null,
+      hideEditorButton: true,
+    }];
+  }
+  if (state === 'consent_required') {
+    return [{
+      scene: 'Authorization',
+      tag: 'Consent Required',
+      tagClass: 'bg-amber-50 text-amber-700 border border-amber-200',
+      title: 'AI analysis authorization required',
+      desc: 'No screenplay content was sent to an external provider. Authorize AI analysis to generate grounded findings.',
+      targetScene: null,
+      hideEditorButton: true,
+    }];
+  }
+  if (state === 'unavailable' || state === 'error' || !result || result.available !== true) {
+    return [{
+      scene: `${modLabel} Analysis`,
+      tag: 'Unavailable',
+      tagClass: 'bg-slate-100 text-slate-600 border border-slate-200',
+      title: 'AI evidence could not be loaded',
+      desc: String(result?.text || result?.message || 'AI analysis is currently unavailable. Please try again later.'),
+      targetScene: null,
+      hideEditorButton: true,
+    }];
+  }
+
+  const findings = [];
+  const evList = Array.isArray(result.evidence) ? result.evidence : [];
+  if (evList.length > 0) {
+    for (const ev of evList) {
+      const scNum = Number(ev.scene_number) || 1;
+      const isFallback = ev.source_label === 'RETRIEVED_FALLBACK' || ev.source_label === 'CANONICAL_FALLBACK';
+      const badgeLabel = ev.source_label === 'RETRIEVED_FALLBACK'
+        ? 'Retrieved Passage'
+        : (ev.source_label === 'CANONICAL_FALLBACK' ? 'Context Passage' : 'Verified Evidence');
+      const badgeClass = isFallback
+        ? 'bg-sky-50 text-sky-700 border border-sky-200'
+        : 'bg-emerald-50 text-emerald-700 border border-emerald-200';
+      const descParts = [];
+      if (ev.quote) descParts.push(`"${String(ev.quote).trim()}"`);
+      if (ev.reason) descParts.push(`Why this matters: ${String(ev.reason).trim()}`);
+      if (Array.isArray(ev.block_ids) && ev.block_ids.length > 0) {
+        descParts.push(`Source blocks: ${ev.block_ids.join(', ')}`);
+      }
+      findings.push({
+        scene: `Scene ${String(scNum).padStart(2, '0')} · ${badgeLabel}`,
+        tag: badgeLabel,
+        tagClass: badgeClass,
+        title: ev.scene_heading ? String(ev.scene_heading) : `Scene ${scNum}`,
+        desc: descParts.join('\n\n') || 'Referenced screenplay scene.',
+        targetScene: scNum,
+        hideEditorButton: false,
+      });
+    }
+  } else {
+    findings.push({
+      scene: 'Evidence Coverage',
+      tag: 'Coverage Note',
+      tagClass: 'bg-amber-50 text-amber-700 border border-amber-200',
+      title: 'No verified screenplay quotation available',
+      desc: 'This analysis did not return a verifiable verbatim passage from the screenplay. Review scenes directly in the Editor.',
+      targetScene: null,
+      hideEditorButton: true,
+    });
+  }
+
+  const rejected = Array.isArray(result.rejected_citations) ? result.rejected_citations : [];
+  if (rejected.length > 0) {
+    findings.push({
+      scene: 'Validation',
+      tag: 'Filtered Citations',
+      tagClass: 'bg-amber-50 text-amber-700 border border-amber-200',
+      title: `${rejected.length} unverified citation${rejected.length === 1 ? '' : 's'} filtered`,
+      desc: rejected.slice(0, 5).map(r => `• ${r.scene_id || 'Unknown scene'} (${String(r.reason || 'verification_failed').replace(/_/g, ' ')})`).join('\n'),
+      targetScene: null,
+      hideEditorButton: true,
+    });
+  }
+
+  const lims = Array.isArray(result.limitations) ? result.limitations : [];
+  for (const lim of lims) {
+    const text = String(lim || '').trim();
+    if (!text) continue;
+    findings.push({
+      scene: 'Coverage Note',
+      tag: 'Limitation',
+      tagClass: 'bg-amber-50 text-amber-700 border border-amber-200',
+      title: 'Analysis limitation',
+      desc: text,
+      targetScene: null,
+      hideEditorButton: true,
+    });
+  }
+
+  if (result.provider || result.model || result.content_sha256) {
+    const provParts = [];
+    if (result.provider) provParts.push(`Provider: ${result.provider}`);
+    if (result.model) provParts.push(`Model: ${result.model}`);
+    if (result.evidence_source) provParts.push(`Evidence source: ${String(result.evidence_source).replace(/_/g, ' ')}`);
+    if (result.content_sha256) provParts.push(`Content hash: ${String(result.content_sha256).slice(0, 12)}…`);
+    findings.push({
+      scene: 'Provenance',
+      tag: 'AI Source',
+      tagClass: 'bg-slate-100 text-slate-700 border border-slate-200',
+      title: [result.provider, result.model].filter(Boolean).join(' · ') || 'AI Analysis Provenance',
+      desc: provParts.join('\n'),
+      targetScene: null,
+      hideEditorButton: true,
+    });
+  }
+
+  return findings;
+}
+
 function buildVectorFindings(type, analysis, extraction, currentSceneData, currentCharData) {
   const m = analysis?.metrics || {};
   const t = analysis?.telemetry || {};
@@ -463,6 +598,49 @@ function buildVectorFindings(type, analysis, extraction, currentSceneData, curre
     });
   }
   if (type === 'character-arc') return currentCharData.findings || [];
+
+  if (type === 'story-structure') {
+    const pq = t.positionalQuartileWords || {};
+    const prog = Array.isArray(t.sceneWordCountProgression) ? t.sceneWordCountProgression : (Array.isArray(m.sceneWordCountProgression) ? m.sceneWordCountProgression : []);
+    const totalScenes = prog.length || Number(m.totalScenes) || 0;
+    const totalWords = Number(pq.totalWords ?? m.totalWords ?? 0) || 0;
+    const quarterSceneNums = [[], [], [], []];
+    prog.forEach((sc, idx) => {
+      const q = Math.min(3, Math.floor((idx / Math.max(1, totalScenes)) * 4));
+      quarterSceneNums[q].push(Number(sc.sceneNumber) || idx + 1);
+    });
+    const qWords = [Number(pq.q1Words) || 0, Number(pq.q2Words) || 0, Number(pq.q3Words) || 0, Number(pq.q4Words) || 0];
+    const qScenes = [
+      Number(pq.q1Scenes ?? quarterSceneNums[0].length) || 0,
+      Number(pq.q2Scenes ?? quarterSceneNums[1].length) || 0,
+      Number(pq.q3Scenes ?? quarterSceneNums[2].length) || 0,
+      Number(pq.q4Scenes ?? quarterSceneNums[3].length) || 0,
+    ];
+    return [0, 1, 2, 3].map(qIdx => {
+      const scenesInQ = quarterSceneNums[qIdx];
+      const w = qWords[qIdx];
+      const scCount = qScenes[qIdx];
+      const wPct = totalWords > 0 ? Math.round((w / totalWords) * 100) : 0;
+      const sPct = totalScenes > 0 ? Math.round((scCount / totalScenes) * 100) : 0;
+      const firstScene = scenesInQ.length > 0 ? scenesInQ[0] : null;
+      const sceneListLabel = scenesInQ.length > 0 ? formatSceneListLabel(scenesInQ) : 'No scenes assigned';
+      return {
+        scene: `Q${qIdx + 1} · ${sceneListLabel}`,
+        tag: 'Measured Quarter',
+        tagClass: 'bg-blue-50 text-blue-700 border border-blue-200',
+        title: `Segment Q${qIdx + 1} — ${w.toLocaleString()} word${w === 1 ? '' : 's'} (${scCount} scene${scCount === 1 ? '' : 's'})`,
+        desc: scCount > 0
+          ? `${wPct}% of total screenplay words and ${sPct}% of total scenes (${sceneListLabel}).`
+          : '0% of total screenplay words and 0% of total scenes. This positional quarter is empty in the current draft.',
+        targetScene: firstScene,
+        hideEditorButton: firstScene === null,
+      };
+    });
+  }
+
+  if (type === 'emotion' || type === 'theme' || type === 'cinema') {
+    return buildAiModuleFindings(type, null, 'loading');
+  }
 
   return [];
 }
@@ -936,9 +1114,9 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
               </div>
             `).join('')}
           </div>
-          <div class="flex items-center justify-between gap-2 p-3 rounded-xl bg-amber-50/70 border border-amber-200/80 text-xs text-amber-900">
-            <span>Extracted items carry originating scene snippets and are marked <strong>Needs Review</strong> until confirmed.</span>
-            <a href="/production/breakdown?scriptId=${encodeURIComponent(scriptId)}" class="shrink-0 px-3 py-1.5 rounded-lg bg-blue-600 text-white font-semibold no-underline">Open Breakdown</a>
+          <div class="flex flex-col items-start gap-2.5 p-3 rounded-xl bg-amber-50/70 border border-amber-200/80 text-xs text-amber-900">
+            <p class="w-full leading-relaxed break-words">Extracted items carry originating scene snippets and are marked <strong>Needs Review</strong> until confirmed.</p>
+            <a href="/production/breakdown?scriptId=${encodeURIComponent(scriptId)}" class="inline-flex items-center px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold no-underline">Open Breakdown</a>
           </div>
         </section>
       `;
@@ -1161,12 +1339,13 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
                     <h3 class="text-xs sm:text-sm font-bold text-slate-900">${escapeHtml(f.title)}</h3>
                     <p class="text-xs text-slate-600 mt-1 leading-relaxed whitespace-pre-line">${escapeHtml(f.desc)}</p>
                   </div>
+                  ${!f.hideEditorButton && f.targetScene ? `
                   <div class="pt-2 flex justify-end border-t border-slate-100">
                     <button type="button" class="btn-open-editor-scene px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-medium text-xs flex items-center gap-1.5 shadow-xs transition-all" data-scene="${f.targetScene}">
                       <span class="material-symbols-outlined text-[15px]">edit_note</span>
                       <span>Open in Editor (Scene ${f.targetScene})</span>
                     </button>
-                  </div>
+                  </div>` : ''}
                 </div>`).join('')}
           </div>
         </div>
@@ -1291,12 +1470,13 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
             <h3 class="text-xs sm:text-sm font-bold text-slate-900">${escapeHtml(f.title)}</h3>
             <p class="text-xs text-slate-600 mt-1 leading-relaxed whitespace-pre-line">${escapeHtml(f.desc)}</p>
           </div>
+          ${!f.hideEditorButton && f.targetScene ? `
           <div class="pt-2 flex justify-end border-t border-slate-100">
             <button type="button" class="btn-open-editor-scene px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-xs flex items-center gap-1.5" data-scene="${f.targetScene}">
               <span class="material-symbols-outlined text-[15px]">edit_note</span>
               <span>Open in Editor (Scene ${f.targetScene})</span>
             </button>
-          </div>
+          </div>` : ''}
         </div>
       `).join('');
     bindEditorButtons();
@@ -1471,33 +1651,34 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     if (scoreLabelEl) scoreLabelEl.textContent = '/ 100';
   };
 
-  const formatModuleInsightText = (res) => {
-    let txt = String(res.answer || '').trim();
-    const ev = Array.isArray(res.evidence) ? res.evidence : [];
-    if (ev.length > 0) {
-      txt += `\n\nEvidence:\n${ev.slice(0, 4).map(e => `• Scene ${e.scene_number || '?'}: "${String(e.quote || '').slice(0, 120)}"`).join('\n')}`;
-    }
-    const lim = Array.isArray(res.limitations) && res.limitations.length > 0
-      ? `\n\nLimitations: ${res.limitations.join(' ')}`
-      : '';
-    const prov = res.provider || res.model
-      ? `\n\nSource: ${[res.provider, res.model].filter(Boolean).join(' · ')}`
-      : '';
-    return txt + lim + prov;
-  };
+  const formatModuleInsightText = (res) => String(res?.answer || '').trim();
 
   if (isAiModule && insightOut && scriptId) {
-    const contentHash = analysis?.contentSha256 || 'default';
-    const cacheKey = `scriptora_mod_insight:${scriptId}:${type}:${contentHash}`;
+    const expectedHash = analysis?.contentSha256 || 'default';
+    const cacheKey = `scriptora_mod_insight:${scriptId}:${type}:${expectedHash}`;
     const expectedScriptId = scriptId;
     const expectedType = type;
+
+    const isStillActiveView = () => {
+      const panel = document.getElementById('ai-module-panel');
+      if (!panel || panel.getAttribute('data-module-key') !== expectedType) return false;
+      if (store.state.selectedScriptId && store.state.selectedScriptId !== expectedScriptId) return false;
+      return true;
+    };
 
     let cached = null;
     try {
       const raw = sessionStorage.getItem(cacheKey);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed && parsed.available && parsed.answer) cached = parsed;
+        if (
+          parsed &&
+          parsed.available &&
+          parsed.answer &&
+          (!parsed.content_sha256 || !analysis?.contentSha256 || parsed.content_sha256 === analysis.contentSha256)
+        ) {
+          cached = parsed;
+        }
       }
     } catch (_) {
       cached = null;
@@ -1506,10 +1687,13 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     if (cached) {
       insightOut.textContent = formatModuleInsightText(cached);
       if (cached.score != null) paintModuleScore(cached.score);
+      renderFindingsList(buildAiModuleFindings(expectedType, cached, 'ready'));
     } else if (isLocalMode()) {
       insightOut.textContent = 'External AI analysis requires a cloud-connected screenplay. Your Local Workspace screenplay stays on this device and was not uploaded.';
       if (scoreLabelEl && scoreValEl?.textContent === '—') scoreLabelEl.textContent = 'Local only';
+      renderFindingsList(buildAiModuleFindings(expectedType, null, 'local_mode'));
     } else {
+      renderFindingsList(buildAiModuleFindings(expectedType, null, 'loading'));
       window.__scriptoraModuleInsightInFlight = window.__scriptoraModuleInsightInFlight || new Set();
       if (!window.__scriptoraModuleInsightInFlight.has(cacheKey)) {
         window.__scriptoraModuleInsightInFlight.add(cacheKey);
@@ -1526,33 +1710,39 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
               isE2ee: isE2eeScript,
               token,
             });
-            if (store.state.selectedScriptId && store.state.selectedScriptId !== expectedScriptId) return;
+            if (!isStillActiveView()) return;
             if (!consent.granted) {
               insightOut.textContent = consent.cancelled
                 ? 'AI analysis requires authorization. No screenplay content was sent to an external provider.'
                 : 'Could not save AI authorization. No screenplay content was sent.';
               if (scoreLabelEl && scoreValEl?.textContent === '—') scoreLabelEl.textContent = 'Not evaluated';
+              renderFindingsList(buildAiModuleFindings(expectedType, null, 'consent_required'));
               return;
             }
 
             const res = await api.fetchModuleInsight(expectedScriptId, expectedType);
-            // Ignore stale response if user navigated away
+            // Ignore stale response if user navigated to another screenplay or module
             const liveOut = document.getElementById('module-insight-output');
-            if (!liveOut || (store.state.selectedScriptId && store.state.selectedScriptId !== expectedScriptId)) return;
+            if (!liveOut || !isStillActiveView()) return;
 
             if (res?.available && res?.answer) {
               try { sessionStorage.setItem(cacheKey, JSON.stringify(res)); } catch (_) {}
               liveOut.textContent = formatModuleInsightText(res);
               if (res.score != null) paintModuleScore(res.score);
               else if (scoreLabelEl && scoreValEl?.textContent === '—') scoreLabelEl.textContent = 'Not evaluated';
+              renderFindingsList(buildAiModuleFindings(expectedType, res, 'ready'));
             } else {
               liveOut.textContent = res?.text || 'AI analysis is currently unavailable. Please try again later.';
               if (scoreLabelEl && scoreValEl?.textContent === '—') scoreLabelEl.textContent = 'Unavailable';
+              const failState = res?.source === 'consent_required' ? 'consent_required' : 'unavailable';
+              renderFindingsList(buildAiModuleFindings(expectedType, res, failState));
             }
           } catch (err) {
+            if (!isStillActiveView()) return;
             const liveOut = document.getElementById('module-insight-output');
             if (liveOut) liveOut.textContent = err?.message || 'Could not reach the AI analysis service right now.';
             if (scoreLabelEl && scoreValEl?.textContent === '—') scoreLabelEl.textContent = 'Unavailable';
+            renderFindingsList(buildAiModuleFindings(expectedType, err, 'error'));
           } finally {
             window.__scriptoraModuleInsightInFlight.delete(cacheKey);
           }

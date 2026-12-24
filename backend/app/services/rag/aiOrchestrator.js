@@ -51,6 +51,7 @@ import { getEmbeddingConfig } from './embeddingProvider.js';
 import { retrieveEvidence } from './intelligenceRagService.js';
 import { buildGroundedRagPrompt } from './ragPromptBuilder.js';
 import { validateRagResponse } from './ragResponseValidator.js';
+import { chunkScreenplay } from './screenplayChunker.js';
 
 const MAX_HISTORY_MESSAGES = 24;
 const MAX_CONVERSATIONS_PER_USER = 30;
@@ -946,22 +947,109 @@ export async function generateModuleInsight({
     ? Math.round(validNums.reduce((a, b) => a + b, 0) / validNums.length)
     : null;
 
-  const validated = ragRes?.canonical
-    ? validateRagResponse(llmRes.parsed, ragRes.canonical)
-    : { answer: String(llmRes.parsed.answer).trim(), evidence: [], limitations: [] };
+  const canonical = ragRes?.canonical || chunkScreenplay(screenplay, { scriptId, ownerId: userId });
+  const validated = validateRagResponse(llmRes.parsed, canonical);
+
+  // Pick a genuine verbatim snippet from a canonical scene chunk (first non-heading line).
+  const extractVerbatimSnippet = (sceneChunk) => {
+    if (!sceneChunk || !sceneChunk.text) return '';
+    const lines = String(sceneChunk.text)
+      .split('\n')
+      .map(l => l.trim())
+      .filter(Boolean);
+    const headingNorm = String(sceneChunk.scene_heading || '').trim();
+    const candidate = lines.find(l => l !== headingNorm && l.length >= 6) || lines[0] || '';
+    const snippet = candidate.slice(0, 180);
+    return sceneChunk.text.includes(snippet) ? snippet : '';
+  };
+
+  let resolvedEvidence = Array.isArray(validated.evidence) ? validated.evidence : [];
+  let evidenceSource = resolvedEvidence.length > 0 ? 'model_verified' : 'none';
+  const resolvedLimitations = Array.isArray(validated.limitations) ? [...validated.limitations] : [];
+
+  // Priority 2 — Existing RAG retrieval results (only when valid model citations are missing)
+  if (resolvedEvidence.length === 0 && retrievedHits.length > 0) {
+    const chunksById = new Map((canonical.chunks || []).map(c => [c.scene_id, c]));
+    const fallbackCandidates = [];
+    const seenScenes = new Set();
+    for (const hit of retrievedHits) {
+      const sid = String(hit?.scene_id || hit?.chunk?.scene_id || '');
+      if (!sid || seenScenes.has(sid)) continue;
+      const sceneChunk = chunksById.get(sid);
+      if (!sceneChunk) continue;
+      const quote = extractVerbatimSnippet(sceneChunk);
+      if (!quote) continue;
+      seenScenes.add(sid);
+      const hitBlocks = Array.isArray(hit?.block_ids) && hit.block_ids.length > 0
+        ? hit.block_ids
+        : (Array.isArray(hit?.chunk?.block_ids) && hit.chunk.block_ids.length > 0 ? hit.chunk.block_ids : sceneChunk.block_ids);
+      fallbackCandidates.push({
+        scene_id: sid,
+        block_ids: Array.isArray(hitBlocks) ? hitBlocks.slice(0, 3) : [],
+        quote,
+        reason: 'Original screenplay passage retrieved for this analysis (no model-authored citation verified).',
+      });
+      if (fallbackCandidates.length >= 4) break;
+    }
+    if (fallbackCandidates.length > 0) {
+      const fbValidated = validateRagResponse(
+        { answer: validated.answer, answer_type: validated.answer_type, evidence: fallbackCandidates, limitations: [] },
+        canonical
+      );
+      if (fbValidated.evidence.length > 0) {
+        resolvedEvidence = fbValidated.evidence.map(e => ({ ...e, source_label: 'RETRIEVED_FALLBACK' }));
+        evidenceSource = 'retrieved_fallback';
+        resolvedLimitations.push('Showing original retrieved screenplay passages as fallback references because no model-supplied citation passed verification.');
+      }
+    }
+  }
+
+  // Priority 3 — Canonical screenplay fallback (only from the exact scenes provided in fallbackSceneSummary)
+  if (resolvedEvidence.length === 0 && retrievedHits.length === 0 && fallbackSceneSummary) {
+    const allowedChunks = (canonical.chunks || []).slice(0, 12);
+    const fallbackCandidates = [];
+    for (const sceneChunk of allowedChunks) {
+      const quote = extractVerbatimSnippet(sceneChunk);
+      if (!quote) continue;
+      fallbackCandidates.push({
+        scene_id: sceneChunk.scene_id,
+        block_ids: Array.isArray(sceneChunk.block_ids) ? sceneChunk.block_ids.slice(0, 3) : [],
+        quote,
+        reason: 'Original screenplay passage included in the analysis context (not an AI-verified citation).',
+      });
+      if (fallbackCandidates.length >= 4) break;
+    }
+    if (fallbackCandidates.length > 0) {
+      const fbValidated = validateRagResponse(
+        { answer: validated.answer, answer_type: validated.answer_type, evidence: fallbackCandidates, limitations: [] },
+        canonical
+      );
+      if (fbValidated.evidence.length > 0) {
+        resolvedEvidence = fbValidated.evidence.map(e => ({ ...e, source_label: 'CANONICAL_FALLBACK' }));
+        evidenceSource = 'canonical_fallback';
+        resolvedLimitations.push('Showing original screenplay passages from the analysis context as fallback references; verify relevance directly in the Editor.');
+      }
+    }
+  }
+
+  if (resolvedEvidence.length === 0) {
+    resolvedLimitations.push('No verifiable screenplay quotation could be resolved for this response. Review the scenes directly in the Editor.');
+  }
 
   return {
     available: true,
     module: key,
     score: computedScore,
     score_breakdown: validatedBreakdown,
-    content_sha256: ragRes?.canonical?.content_sha256 || null,
+    content_sha256: canonical.content_sha256 || null,
     analysis_type: 'llm_assisted_interpretation',
     ml_scoring_available: false,
     provider: llmRes.provider,
     model: llmRes.model,
     answer: validated.answer,
-    evidence: validated.evidence || [],
-    limitations: validated.limitations || [],
+    evidence: resolvedEvidence,
+    evidence_source: evidenceSource,
+    rejected_citations: validated.rejected_citations || [],
+    limitations: resolvedLimitations,
   };
 }

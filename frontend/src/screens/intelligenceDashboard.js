@@ -60,17 +60,34 @@ export function renderIntelligenceDashboardScreen() {
   const overallDisplay = hasContent && scores.overall !== null && scores.overall !== undefined ? scores.overall : (hasContent ? '—' : 0);
   const evalCount = analysis?.scoreCoverage?.evaluatedCount ?? 0;
 
+  const readCachedAiScore = (moduleKey) => {
+    try {
+      const hash = analysis?.contentSha256 || 'default';
+      if (!hash) return null;
+      const raw = sessionStorage.getItem(`scriptora_mod_insight:${scriptId}:${moduleKey}:${hash}`);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || parsed.available !== true) return null;
+      if (parsed.content_sha256 && analysis?.contentSha256 && parsed.content_sha256 !== analysis.contentSha256) return null;
+      const num = parsed.score;
+      if (typeof num !== 'number' || !Number.isFinite(num) || num < 0 || num > 100) return null;
+      return Math.round(num);
+    } catch {
+      return null;
+    }
+  };
+
   const categories = [
-    { name: 'Pacing', key: 'pacing', rubricKey: 'pacing', score: hasContent ? (scores.pacing ?? null) : null, status: vStatus.pacing, icon: 'speed' },
-    { name: 'Dialogue', key: 'dialogue', rubricKey: 'dialogue', score: hasContent ? (scores.dialogue ?? null) : null, status: vStatus.dialogue, icon: 'chat' },
-    { name: 'Formatting', key: 'formatting', rubricKey: 'formatting', score: hasContent ? (scores.formatting ?? null) : null, status: vStatus.formatting, icon: 'rule' },
-    { name: 'Continuity', key: 'continuity', rubricKey: 'continuity', score: hasContent ? (scores.continuity ?? null) : null, status: vStatus.continuity, icon: 'linear_scale' },
-    { name: 'Production', key: 'production', rubricKey: 'production', score: hasContent ? (scores.production ?? null) : null, status: vStatus.production, icon: 'movie_creation' },
-    { name: 'Character Presence', key: 'character-arc', rubricKey: 'characterArc', score: null, status: vStatus.characterArc, icon: 'alt_route' },
-    { name: 'Segment Balance', key: 'story-structure', rubricKey: 'storyStructure', score: null, status: vStatus.storyStructure, icon: 'account_tree' },
-    { name: 'Emotion', key: 'emotion', rubricKey: 'emotion', score: null, status: vStatus.emotion, icon: 'favorite' },
-    { name: 'Theme', key: 'theme', rubricKey: 'theme', score: null, status: vStatus.theme, icon: 'lightbulb' },
-    { name: 'Cinema', key: 'cinema', rubricKey: 'cinema', score: null, status: vStatus.cinema, icon: 'videocam' }
+    { name: 'Pacing', key: 'pacing', rubricKey: 'pacing', score: hasContent ? (scores.pacing ?? null) : null, status: vStatus.pacing, icon: 'speed', isAiModule: false },
+    { name: 'Dialogue', key: 'dialogue', rubricKey: 'dialogue', score: hasContent ? (scores.dialogue ?? null) : null, status: vStatus.dialogue, icon: 'chat', isAiModule: false },
+    { name: 'Formatting', key: 'formatting', rubricKey: 'formatting', score: hasContent ? (scores.formatting ?? null) : null, status: vStatus.formatting, icon: 'rule', isAiModule: false },
+    { name: 'Continuity', key: 'continuity', rubricKey: 'continuity', score: hasContent ? (scores.continuity ?? null) : null, status: vStatus.continuity, icon: 'linear_scale', isAiModule: false },
+    { name: 'Production', key: 'production', rubricKey: 'production', score: hasContent ? (scores.production ?? null) : null, status: vStatus.production, icon: 'movie_creation', isAiModule: false },
+    { name: 'Character Presence', key: 'character-arc', rubricKey: 'characterArc', score: hasContent ? (scores.characterArc ?? null) : null, status: vStatus.characterArc, icon: 'alt_route', isAiModule: false },
+    { name: 'Segment Balance', key: 'story-structure', rubricKey: 'storyStructure', score: hasContent ? (scores.storyStructure ?? null) : null, status: vStatus.storyStructure, icon: 'account_tree', isAiModule: false },
+    { name: 'Emotion', key: 'emotion', rubricKey: 'emotion', score: hasContent ? readCachedAiScore('emotion') : null, status: vStatus.emotion, icon: 'favorite', isAiModule: true },
+    { name: 'Theme', key: 'theme', rubricKey: 'theme', score: hasContent ? readCachedAiScore('theme') : null, status: vStatus.theme, icon: 'lightbulb', isAiModule: true },
+    { name: 'Cinema', key: 'cinema', rubricKey: 'cinema', score: hasContent ? readCachedAiScore('cinema') : null, status: vStatus.cinema, icon: 'videocam', isAiModule: true }
   ];
 
   return `
@@ -181,7 +198,7 @@ export function renderIntelligenceDashboardScreen() {
         <div class="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs flex flex-col gap-4">
           <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
             <span class="text-xs font-bold uppercase tracking-wider text-slate-500 font-heading">INTELLIGENCE OVERVIEW</span>
-            <span class="text-xs font-medium text-slate-400">${evalCount} Evaluated · 2 Descriptive · 3 LLM-Assisted</span>
+            <span class="text-xs font-medium text-slate-400">${evalCount} Evaluated · 3 AI-Assisted</span>
           </div>
 
           <div class="flex items-center gap-4 p-4 rounded-xl bg-slate-50 border border-slate-100">
@@ -218,6 +235,7 @@ export function renderIntelligenceDashboardScreen() {
                   <div class="flex items-center gap-2 w-32 sm:w-40 shrink-0">
                     <span class="material-symbols-outlined text-[17px] text-slate-400 group-hover:text-blue-600 transition-colors">${m.icon}</span>
                     <span class="text-xs sm:text-sm font-medium text-slate-700 group-hover:text-slate-900 transition-colors truncate">${m.name}</span>
+                    ${m.isAiModule ? '<span class="material-symbols-outlined text-[14px] text-blue-600 shrink-0" title="AI-Assisted Analysis" aria-label="AI-Assisted Analysis">auto_awesome</span>' : ''}
                   </div>
                   <div class="hidden sm:flex shrink-0">${formatVectorBadge(m.status)}</div>
                   <div class="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
