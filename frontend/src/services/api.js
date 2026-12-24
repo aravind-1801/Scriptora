@@ -3610,6 +3610,25 @@ export async function createBreakdownItem(scriptId, itemData) {
   return newItem;
 }
 
+export async function importBreakdownEvidence(scriptId, evidenceIds = []) {
+  if (!scriptId) {
+    return { addedCount: 0, alreadyAddedCount: 0, skippedSoftDeletedCount: 0, rejectedIds: [] };
+  }
+  if (isLocalMode()) {
+    return await localRepo.importLocalBreakdownEvidence(scriptId, evidenceIds);
+  }
+  const data = await request(`/production/${scriptId}/breakdown/import-evidence`, {
+    method: 'POST',
+    body: JSON.stringify({ evidenceIds })
+  });
+  if (Array.isArray(data?.breakdown)) {
+    try {
+      localStorage.setItem(getUserStorageKey(`prod_breakdown_${scriptId}`), JSON.stringify(data.breakdown));
+    } catch (_) {}
+  }
+  return data;
+}
+
 export async function getProductionCallSheets(scriptId) {
   if (!scriptId) return [];
   if (isLocalMode()) {

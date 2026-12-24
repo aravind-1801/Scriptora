@@ -111,7 +111,7 @@ await test('5. Brief generation respects saved text and never falls back to meta
 
   const prevKey = process.env.SCRIPTORA_LLM_API_KEY;
   delete process.env.SCRIPTORA_LLM_API_KEY;
-  const unavailRes = await generateAiBrief({ scriptId: savedKey, userId: 'u1', type: 'synopsis', regenerate: true });
+  const unavailRes = await generateAiBrief({ scriptId: savedKey, userId: 'u1', type: 'synopsis', consentGranted: true, regenerate: true });
   if (prevKey !== undefined) process.env.SCRIPTORA_LLM_API_KEY = prevKey;
   assert.equal(unavailRes.available, false);
   assert.equal(unavailRes.text, AI_UNAVAILABLE_MESSAGE);

@@ -347,6 +347,25 @@ export async function handleProductionRoutes({ req, res, url, pathname, method }
     return true;
   }
 
+  const prodImportEvidenceMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/breakdown\/import-evidence$/);
+  if (prodImportEvidenceMatch && method === 'POST') {
+    const scriptId = prodImportEvidenceMatch[1];
+    const user = await getAuthUser(req, true);
+    const access = authService.checkScriptAccess(user, scriptId, 'Editor');
+    if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
+    const body = await readBody(req);
+    if (!Array.isArray(body?.evidenceIds)) {
+      sendJson(res, 400, { error: 'evidenceIds array is required.' });
+      return true;
+    }
+    const result = productionService.importBreakdownEvidence(scriptId, body.evidenceIds, {
+      userId: user.id,
+      userName: user.name || user.email || user.id,
+    });
+    sendJson(res, 200, result);
+    return true;
+  }
+
   const prodBreakdownItemMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/breakdown\/([a-zA-Z0-9_-]+)$/);
   if (prodBreakdownItemMatch && method === 'PUT') {
     const body = await readBody(req);

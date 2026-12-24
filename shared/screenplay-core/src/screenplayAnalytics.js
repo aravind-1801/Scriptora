@@ -591,57 +591,131 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     totalDialogueExchanges
   };
 
-  // Calibrated deterministic structural indicators:
-  // Normal evaluated range avoids artificial automatic 100s; strong evidence is required above 90.
+  // Evidence-based rubric indicators (quantity alone does NOT yield a high quality score).
+  // Unsupported / insufficient-evidence categories return null ("Not enough evidence").
+  const hasMinScenesForPacing = totalScenes >= 2 && totalWords >= 40;
+  const hasDialogueEvidence = totalDialogueBlocks >= 1;
+  const hasActionEvidence = totalActionBlocks >= 1;
+
+  // 1. Formatting conformance: directly tied to actual P2 rule violations (never auto-100 on empty checks)
   const formattingBase = Math.round(conformanceRate * 100);
-  const formattingScore = totalScenes > 0
+  const formattingScore = totalScenes > 0 && p2Parsed.elements.length > 0
     ? (errorLintCount === 0 && warningLintCount === 0
         ? Math.min(90, Math.round(formattingBase * 0.88))
         : Math.max(25, Math.min(89, formattingBase)))
-    : 0;
-  const pacingTelemetryScore = totalScenes > 0
-    ? Math.min(90, Math.round(
-        Math.min(1, totalScenes / 12) * 44 +
-        Math.min(1, totalWords / 1500) * 28 +
-        (sceneLengthStats.stdDev > 0 ? 18 : 6)
-      ))
-    : 0;
-  const dialogueTelemetryScore = totalDialogueBlocks > 0
-    ? Math.min(90, Math.round(
-        Math.min(36, totalDialogueBlocks * 4) +
-        Math.min(32, speakingCharCount * 7) +
-        (averageDialogueLength.wordsPerDialogueBlock <= 35 ? 22 : 10)
-      ))
-    : 0;
+    : null;
+
+  // 2. Pacing balance: evaluates scene-length rhythm (CV) and dialogue/action interplay, NOT raw scene/word count
+  const cv = sceneLengthStats.coefficientOfVariation || 0;
+  const dRatio = dialogueDensity;
+  const pacingRhythmPts = (cv >= 0.2 && cv <= 0.9) ? 45 : (cv > 0 ? 30 : 18);
+  const pacingBalancePts = (dRatio >= 0.2 && dRatio <= 0.75) ? 35 : (hasDialogueEvidence && hasActionEvidence ? 24 : 15);
+  const runPenalty = Math.min(18, (consecutiveLongSceneRuns.length + consecutiveShortSceneRuns.length) * 6);
+  const pacingTelemetryScore = hasMinScenesForPacing
+    ? Math.max(20, Math.min(90, pacingRhythmPts + pacingBalancePts - runPenalty))
+    : null;
+
+  // 3. Dialogue craft indicator: evaluates line conciseness & speaker balance, NOT raw block/speaker count
+  const avgW = averageDialogueLength.wordsPerDialogueBlock || 0;
+  const topSpeakerShare = characterDialogueDistribution[0]?.sharePct || 0;
+  const concisenessPts = avgW <= 22 ? 45 : (avgW <= 35 ? 36 : (avgW <= 55 ? 24 : 15));
+  const balancePts = speakingCharCount >= 2
+    ? (topSpeakerShare <= 75 ? 35 : (topSpeakerShare <= 90 ? 25 : 18))
+    : 20;
+  const dialogueTelemetryScore = hasDialogueEvidence
+    ? Math.max(20, Math.min(90, concisenessPts + balancePts))
+    : null;
+
+  // 4. Continuity cleanliness: only checks real character/prefix/time issues (missing DAY/NIGHT NOT penalized)
   const continuityWarnings = continuityIssues.filter(i => i.severity === 'WARNING').length;
   const continuityInfos = continuityIssues.filter(i => i.severity === 'INFO').length;
-  const continuityIndicatorScore = totalScenes > 0
+  const continuityIndicatorScore = totalScenes >= 2
     ? Math.max(25, Math.min(90, 88 - (continuityWarnings * 10) - (continuityInfos * 3)))
-    : 0;
-  const headingCoverage = totalScenes > 0 ? standardHeadings / totalScenes : 0;
-  const productionReadinessScore = totalScenes > 0
-    ? Math.min(90, Math.round(headingCoverage * 36 + Math.min(28, totalScenes * 3) + Math.min(26, locationCounts.size * 6)))
-    : 0;
-  const characterDistributionScore = totalScenes > 0
-    ? Math.min(90, Math.round(Math.min(46, speakingCharCount * 10) + Math.min(44, totalScenes * 5)))
-    : 0;
-  const structureBalanceScore = totalScenes > 0
-    ? Math.min(90, Math.round(Math.min(54, totalScenes * 5) + (headingCoverage * 36)))
-    : 0;
+    : null;
 
-  // Overall Structural Index computed ONLY from evaluated categories (normal 40-90 calibrated range)
-  const evaluatedScores = [
-    pacingTelemetryScore,
-    dialogueTelemetryScore,
-    formattingScore,
-    continuityIndicatorScore,
-    productionReadinessScore,
-    characterDistributionScore,
-    structureBalanceScore
-  ].filter(v => Number.isFinite(v) && v > 0);
-  const overallTelemetryIndex = evaluatedScores.length > 0
-    ? Math.round(evaluatedScores.reduce((a, b) => a + b, 0) / evaluatedScores.length)
+  // 5. Production heading clarity: ratio of parseable INT./EXT. headings & identified locations (NOT scene count)
+  const headingCoverage = totalScenes > 0 ? standardHeadings / totalScenes : 0;
+  const locClarityRatio = totalScenes > 0
+    ? sceneWordCounts.filter(s => s.location && s.location !== 'UNSPECIFIED').length / totalScenes
     : 0;
+  const productionReadinessScore = totalScenes > 0
+    ? Math.max(20, Math.min(88, Math.round(headingCoverage * 48 + locClarityRatio * 40)))
+    : null;
+
+  // 6. Character distribution: presence across positional quarters (NOT speaker count alone)
+  const characterDistributionScore = null; // Descriptive presence only; psychological arc requires LLM/ML review.
+
+  // 7. Segment balance: quartile word distribution evenness (NOT scene count alone)
+  const structureBalanceScore = null; // Descriptive positional quarters only; plot structure requires LLM/ML review.
+
+  // Overall score averages ONLY genuinely evaluated, non-null categories and discloses coverage
+  const categoryEntries = [
+    ['pacing', pacingTelemetryScore],
+    ['dialogue', dialogueTelemetryScore],
+    ['formatting', formattingScore],
+    ['continuity', continuityIndicatorScore],
+    ['production', productionReadinessScore],
+  ];
+  const evaluatedEntries = categoryEntries.filter(([, v]) => typeof v === 'number' && Number.isFinite(v));
+  const excludedCategories = [
+    ...categoryEntries.filter(([, v]) => v === null).map(([k]) => k),
+    'characterArc', 'storyStructure', 'emotion', 'theme', 'cinema'
+  ];
+  const overallTelemetryIndex = evaluatedEntries.length > 0
+    ? Math.round(evaluatedEntries.reduce((a, [, v]) => a + v, 0) / evaluatedEntries.length)
+    : null;
+
+  const scoreRubrics = {
+    pacing: {
+      evaluated: pacingTelemetryScore !== null,
+      method: 'Evaluates scene-length rhythm (variation), dialogue/action balance, and consecutive long/short scene runs — not raw scene or word counts.',
+      evidence: hasMinScenesForPacing ? `${totalScenes} scenes, CV=${cv}, dialogue share=${Math.round(dRatio * 100)}%, ${consecutiveLongSceneRuns.length} long / ${consecutiveShortSceneRuns.length} short run(s).` : 'Requires at least 2 scenes and 40 words.',
+      limitations: 'Measures structural rhythm only, not dramatic tension or emotional pacing.',
+      improve: 'Vary scene lengths purposefully and break up monotonous runs.'
+    },
+    dialogue: {
+      evaluated: dialogueTelemetryScore !== null,
+      method: 'Evaluates average words per dialogue block and speaker share balance — not raw block or cast counts.',
+      evidence: hasDialogueEvidence ? `Avg ${avgW} words/block; top speaker share ${topSpeakerShare}%.` : 'No speaking dialogue detected.',
+      limitations: 'Does not assess subtext, character voice distinction, or wit.',
+      improve: 'Trim speeches longer than 35 words unless intentionally dramatic.'
+    },
+    formatting: {
+      evaluated: formattingScore !== null,
+      method: 'Checks parsed screenplay elements against standard heading, cue, dialogue, and action rules.',
+      evidence: `${errorLintCount} error(s), ${warningLintCount} warning(s) across ${p2Parsed.elements.length} parsed element(s).`,
+      limitations: 'Full PDF page layout is checked during export, not live editing.',
+      improve: 'Resolve any flagged heading, cue, or long action-line notes.'
+    },
+    continuity: {
+      evaluated: continuityIndicatorScore !== null,
+      method: 'Flags character name spelling drift, missing INT./EXT. prefixes, and abrupt same-location day/night jumps. Omitting DAY/NIGHT is allowed.',
+      evidence: `${continuityWarnings} warning(s), ${continuityInfos} info note(s).`,
+      limitations: 'Heuristic checks cannot catch all plot or prop contradictions.',
+      improve: 'Standardize character names and clarify abrupt time jumps.'
+    },
+    production: {
+      evaluated: productionReadinessScore !== null,
+      method: 'Measures heading prefix clarity and identifiable locations for breakdown readiness — not scene count.',
+      evidence: `${standardHeadings}/${totalScenes} standard INT./EXT. headings; ${Math.round(locClarityRatio * 100)}% with clear location names.`,
+      limitations: 'Does not verify budget, casting, or scheduling feasibility.',
+      improve: 'Ensure each scene heading includes a clear INT./EXT. prefix and location.'
+    },
+    characterArc: {
+      evaluated: false,
+      method: 'Descriptive appearance stats only; psychological arc scoring is not computed from counts.',
+      evidence: `${speakingCharCount} speaking character(s) tracked across positional quarters.`,
+      limitations: 'No validated ML arc scorer exists; use LLM-assisted analysis when authorized.',
+      improve: 'Inspect speaker balance across quarters for unintended disappearances.'
+    },
+    storyStructure: {
+      evaluated: false,
+      method: 'Descriptive positional quarters only; act/plot-beat quality is not computed from counts.',
+      evidence: `${totalScenes} scenes divided into 4 positional quarters.`,
+      limitations: 'Quarters are positional, not narrative acts.',
+      improve: 'Use LLM-assisted analysis for turning-point and story-arc review.'
+    }
+  };
 
   // 6 explicit writer-friendly formatting checks: 'Correct' | 'Needs attention' | 'Not checked'
   const headingFindings = p2LintFindings.filter(f => /SCENE|SLUG|HEADING|INT|EXT/i.test(`${f.rule_id || ''} ${f.message || ''}`));
@@ -754,20 +828,27 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       lintFindingsCount: p2LintFindings.length,
       continuityWarningsCount: continuityIssues.filter(i => i.severity === 'WARNING').length
     },
-    // Quantitative telemetry indicators + honest nulls for unsupported ML vectors
+    // Quantitative telemetry indicators + honest nulls for unsupported/descriptive-only vectors
     scores: {
       overall: overallTelemetryIndex,
       pacing: pacingTelemetryScore,
       dialogue: dialogueTelemetryScore,
-      emotion: null, // Not supported in Phase 5.2 (requires clean commercial ML)
-      characterArc: characterDistributionScore, // Deterministic character presence only
+      emotion: null, // LLM-assisted interpretation only (no trained ML scorer)
+      characterArc: characterDistributionScore, // Descriptive presence only
       continuity: continuityIndicatorScore,
-      storyStructure: structureBalanceScore, // Deterministic positional quartiles only
-      theme: null, // Not supported in Phase 5.2 (requires commercial ML/LLM)
-      cinema: null, // Not supported in Phase 5.2 (requires commercial ML/LLM)
+      storyStructure: structureBalanceScore, // Descriptive positional quarters only
+      theme: null, // LLM-assisted interpretation only (no trained ML scorer)
+      cinema: null, // LLM-assisted interpretation only (no trained ML scorer)
       formatting: formattingScore,
       production: productionReadinessScore
     },
+    scoreCoverage: {
+      evaluatedCount: evaluatedEntries.length,
+      totalCategories: 10,
+      evaluatedCategories: evaluatedEntries.map(([k]) => k),
+      excludedCategories
+    },
+    scoreRubrics,
     // Explicit provenance & support matrix for transparent UI rendering
     vectorStatus: {
       pacing: { status: 'deterministic_telemetry', label: 'Measured Pacing Telemetry', supported: true },
@@ -777,9 +858,9 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       production: { status: 'deterministic_rules', label: 'Rule-Assisted Breakdown Coverage', supported: true },
       characterArc: { status: 'partial_deterministic', label: 'Character Scene Presence (Psychological Arc ML Pending)', supported: 'partial' },
       storyStructure: { status: 'partial_deterministic', label: 'Positional Segment Balance (Turning-Point ML Pending)', supported: 'partial' },
-      emotion: { status: 'not_supported', label: 'Not Yet Supported (Requires Commercial ML)', supported: false },
-      theme: { status: 'not_supported', label: 'Not Yet Supported (Requires Commercial ML/LLM)', supported: false },
-      cinema: { status: 'not_supported', label: 'Not Yet Supported (Requires Commercial ML/LLM)', supported: false },
+      emotion: { status: 'llm_assisted_no_ml', label: 'LLM-Assisted Interpretation (No Trained ML Scorer)', supported: 'llm' },
+      theme: { status: 'llm_assisted_no_ml', label: 'LLM-Assisted Interpretation (No Trained ML Scorer)', supported: 'llm' },
+      cinema: { status: 'llm_assisted_no_ml', label: 'LLM-Assisted Interpretation (Written Screenplay)', supported: 'llm' },
       scene: { status: 'deterministic_telemetry', label: 'Measured Scene Telemetry', supported: true }
     },
     metrics: {
@@ -913,9 +994,9 @@ function buildEmptyAnalysisResponse({ script, screenplay, context, contentSha256
       production: { status: 'empty_draft', label: 'Awaiting Screenplay Content', supported: true },
       characterArc: { status: 'empty_draft', label: 'Awaiting Screenplay Content', supported: 'partial' },
       storyStructure: { status: 'empty_draft', label: 'Awaiting Screenplay Content', supported: 'partial' },
-      emotion: { status: 'not_supported', label: 'Not Yet Supported (Requires Commercial ML)', supported: false },
-      theme: { status: 'not_supported', label: 'Not Yet Supported (Requires Commercial ML/LLM)', supported: false },
-      cinema: { status: 'not_supported', label: 'Not Yet Supported (Requires Commercial ML/LLM)', supported: false },
+      emotion: { status: 'llm_assisted_no_ml', label: 'LLM-Assisted Interpretation (No Trained ML Scorer)', supported: 'llm' },
+      theme: { status: 'llm_assisted_no_ml', label: 'LLM-Assisted Interpretation (No Trained ML Scorer)', supported: 'llm' },
+      cinema: { status: 'llm_assisted_no_ml', label: 'LLM-Assisted Interpretation (Written Screenplay)', supported: 'llm' },
       scene: { status: 'empty_draft', label: 'Awaiting Screenplay Content', supported: true }
     },
     metrics: {

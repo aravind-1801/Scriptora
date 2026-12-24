@@ -2043,6 +2043,126 @@ export async function autoExtractLocalBreakdown(scriptId, { apply = false, scree
   };
 }
 
+const LOCAL_IMPORTABLE_CATEGORIES = new Set([
+  'Cast', 'Locations', 'Props', 'Vehicles', 'Costumes', 'Practical FX', 'Animals'
+]);
+
+function localEvidenceDedupKey(sceneNumber, category, name) {
+  return `${Number(sceneNumber || 1)}|${String(category || '').trim().toLowerCase()}|${String(name || '').trim().toUpperCase()}`;
+}
+
+export async function importLocalBreakdownEvidence(scriptId, evidenceIds = [], { screenplayOverride = null } = {}) {
+  await initLocalRepository();
+  const screenplay = screenplayOverride || getCachedScreenplay(scriptId) || (await getScreenplay(scriptId));
+  if (!screenplay || !Array.isArray(screenplay.scenes)) {
+    return {
+      addedCount: 0,
+      alreadyAddedCount: 0,
+      skippedSoftDeletedCount: 0,
+      rejectedIds: Array.isArray(evidenceIds) ? evidenceIds.map(String) : [],
+      addedItems: [],
+      alreadyAddedIds: [],
+      skippedSoftDeletedIds: [],
+      breakdown: [],
+    };
+  }
+  const requestedIds = [...new Set(
+    (Array.isArray(evidenceIds) ? evidenceIds : []).map(id => String(id || '').trim()).filter(Boolean)
+  )];
+  const extracted = extractProductionBreakdownDeterministic(screenplay, scriptId);
+  const candidateMap = new Map(extracted.items.map(it => [String(it.id), it]));
+
+  const existing = await getProductionSection(scriptId, 'breakdown', []);
+  const existingKeys = new Set(existing.map(b => localEvidenceDedupKey(b.sceneNumber, b.category, b.name)));
+  const existingEvidenceIds = new Set(existing.map(b => String(b.evidenceId || b.id || '')).filter(Boolean));
+
+  const binItems = await getProductionRecycleBin(scriptId, 'breakdown');
+  const softDeletedIds = new Set();
+  const softDeletedKeys = new Set();
+  for (const r of (Array.isArray(binItems) ? binItems : [])) {
+    const payload = r.payload || r.data || {};
+    if (r.entityId) softDeletedIds.add(String(r.entityId));
+    if (payload.evidenceId) softDeletedIds.add(String(payload.evidenceId));
+    if (payload.id) softDeletedIds.add(String(payload.id));
+    if (payload.name && payload.category) {
+      softDeletedKeys.add(localEvidenceDedupKey(payload.sceneNumber, payload.category, payload.name));
+    }
+  }
+
+  const sourceVersion = (cache.scripts || []).find(s => s.id === scriptId)?.draft || screenplay.draft || 'Draft 1.0';
+  const importedAt = new Date().toISOString();
+  const merged = [...existing];
+  const addedItems = [];
+  const alreadyAddedIds = [];
+  const skippedSoftDeletedIds = [];
+  const rejectedIds = [];
+
+  for (const eid of requestedIds) {
+    const cand = candidateMap.get(eid);
+    if (!cand || !LOCAL_IMPORTABLE_CATEGORIES.has(cand.category)) {
+      rejectedIds.push(eid);
+      continue;
+    }
+    const dedupKey = localEvidenceDedupKey(cand.sceneNumber, cand.category, cand.name);
+    if (existingEvidenceIds.has(eid) || existingKeys.has(dedupKey)) {
+      alreadyAddedIds.push(eid);
+      continue;
+    }
+    if (softDeletedIds.has(eid) || softDeletedKeys.has(dedupKey)) {
+      skippedSoftDeletedIds.push(eid);
+      continue;
+    }
+    const newItem = {
+      id: cand.id,
+      evidenceId: cand.id,
+      scriptId,
+      sceneId: cand.sceneId || `scene-${cand.sceneNumber}`,
+      sceneNumber: Number(cand.sceneNumber || 1),
+      scenes: [Number(cand.sceneNumber || 1)],
+      category: cand.category,
+      name: cand.name,
+      description: cand.description || '',
+      sourceSnippet: cand.sourceSnippet || '',
+      extractionRule: cand.extractionRule || 'deterministic_rule',
+      originalAiSuggestion: null,
+      status: 'Needs Review',
+      isHumanConfirmed: false,
+      confidence: typeof cand.confidence === 'number' ? cand.confidence : null,
+      uncertain: Boolean(cand.uncertain),
+      confirmedBy: null,
+      confirmedAt: null,
+      provenance: 'intelligence_evidence_import',
+      sourceVersion,
+      importedAt,
+      notes: '',
+    };
+    merged.unshift(newItem);
+    existingKeys.add(dedupKey);
+    existingEvidenceIds.add(eid);
+    addedItems.push(newItem);
+  }
+
+  if (addedItems.length > 0) {
+    await saveProductionSection(scriptId, 'breakdown', merged, {
+      action: 'IMPORT_INTELLIGENCE_EVIDENCE',
+      category: 'BREAKDOWN',
+      details: `Imported ${addedItems.length} evidence item(s) as Needs Review (${alreadyAddedIds.length} already added, ${skippedSoftDeletedIds.length} skipped soft-deleted, ${rejectedIds.length} rejected).`,
+      sourceVersion,
+    });
+  }
+
+  return {
+    addedCount: addedItems.length,
+    alreadyAddedCount: alreadyAddedIds.length,
+    skippedSoftDeletedCount: skippedSoftDeletedIds.length,
+    rejectedIds,
+    addedItems,
+    alreadyAddedIds,
+    skippedSoftDeletedIds,
+    breakdown: merged,
+  };
+}
+
 export async function resetLocalWorkspace() {
   await initLocalRepository();
   revokeAllBlobUrls();

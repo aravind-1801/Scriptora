@@ -35,9 +35,9 @@ export const vectorDetails = {
     title: 'Emotion Analysis',
     score: null,
     icon: 'favorite',
-    badge: 'Not Supported Yet',
-    desc: 'Emotional trajectory & sentiment classification require licensed screenplay training data and human gold labels (not yet available).',
-    questions: ['Show measured dialogue density instead', 'Check Scene 1 telemetry'],
+    badge: 'LLM-Assisted Interpretation',
+    desc: 'LLM-assisted emotional tone & shift analysis grounded in screenplay scenes when authorized. (Trained ML scoring unavailable.)',
+    questions: ['Analyze emotional shifts across scenes', 'Where is tension highest in the dialogue?'],
     findings: []
   },
   'character-arc': {
@@ -71,18 +71,18 @@ export const vectorDetails = {
     title: 'Theme Analysis',
     score: null,
     icon: 'lightbulb',
-    badge: 'Not Supported Yet',
-    desc: 'Thematic motifs & moral thesis inference require licensed screenplay training data and human gold labels (not yet available).',
-    questions: ['Show top locations and cast facts'],
+    badge: 'LLM-Assisted Interpretation',
+    desc: 'LLM-assisted analysis of thematic threads and core conflicts grounded in screenplay passages when authorized. (Trained ML scoring unavailable.)',
+    questions: ['What central conflict drives the story?', 'Which scenes reinforce the core theme?'],
     findings: []
   },
   cinema: {
     title: 'Cinema & Visuals',
     score: null,
     icon: 'videocam',
-    badge: 'Not Supported Yet',
-    desc: 'Subjective visual style scoring requires licensed screenplay training data and human gold labels (not yet available).',
-    questions: ['Show action word density by scene'],
+    badge: 'LLM-Assisted Interpretation',
+    desc: 'LLM-assisted review of visual and cinematic potential in the written screenplay (not footage analysis). (Trained ML scoring unavailable.)',
+    questions: ['Which scenes have the strongest visual imagery?', 'Where can action replace exposition?'],
     findings: []
   },
   scene: {
@@ -345,7 +345,9 @@ function buildVectorFindings(type, analysis, extraction, currentSceneData, curre
       desc: `Source snippet: "${it.sourceSnippet || ''}"`,
       targetScene: it.sceneNumber || 1,
       productionImportable: true,
+      evidenceId: it.id,
       importItem: {
+        evidenceId: it.id,
         name: it.name,
         category: it.category,
         sceneNumber: it.sceneNumber || 1,
@@ -366,7 +368,9 @@ function buildVectorFindings(type, analysis, extraction, currentSceneData, curre
       desc: it.sourceSnippet ? `Source snippet: "${it.sourceSnippet}"` : 'Detected in this scene.',
       targetScene: it.sceneNumber || 1,
       productionImportable: true,
+      evidenceId: it.id,
       importItem: {
+        evidenceId: it.id,
         name: it.name,
         category: it.category,
         sceneNumber: it.sceneNumber || 1,
@@ -1120,22 +1124,60 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
   }
   bindEditorButtons();
 
+  const extractionNow = resolveProductionExtractionSync(screenplay, scriptId);
+  let currentFindings = buildVectorFindings(
+    type,
+    analysis,
+    extractionNow,
+    getSceneDetails(Number(store.state.currentSceneId || availableScenes[0]?.number || 1), availableScenes, analysis),
+    getCharacterDetails(availableChars[0]?.name || '', screenplay, analysis)
+  );
+  const selectAllCb = document.getElementById('findings-select-all');
+  const importBtn = document.getElementById('btn-import-selected-breakdown');
+
+  function syncImportSelectionState() {
+    const cbs = [...document.querySelectorAll('.finding-import-cb')];
+    const checkedCount = cbs.filter(cb => cb.checked).length;
+    if (importBtn) {
+      importBtn.disabled = checkedCount === 0;
+      importBtn.textContent = `Add ${checkedCount} to Script Breakdown`;
+      importBtn.classList.toggle('hidden', cbs.length === 0);
+    }
+    if (selectAllCb) {
+      selectAllCb.checked = cbs.length > 0 && checkedCount === cbs.length;
+      selectAllCb.disabled = cbs.length === 0;
+      const lbl = selectAllCb.closest('label');
+      if (lbl) lbl.classList.toggle('hidden', cbs.length === 0);
+    }
+  }
+
+  function bindImportCheckboxes() {
+    document.querySelectorAll('.finding-import-cb').forEach(cb => {
+      cb.addEventListener('change', syncImportSelectionState);
+    });
+    syncImportSelectionState();
+  }
+
   function renderFindingsList(findings) {
+    currentFindings = Array.isArray(findings) ? findings : [];
     const findingsContainer = document.getElementById('findings-list');
     const countTag = document.getElementById('findings-count-tag');
-    if (countTag) countTag.textContent = `${findings.length} items`;
+    if (countTag) countTag.textContent = `${currentFindings.length} item${currentFindings.length === 1 ? '' : 's'}`;
     if (!findingsContainer) return;
-    findingsContainer.innerHTML = findings.length === 0
-      ? '<div class="bg-white rounded-xl p-4 border border-slate-200/80 text-xs text-slate-500">No items recorded.</div>'
-      : findings.map(f => `
+    findingsContainer.innerHTML = currentFindings.length === 0
+      ? '<div class="bg-white rounded-xl p-4 border border-slate-200/80 text-xs text-slate-500">No items recorded for this view.</div>'
+      : currentFindings.map((f, idx) => `
         <div class="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs flex flex-col gap-2.5">
-          <div class="flex items-center justify-between">
-            <span class="text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">${escapeHtml(f.scene)}</span>
-            <span class="text-[11px] font-medium text-slate-400">${escapeHtml(f.tag)}</span>
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+              ${f.productionImportable ? `<input type="checkbox" class="finding-import-cb rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0" data-import-idx="${idx}" data-evidence-id="${escapeHtml(f.evidenceId || f.importItem?.evidenceId || '')}" />` : ''}
+              <span class="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">${escapeHtml(f.scene)}</span>
+            </div>
+            <span class="text-[11px] font-medium text-slate-400 truncate">${escapeHtml(f.tag)}</span>
           </div>
           <div class="flex flex-col">
             <h3 class="text-xs sm:text-sm font-bold text-slate-900">${escapeHtml(f.title)}</h3>
-            <p class="text-xs text-slate-600 mt-1 leading-relaxed">${escapeHtml(f.desc)}</p>
+            <p class="text-xs text-slate-600 mt-1 leading-relaxed whitespace-pre-line">${escapeHtml(f.desc)}</p>
           </div>
           <div class="pt-2 flex justify-end border-t border-slate-100">
             <button type="button" class="btn-open-editor-scene px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-xs flex items-center gap-1.5" data-scene="${f.targetScene}">
@@ -1146,22 +1188,40 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
         </div>
       `).join('');
     bindEditorButtons();
+    bindImportCheckboxes();
+  }
+
+  function renderSelectedSceneState(sceneNum) {
+    store.setState({ currentSceneId: sceneNum });
+    const scData = getSceneDetails(sceneNum, availableScenes, analysis);
+    const setEl = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+    setEl('target-scene-meta', scData.meta);
+    setEl('target-scene-heading', scData.heading);
+    setEl('target-scene-setting', scData.settingFact);
+    setEl('target-scene-cast', scData.castFact);
+    const scItems = (extractionNow?.items || []).filter(it => Number(it.sceneNumber) === Number(sceneNum));
+    const propsList = scItems.filter(i => i.category === 'Props').map(i => i.name);
+    const otherList = scItems
+      .filter(i => ['Costumes', 'Vehicles', 'Animals', 'Practical FX'].includes(i.category))
+      .map(i => `${i.name} (${i.category})`);
+    setEl('target-scene-props', propsList.length ? propsList.join(', ') : 'No props detected in this scene.');
+    setEl('target-scene-other', otherList.length ? otherList.join(', ') : 'No costumes, vehicles, animals, or FX detected.');
+
+    const updatedFindings = buildVectorFindings(
+      type,
+      analysis,
+      extractionNow,
+      scData,
+      getCharacterDetails(availableChars[0]?.name || '', screenplay, analysis)
+    );
+    renderFindingsList(updatedFindings);
   }
 
   const sceneSelector = document.getElementById('analysis-scene-selector');
   if (sceneSelector) {
     sceneSelector.onchange = (e) => {
       const num = parseInt(e.target.value, 10);
-      store.setState({ currentSceneId: num });
-      const scData = getSceneDetails(num, availableScenes, analysis);
-      const setEl = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
-      setEl('target-scene-meta', scData.meta);
-      setEl('target-scene-heading', scData.heading);
-      setEl('target-scene-setting', scData.settingFact);
-      setEl('target-scene-composition', scData.compositionFact);
-      setEl('target-scene-cast', scData.castFact);
-      setEl('target-scene-snippet', scData.snippetFact);
-      renderFindingsList(scData.findings);
+      renderSelectedSceneState(num);
     };
   }
 
@@ -1281,28 +1341,8 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     };
   }
 
-  // Tracked Evidence & Findings -> Script Breakdown import (deduplicated, Needs Review)
-  const extractionNow = resolveProductionExtractionSync(screenplay, scriptId);
-  const currentSceneNow = getSceneDetails(Number(store.state.currentSceneId || availableScenes[0]?.number || 1), availableScenes, analysis);
-  const importableFindings = buildVectorFindings(type, analysis, extractionNow, currentSceneNow, getCharacterDetails(availableChars[0]?.name || '', screenplay, analysis));
-  const selectAllCb = document.getElementById('findings-select-all');
-  const importBtn = document.getElementById('btn-import-selected-breakdown');
-
-  function syncImportSelectionState() {
-    const cbs = [...document.querySelectorAll('.finding-import-cb')];
-    const checkedCount = cbs.filter(cb => cb.checked).length;
-    if (importBtn) {
-      importBtn.disabled = checkedCount === 0;
-      importBtn.textContent = `Add ${checkedCount} to Script Breakdown`;
-    }
-    if (selectAllCb && cbs.length > 0) {
-      selectAllCb.checked = checkedCount === cbs.length;
-    }
-  }
-
-  document.querySelectorAll('.finding-import-cb').forEach(cb => {
-    cb.addEventListener('change', syncImportSelectionState);
-  });
+  // Bind checkboxes and authoritative bulk import handler
+  bindImportCheckboxes();
   if (selectAllCb) {
     selectAllCb.addEventListener('change', () => {
       const checked = selectAllCb.checked;
@@ -1313,44 +1353,39 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
   if (importBtn) {
     importBtn.onclick = async () => {
       if (!scriptId) return;
-      const selected = [...document.querySelectorAll('.finding-import-cb')]
+      const evidenceIds = [...document.querySelectorAll('.finding-import-cb')]
         .filter(cb => cb.checked)
-        .map(cb => importableFindings[Number(cb.getAttribute('data-import-idx'))]?.importItem)
+        .map(cb => {
+          const idx = Number(cb.getAttribute('data-import-idx'));
+          return cb.getAttribute('data-evidence-id') || currentFindings[idx]?.evidenceId || currentFindings[idx]?.importItem?.evidenceId || '';
+        })
         .filter(Boolean);
-      if (selected.length === 0) return;
+      if (evidenceIds.length === 0) return;
 
       importBtn.disabled = true;
       importBtn.textContent = 'Adding...';
       try {
-        const existing = await api.getProductionBreakdown(scriptId);
-        const existingKeys = new Set(
-          (Array.isArray(existing) ? existing : []).map(it =>
-            `${String(it.sceneNumber || 1)}|${String(it.category || '').toLowerCase()}|${String(it.name || '').trim().toLowerCase()}`
-          )
-        );
-        let added = 0;
-        let already = 0;
-        for (const item of selected) {
-          const dedupKey = `${String(item.sceneNumber || 1)}|${String(item.category || '').toLowerCase()}|${String(item.name || '').trim().toLowerCase()}`;
-          if (existingKeys.has(dedupKey)) {
-            already++;
-            continue;
-          }
-          await api.createBreakdownItem(scriptId, {
-            name: item.name,
-            category: item.category,
-            sceneNumber: item.sceneNumber,
-            sourceSnippet: item.sourceSnippet,
-            extractionRule: item.extractionRule,
-            status: 'Needs Review',
-            source: 'intelligence_scene_breakdown'
-          });
-          existingKeys.add(dedupKey);
-          added++;
-        }
-        showToast(already > 0 ? `Added ${added}, ${already} already added.` : `Added ${added} item${added === 1 ? '' : 's'} to Script Breakdown.`);
-        document.querySelectorAll('.finding-import-cb').forEach(cb => { cb.checked = false; });
-        if (selectAllCb) selectAllCb.checked = false;
+        const res = await api.importBreakdownEvidence(scriptId, evidenceIds);
+        const added = Number(res?.addedCount || 0);
+        const already = Number(res?.alreadyAddedCount || 0);
+        const skippedDel = Number(res?.skippedSoftDeletedCount || 0);
+        const rejected = Array.isArray(res?.rejectedIds) ? res.rejectedIds.length : 0;
+
+        const parts = [`Added ${added}`];
+        if (already > 0) parts.push(`${already} already present`);
+        if (skippedDel > 0) parts.push(`${skippedDel} skipped (in Recycle Bin)`);
+        if (rejected > 0) parts.push(`${rejected} rejected`);
+        showToast(parts.join(' · '));
+
+        const addedSet = new Set((res?.addedItems || []).map(i => String(i.evidenceId || i.id || '')));
+        const alreadySet = new Set((res?.alreadyAddedIds || []).map(String));
+        currentFindings = currentFindings.map(f => {
+          const fid = String(f.evidenceId || f.importItem?.evidenceId || '');
+          if (addedSet.has(fid)) return { ...f, tag: `${f.importItem?.category || 'Item'} · Added (Needs Review)` };
+          if (alreadySet.has(fid)) return { ...f, tag: `${f.importItem?.category || 'Item'} · Already in Breakdown` };
+          return f;
+        });
+        renderFindingsList(currentFindings);
       } catch (_) {
         showToast('Could not import items right now. Please try again.', 'error');
       } finally {

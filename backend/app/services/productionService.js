@@ -347,6 +347,141 @@ export function createBreakdownItem(scriptId, itemData) {
   return newItem;
 }
 
+const IMPORTABLE_PRODUCTION_CATEGORIES = new Set([
+  'Cast', 'Locations', 'Props', 'Vehicles', 'Costumes', 'Practical FX', 'Animals'
+]);
+
+function normalizeEvidenceDedupKey(sceneNumber, category, name) {
+  return `${Number(sceneNumber || 1)}|${String(category || '').trim().toLowerCase()}|${String(name || '').trim().toUpperCase()}`;
+}
+
+export function importBreakdownEvidence(scriptId, evidenceIds = [], { userId = null, userName = null } = {}) {
+  const screenplay = db.screenplays?.[scriptId] || null;
+  if (!screenplay || !Array.isArray(screenplay.scenes)) {
+    const err = new Error('Screenplay not found for evidence import.');
+    err.status = 404;
+    throw err;
+  }
+  const requestedIds = [...new Set(
+    (Array.isArray(evidenceIds) ? evidenceIds : [])
+      .map(id => String(id || '').trim())
+      .filter(Boolean)
+  )];
+  if (requestedIds.length === 0) {
+    return {
+      addedCount: 0,
+      alreadyAddedCount: 0,
+      skippedSoftDeletedCount: 0,
+      rejectedIds: [],
+      addedItems: [],
+      alreadyAddedIds: [],
+      skippedSoftDeletedIds: [],
+    };
+  }
+
+  const extracted = extractProductionBreakdownDeterministic(screenplay, scriptId);
+  const candidateMap = new Map(extracted.items.map(it => [String(it.id), it]));
+
+  const existingForScript = db.productionBreakdown.filter(b => b.scriptId === scriptId);
+  const existingKeys = new Set(
+    existingForScript.map(b => normalizeEvidenceDedupKey(b.sceneNumber, b.category, b.name))
+  );
+  const existingEvidenceIds = new Set(
+    existingForScript.map(b => String(b.evidenceId || b.id || '')).filter(Boolean)
+  );
+
+  // Respect soft-deleted items in the Production Recycle Bin (never silently re-add them).
+  const binItems = (db.productionRecycleBin || []).filter(
+    r => r.scriptId === scriptId && (r.moduleType === 'breakdown' || !r.moduleType)
+  );
+  const softDeletedIds = new Set();
+  const softDeletedKeys = new Set();
+  for (const r of binItems) {
+    const payload = r.payload || r.data || {};
+    if (r.entityId) softDeletedIds.add(String(r.entityId));
+    if (payload.evidenceId) softDeletedIds.add(String(payload.evidenceId));
+    if (payload.id) softDeletedIds.add(String(payload.id));
+    if (payload.name && payload.category) {
+      softDeletedKeys.add(normalizeEvidenceDedupKey(payload.sceneNumber, payload.category, payload.name));
+    }
+  }
+
+  const sourceVersion = db.scripts.find(s => s.id === scriptId)?.draft || screenplay.draft || 'Draft 1.0';
+  const importedAt = new Date().toISOString();
+
+  const addedItems = [];
+  const alreadyAddedIds = [];
+  const skippedSoftDeletedIds = [];
+  const rejectedIds = [];
+
+  for (const eid of requestedIds) {
+    const cand = candidateMap.get(eid);
+    if (!cand || !IMPORTABLE_PRODUCTION_CATEGORIES.has(cand.category)) {
+      rejectedIds.push(eid);
+      continue;
+    }
+    const dedupKey = normalizeEvidenceDedupKey(cand.sceneNumber, cand.category, cand.name);
+    if (existingEvidenceIds.has(eid) || existingKeys.has(dedupKey)) {
+      alreadyAddedIds.push(eid);
+      continue;
+    }
+    if (softDeletedIds.has(eid) || softDeletedKeys.has(dedupKey)) {
+      skippedSoftDeletedIds.push(eid);
+      continue;
+    }
+
+    const newItem = {
+      id: cand.id,
+      evidenceId: cand.id,
+      scriptId,
+      sceneId: cand.sceneId || `scene-${cand.sceneNumber}`,
+      sceneNumber: Number(cand.sceneNumber || 1),
+      scenes: [Number(cand.sceneNumber || 1)],
+      category: cand.category,
+      name: cand.name,
+      description: cand.description || '',
+      sourceSnippet: cand.sourceSnippet || '',
+      extractionRule: cand.extractionRule || 'deterministic_rule',
+      originalAiSuggestion: null,
+      status: 'Needs Review',
+      isHumanConfirmed: false,
+      confidence: typeof cand.confidence === 'number' ? cand.confidence : null,
+      uncertain: Boolean(cand.uncertain),
+      confirmedBy: null,
+      confirmedAt: null,
+      provenance: 'intelligence_evidence_import',
+      sourceVersion,
+      importedAt,
+      importedBy: userId || null,
+      notes: '',
+    };
+
+    db.productionBreakdown.unshift(newItem);
+    existingKeys.add(dedupKey);
+    existingEvidenceIds.add(eid);
+    addedItems.push(newItem);
+  }
+
+  logProductionAudit(scriptId, {
+    action: 'IMPORT_INTELLIGENCE_EVIDENCE',
+    category: 'BREAKDOWN',
+    details: `Imported ${addedItems.length} evidence item(s) as Needs Review (${alreadyAddedIds.length} already added, ${skippedSoftDeletedIds.length} skipped soft-deleted, ${rejectedIds.length} rejected).`,
+    sourceVersion,
+    actor: userName || userId || 'Editor',
+  });
+
+  return {
+    addedCount: addedItems.length,
+    alreadyAddedCount: alreadyAddedIds.length,
+    skippedSoftDeletedCount: skippedSoftDeletedIds.length,
+    rejectedIds,
+    addedItems,
+    alreadyAddedIds,
+    skippedSoftDeletedIds,
+    breakdown: db.productionBreakdown.filter(b => b.scriptId === scriptId),
+  };
+}
+
 // 3. CALL SHEETS WORKFLOWS
 export function getProductionCallSheets(scriptId = null) {
   if (!scriptId) return [];

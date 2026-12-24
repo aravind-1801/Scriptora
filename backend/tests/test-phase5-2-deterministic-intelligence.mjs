@@ -264,7 +264,7 @@ async function runTests() {
     }, ownerToken);
     assert(lintRes.status === 200 && lintRes.body.summary?.elementCount > 0 && Array.isArray(lintRes.body.diagnostics), 'POST /api/screenplay/:id/lint returns P2 diagnostics');
 
-    // Brief & Query endpoints (LLM+RAG when available, or honest unavailable message; never metadata template)
+    // Brief & Query endpoints (requires explicit consent -> consent_required; or LLM+RAG / unavailable; never metadata template)
     const briefRes = await request(`/api/intelligence/${sid}/brief`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -274,8 +274,8 @@ async function runTests() {
       briefRes.status === 200 &&
       typeof briefRes.body.text === 'string' &&
       briefRes.body.text.length > 0 &&
-      (briefRes.body.aiGenerated === true || briefRes.body.source === 'unavailable'),
-      'POST /api/intelligence/:id/brief returns AI brief or honest unavailable message (no metadata template)'
+      (briefRes.body.aiGenerated === true || briefRes.body.source === 'unavailable' || briefRes.body.source === 'consent_required'),
+      'POST /api/intelligence/:id/brief returns AI brief, consent_required, or honest unavailable message (no metadata template)'
     );
 
     const queryRes = await request('/api/intelligence/query', {

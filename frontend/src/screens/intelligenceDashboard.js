@@ -9,12 +9,15 @@ import { sendAiChatMessage } from '../services/aiChatClient.js';
 
 function formatVectorBadge(statusObj) {
   if (!statusObj || statusObj.supported === false) {
-    return '<span class="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200">Not Supported</span>';
+    return '<span class="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 border border-slate-200">Not Evaluated</span>';
+  }
+  if (statusObj.supported === 'llm') {
+    return '<span class="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200">LLM-Assisted</span>';
   }
   if (statusObj.supported === 'partial') {
-    return '<span class="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">Partial</span>';
+    return '<span class="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200">Descriptive</span>';
   }
-  return '<span class="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">Deterministic</span>';
+  return '<span class="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">Evaluated</span>';
 }
 
 export function renderIntelligenceDashboardScreen() {
@@ -52,19 +55,20 @@ export function renderIntelligenceDashboardScreen() {
   const ie = metrics.interiorExteriorDistribution || {};
   const dn = metrics.dayNightDistribution || {};
   const hasContent = (summary.wordCount || 0) > 0;
-  const overallDisplay = hasContent ? (scores.overall ?? 0) : 0;
+  const overallDisplay = hasContent && scores.overall !== null && scores.overall !== undefined ? scores.overall : (hasContent ? '—' : 0);
+  const evalCount = analysis?.scoreCoverage?.evaluatedCount ?? 0;
 
   const categories = [
-    { name: 'Pacing', key: 'pacing', score: hasContent ? scores.pacing : 0, status: vStatus.pacing, icon: 'speed' },
-    { name: 'Dialogue', key: 'dialogue', score: hasContent ? scores.dialogue : 0, status: vStatus.dialogue, icon: 'chat' },
-    { name: 'Formatting', key: 'formatting', score: hasContent ? scores.formatting : 0, status: vStatus.formatting, icon: 'rule' },
-    { name: 'Continuity', key: 'continuity', score: hasContent ? scores.continuity : 0, status: vStatus.continuity, icon: 'linear_scale' },
-    { name: 'Production', key: 'production', score: hasContent ? scores.production : 0, status: vStatus.production, icon: 'movie_creation' },
-    { name: 'Character Presence', key: 'character-arc', score: hasContent ? scores.characterArc : 0, status: vStatus.characterArc, icon: 'alt_route' },
-    { name: 'Segment Balance', key: 'story-structure', score: hasContent ? scores.storyStructure : 0, status: vStatus.storyStructure, icon: 'account_tree' },
-    { name: 'Emotion', key: 'emotion', score: null, status: vStatus.emotion, icon: 'favorite' },
-    { name: 'Theme', key: 'theme', score: null, status: vStatus.theme, icon: 'lightbulb' },
-    { name: 'Cinema', key: 'cinema', score: null, status: vStatus.cinema, icon: 'videocam' }
+    { name: 'Pacing', key: 'pacing', rubricKey: 'pacing', score: hasContent ? (scores.pacing ?? null) : null, status: vStatus.pacing, icon: 'speed' },
+    { name: 'Dialogue', key: 'dialogue', rubricKey: 'dialogue', score: hasContent ? (scores.dialogue ?? null) : null, status: vStatus.dialogue, icon: 'chat' },
+    { name: 'Formatting', key: 'formatting', rubricKey: 'formatting', score: hasContent ? (scores.formatting ?? null) : null, status: vStatus.formatting, icon: 'rule' },
+    { name: 'Continuity', key: 'continuity', rubricKey: 'continuity', score: hasContent ? (scores.continuity ?? null) : null, status: vStatus.continuity, icon: 'linear_scale' },
+    { name: 'Production', key: 'production', rubricKey: 'production', score: hasContent ? (scores.production ?? null) : null, status: vStatus.production, icon: 'movie_creation' },
+    { name: 'Character Presence', key: 'character-arc', rubricKey: 'characterArc', score: null, status: vStatus.characterArc, icon: 'alt_route' },
+    { name: 'Segment Balance', key: 'story-structure', rubricKey: 'storyStructure', score: null, status: vStatus.storyStructure, icon: 'account_tree' },
+    { name: 'Emotion', key: 'emotion', rubricKey: 'emotion', score: null, status: vStatus.emotion, icon: 'favorite' },
+    { name: 'Theme', key: 'theme', rubricKey: 'theme', score: null, status: vStatus.theme, icon: 'lightbulb' },
+    { name: 'Cinema', key: 'cinema', rubricKey: 'cinema', score: null, status: vStatus.cinema, icon: 'videocam' }
   ];
 
   return `
@@ -175,7 +179,7 @@ export function renderIntelligenceDashboardScreen() {
         <div class="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs flex flex-col gap-4">
           <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
             <span class="text-xs font-bold uppercase tracking-wider text-slate-500 font-heading">INTELLIGENCE OVERVIEW</span>
-            <span class="text-xs font-medium text-slate-400">7 Evaluated · 3 AI-Assisted</span>
+            <span class="text-xs font-medium text-slate-400">${evalCount} Evaluated · 2 Descriptive · 3 LLM-Assisted</span>
           </div>
 
           <div class="flex items-center gap-4 p-4 rounded-xl bg-slate-50 border border-slate-100">
@@ -390,14 +394,19 @@ export function attachIntelligenceDashboardEvents(navigate) {
     );
   }
 
-  const rubricNotes = {
-    pacing: 'Measures scene length progression, variation, and dialogue-to-action balance. Write varied scene lengths suited to your story rhythm.',
-    dialogue: 'Measures dialogue density, average line length, and speaking cast balance across scenes.',
-    formatting: 'Checks scene headings, character cues, dialogue blocks, action lines, and consistency. Never defaults to 100 automatically.',
-    continuity: 'Checks character name consistency, INT./EXT. prefixes, and abrupt same-location day/night jumps. Omitting DAY/NIGHT is not penalized.',
-    production: 'Measures how many scenes have clear headings and identifiable locations for pre-production breakdown.',
-    'character-arc': 'Tracks character appearances across positional quarters of the screenplay. Psychological arc requires AI review.',
-    'story-structure': 'Tracks word balance across four positional quarters and scene length thresholds. Story beats require AI review.',
+  const curScript = store.state.scripts?.find(s => s.id === scriptId) || null;
+  const curScreenplay = resolveScreenplaySync(scriptId);
+  const curAnalysis = resolveAnalysisSync(curScript, curScreenplay);
+  const liveRubrics = curAnalysis?.scoreRubrics || {};
+
+  const rubricKeyMap = {
+    pacing: 'pacing',
+    dialogue: 'dialogue',
+    formatting: 'formatting',
+    continuity: 'continuity',
+    production: 'production',
+    'character-arc': 'characterArc',
+    'story-structure': 'storyStructure',
   };
 
   document.querySelectorAll('.score-eye-btn').forEach(btn => {
@@ -407,7 +416,11 @@ export function attachIntelligenceDashboardEvents(navigate) {
       const key = btn.getAttribute('data-score-key');
       const name = btn.getAttribute('data-score-name');
       const val = btn.getAttribute('data-score-val');
-      openScoreExplainModal(`${name} Score`, val, rubricNotes[key] || 'Derived from measurable screenplay evidence.');
+      const r = liveRubrics[rubricKeyMap[key] || key];
+      const text = r
+        ? `How evaluated: ${r.method}\n\nEvidence: ${r.evidence}\n\nLimitations: ${r.limitations}\n\nTo improve: ${r.improve}`
+        : 'Derived from measurable screenplay evidence.';
+      openScoreExplainModal(`${name} Score`, val, text.replace(/\n/g, '<br/>'));
     });
   });
   if (aiCopy) {
