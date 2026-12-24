@@ -16,6 +16,7 @@ import {
 } from '../app/services/productionService.js';
 import { extractProductionBreakdownDeterministic } from '../../shared/screenplay-core/src/productionExtractor.js';
 import { analyzeScreenplayDeterministic } from '../../shared/screenplay-core/src/screenplayAnalytics.js';
+import { computeImportToolbarState } from '../../frontend/src/utils/importToolbarState.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
@@ -327,6 +328,145 @@ try {
     const localRepo = fs.readFileSync(path.join(repoRoot, 'frontend/src/services/localRepository.js'), 'utf8');
     assert(localRepo.includes('export async function importLocalBreakdownEvidence'), 'Offline localRepository must support importLocalBreakdownEvidence');
     assert(localRepo.includes('getProductionRecycleBin'), 'Offline import must respect Recycle Bin');
+  });
+
+  // Restore mock LLM key for Tests A & B
+  process.env.SCRIPTORA_LLM_API_KEY = 'test-fake-key-for-mock-fetch';
+  process.env.SCRIPTORA_LLM_PROVIDER = 'groq';
+
+  await test('Test A: E2EE & non-E2EE generateModuleInsight() block external LLM when consent is false', async () => {
+    const cap = { calls: 0, prompts: [] };
+    const mockFetch = makeMockFetch(cap);
+    const e2eeMod = await generateModuleInsight({
+      scriptId: TEST_E2EE_ID,
+      userId: 'u_audit',
+      moduleKey: 'theme',
+      isE2ee: true,
+      consentGranted: false,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(e2eeMod.available, false);
+    assert.equal(e2eeMod.source, 'consent_required');
+    assert.equal(e2eeMod.reason, 'e2ee_consent_required');
+    assert.equal(cap.calls, 0);
+
+    const nonE2eeMod = await generateModuleInsight({
+      scriptId: TEST_SCRIPT_ID,
+      userId: 'u_audit',
+      moduleKey: 'cinema',
+      isE2ee: false,
+      consentGranted: false,
+      fetchImpl: mockFetch,
+    });
+    assert.equal(nonE2eeMod.available, false);
+    assert.equal(nonE2eeMod.source, 'consent_required');
+    assert.equal(nonE2eeMod.reason, 'explicit_ai_consent_required');
+    assert.equal(cap.calls, 0);
+  });
+
+  await test('Test B: Long scene (>3 blocks) & 30-scene late final block reach LLM prompt and report accurate coverage', async () => {
+    const longSceneBlocks = [
+      { id: 'ls-1', type: 'scene', content: 'INT. HALL - NIGHT' },
+      { id: 'ls-2', type: 'action', content: 'Opening line one.' },
+      { id: 'ls-3', type: 'dialogue', content: 'Opening line two.' },
+      { id: 'ls-4', type: 'action', content: 'Opening line three.' },
+      { id: 'ls-5', type: 'dialogue', content: 'Middle line four.' },
+      { id: 'ls-6', type: 'action', content: 'Middle line five.' },
+      { id: 'ls-7', type: 'dialogue', content: 'LATE_MID_SCENE_SECRET_REVELATION' },
+      { id: 'ls-8', type: 'action', content: 'Aftermath line seven.' },
+    ];
+    const finalSceneBlocks = [
+      { id: 'fs-1', type: 'scene', content: 'EXT. CLIFF - DAWN' },
+      { id: 'fs-2', type: 'action', content: 'Waves crash below.' },
+      { id: 'fs-3', type: 'dialogue', content: 'We waited all night.' },
+      { id: 'fs-4', type: 'action', content: 'She opens the letter.' },
+      { id: 'fs-5', type: 'dialogue', content: 'FINAL_BLOCK_TWIST_AT_DAWN' },
+    ];
+    const scenes = Array.from({ length: 30 }, (_, i) => {
+      if (i === 14) return { id: 'sc-long-15', number: 15, slugline: 'INT. HALL - NIGHT', blocks: longSceneBlocks };
+      if (i === 29) return { id: 'sc-end-30', number: 30, slugline: 'EXT. CLIFF - DAWN', blocks: finalSceneBlocks };
+      return {
+        id: `sc-lb-${i + 1}`,
+        number: i + 1,
+        slugline: `INT. ROOM ${i + 1} - DAY`,
+        blocks: [
+          { id: `lb-${i + 1}-1`, type: 'scene', content: `INT. ROOM ${i + 1} - DAY` },
+          { id: `lb-${i + 1}-2`, type: 'action', content: `Beat ${i + 1}.` },
+        ],
+      };
+    });
+
+    const LONG_LATE_ID = 'audit_long_late_30';
+    db.scripts.push({ id: LONG_LATE_ID, title: 'Long Late Ending' });
+    db.screenplays[LONG_LATE_ID] = { id: LONG_LATE_ID, title: 'Long Late Ending', scenes };
+
+    try {
+      const cap = { calls: 0, prompts: [] };
+      const res = await generateAiBrief({
+        scriptId: LONG_LATE_ID,
+        userId: 'u_audit',
+        type: 'synopsis',
+        consentGranted: true,
+        regenerate: true,
+        fetchImpl: makeMockFetch(cap),
+      });
+      assert.equal(res.available, true);
+      assert.equal(res.coverage.scenes_represented, 30);
+      assert.equal(res.coverage.blocks_processed, res.coverage.blocks_total);
+      assert.equal(res.coverage.ending_included, true);
+      assert.equal(res.coverage.batches_summarized, res.coverage.batches_total);
+      assert.equal(res.coverage.truncated, false);
+      assert.equal(res.coverage.coverage_complete, true);
+      assert(cap.prompts.some(p => p.includes('LATE_MID_SCENE_SECRET_REVELATION')), 'Late mid-scene block must NOT be dropped');
+      assert(cap.prompts[cap.prompts.length - 1].includes('FINAL_BLOCK_TWIST_AT_DAWN'), 'Final synthesis prompt MUST contain final block twist');
+    } finally {
+      db.scripts = db.scripts.filter(s => s.id !== LONG_LATE_ID);
+      delete db.screenplays[LONG_LATE_ID];
+    }
+  });
+
+  if (prevKey === undefined) delete process.env.SCRIPTORA_LLM_API_KEY;
+  else process.env.SCRIPTORA_LLM_API_KEY = prevKey;
+  if (prevProv === undefined) delete process.env.SCRIPTORA_LLM_PROVIDER;
+  else process.env.SCRIPTORA_LLM_PROVIDER = prevProv;
+
+  await test('Test C: Import toolbar stays in DOM and syncs cleanly across scene switches', () => {
+    const emptyScene = [];
+    const scene2 = [
+      { productionImportable: true, evidenceId: 'ev-s2-a' },
+      { productionImportable: true, evidenceId: 'ev-s2-b' },
+    ];
+    const scene3 = [
+      { productionImportable: true, evidenceId: 'ev-s3-a' },
+    ];
+
+    // Initial scene has no importable findings
+    const s1State = computeImportToolbarState(emptyScene, []);
+    assert.equal(s1State.visible, false);
+    assert.equal(s1State.importDisabled, true);
+
+    // Switch to scene 2 with importable findings -> toolbar visible
+    const s2State = computeImportToolbarState(scene2, []);
+    assert.equal(s2State.visible, true);
+    assert.equal(s2State.importableCount, 2);
+    assert.equal(s2State.selectAllChecked, false);
+
+    // Select all on scene 2
+    const s2All = computeImportToolbarState(scene2, s2State.importableIds);
+    assert.equal(s2All.selectAllChecked, true);
+    assert.equal(s2All.selectedCount, 2);
+    assert.equal(s2All.buttonLabel, 'Add 2 to Script Breakdown');
+
+    // Switch to scene 3 -> old scene 2 selections cleared / excluded
+    const s3State = computeImportToolbarState(scene3, s2All.selectedIds);
+    assert.equal(s3State.selectedCount, 0);
+    assert.equal(s3State.importDisabled, true);
+    assert.equal(s3State.visible, true);
+
+    // Verify DOM always renders #findings-import-toolbar and uses single .onchange bindings
+    const ia = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');
+    assert(ia.includes('id="findings-import-toolbar"'), 'Import toolbar must always exist in DOM');
+    assert(ia.includes('selectAllCb.onchange ='), 'Select all must use single onchange handler to prevent duplicate listeners');
   });
 
   console.log(`\nALL ${passed} AUDIT CORRECTION TESTS PASSED`);

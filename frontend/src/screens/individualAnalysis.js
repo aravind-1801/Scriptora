@@ -11,6 +11,8 @@ import {
   resolveProductionExtractionSync
 } from '../utils/intelligenceClient.js';
 import { sendAiChatMessage } from '../services/aiChatClient.js';
+import { computeImportToolbarState } from '../utils/importToolbarState.js';
+export { computeImportToolbarState };
 
 export const vectorDetails = {
   pacing: {
@@ -1025,19 +1027,17 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
               <span class="text-xs font-bold uppercase tracking-wider text-slate-500 font-heading">Tracked Evidence &amp; Findings</span>
-              <span id="findings-count-tag" class="text-[11px] text-slate-400 font-medium">${detail.findings.length} items</span>
+              <span id="findings-count-tag" class="text-[11px] text-slate-400 font-medium">${detail.findings.length} item${detail.findings.length === 1 ? '' : 's'}</span>
             </div>
-            ${detail.findings.some(f => f.productionImportable) ? `
-              <div class="flex items-center gap-2">
-                <label class="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 cursor-pointer select-none">
-                  <input type="checkbox" id="findings-select-all" class="rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
-                  <span>Select all</span>
-                </label>
-                <button type="button" id="btn-import-selected-breakdown" disabled class="px-2.5 py-1 rounded-lg bg-blue-600 disabled:bg-slate-200 disabled:text-slate-400 hover:bg-blue-700 text-white text-[11px] font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed">
-                  Add 0 to Script Breakdown
-                </button>
-              </div>
-            ` : ''}
+            <div id="findings-import-toolbar" class="flex items-center gap-2 ${detail.findings.some(f => f.productionImportable) ? '' : 'hidden'}">
+              <label class="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-600 cursor-pointer select-none">
+                <input type="checkbox" id="findings-select-all" class="rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
+                <span>Select all</span>
+              </label>
+              <button type="button" id="btn-import-selected-breakdown" disabled class="px-2.5 py-1 rounded-lg bg-blue-600 disabled:bg-slate-200 disabled:text-slate-400 hover:bg-blue-700 text-white text-[11px] font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed">
+                Add 0 to Script Breakdown
+              </button>
+            </div>
           </div>
           <div id="findings-list" class="flex flex-col gap-3">
             ${detail.findings.length === 0
@@ -1046,7 +1046,7 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
                 <div class="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs flex flex-col gap-2.5">
                   <div class="flex items-center justify-between gap-2">
                     <div class="flex items-center gap-2 min-w-0">
-                      ${f.productionImportable ? `<input type="checkbox" class="finding-import-cb rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0" data-import-idx="${idx}" />` : ''}
+                      ${f.productionImportable ? `<input type="checkbox" class="finding-import-cb rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0" data-import-idx="${idx}" data-evidence-id="${escapeHtml(f.evidenceId || f.importItem?.evidenceId || '')}" />` : ''}
                       <span class="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">${escapeHtml(f.scene)}</span>
                     </div>
                     <span class="text-[11px] font-medium text-slate-400 truncate">${escapeHtml(f.tag)}</span>
@@ -1132,28 +1132,33 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     getSceneDetails(Number(store.state.currentSceneId || availableScenes[0]?.number || 1), availableScenes, analysis),
     getCharacterDetails(availableChars[0]?.name || '', screenplay, analysis)
   );
+  const importToolbar = document.getElementById('findings-import-toolbar');
   const selectAllCb = document.getElementById('findings-select-all');
   const importBtn = document.getElementById('btn-import-selected-breakdown');
 
   function syncImportSelectionState() {
     const cbs = [...document.querySelectorAll('.finding-import-cb')];
-    const checkedCount = cbs.filter(cb => cb.checked).length;
+    const selectedIds = cbs
+      .filter(cb => cb.checked)
+      .map(cb => cb.getAttribute('data-evidence-id') || '')
+      .filter(Boolean);
+    const state = computeImportToolbarState(currentFindings, selectedIds);
+    if (importToolbar) {
+      importToolbar.classList.toggle('hidden', !state.visible);
+    }
     if (importBtn) {
-      importBtn.disabled = checkedCount === 0;
-      importBtn.textContent = `Add ${checkedCount} to Script Breakdown`;
-      importBtn.classList.toggle('hidden', cbs.length === 0);
+      importBtn.disabled = state.importDisabled;
+      importBtn.textContent = state.buttonLabel;
     }
     if (selectAllCb) {
-      selectAllCb.checked = cbs.length > 0 && checkedCount === cbs.length;
-      selectAllCb.disabled = cbs.length === 0;
-      const lbl = selectAllCb.closest('label');
-      if (lbl) lbl.classList.toggle('hidden', cbs.length === 0);
+      selectAllCb.checked = state.selectAllChecked;
+      selectAllCb.disabled = !state.visible;
     }
   }
 
   function bindImportCheckboxes() {
     document.querySelectorAll('.finding-import-cb').forEach(cb => {
-      cb.addEventListener('change', syncImportSelectionState);
+      cb.onchange = syncImportSelectionState;
     });
     syncImportSelectionState();
   }
@@ -1341,14 +1346,14 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     };
   }
 
-  // Bind checkboxes and authoritative bulk import handler
+  // Bind checkboxes and authoritative bulk import handler (single assignment prevents duplicate listeners)
   bindImportCheckboxes();
   if (selectAllCb) {
-    selectAllCb.addEventListener('change', () => {
+    selectAllCb.onchange = () => {
       const checked = selectAllCb.checked;
       document.querySelectorAll('.finding-import-cb').forEach(cb => { cb.checked = checked; });
       syncImportSelectionState();
-    });
+    };
   }
   if (importBtn) {
     importBtn.onclick = async () => {
