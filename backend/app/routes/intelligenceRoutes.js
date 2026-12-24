@@ -6,8 +6,14 @@ import {
   deleteRagIndex,
   queryScreenplayRag
 } from '../services/rag/intelligenceRagService.js';
-import { getLlmStatus } from '../services/rag/llmProvider.js';
-import { getEmbeddingConfig } from '../services/rag/embeddingProvider.js';
+import { getLlmStatus, generateGroundedCompletion } from '../services/rag/llmProvider.js';
+import { getEmbeddingConfig, embedTexts } from '../services/rag/embeddingProvider.js';
+import {
+  getAccountAiConsent,
+  getEffectiveAiConsent,
+  setAccountAiConsent,
+  revokeAccountAiConsent,
+} from '../services/rag/aiConsentService.js';
 import { getCommercialRegistryState } from '../services/ml/commercialModelRegistry.js';
 import { getRagPersistenceRuntimeStatus } from '../services/rag/intelligenceRagService.js';
 import { saveShard, deleteShard, getPersistenceMode } from '../db/cloudStore.js';
@@ -52,6 +58,58 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
     return true;
   }
 
+  // Unified Account-Level AI Data-Processing Authorization
+  if (pathname === '/ai/consent' && method === 'GET') {
+    const user = await getAuthUser(req, true);
+    sendJson(res, 200, getAccountAiConsent(user.id));
+    return true;
+  }
+  if (pathname === '/ai/consent' && method === 'POST') {
+    const user = await getAuthUser(req, true);
+    const body = await readBody(req);
+    const rec = await setAccountAiConsent(user.id, Boolean(body?.granted));
+    sendJson(res, 200, rec);
+    return true;
+  }
+  if (pathname === '/ai/consent' && method === 'DELETE') {
+    const user = await getAuthUser(req, true);
+    const rec = await revokeAccountAiConsent(user.id);
+    sendJson(res, 200, rec);
+    return true;
+  }
+
+  // Safe authenticated provider diagnostic (synthetic prompts only; ZERO screenplay content or secrets)
+  if (pathname === '/ai/diagnostics/verify-providers' && method === 'POST') {
+    await getAuthUser(req, true);
+    const [llmCheck, embCheck] = await Promise.all([
+      generateGroundedCompletion({
+        systemPrompt: 'Respond strictly as JSON with keys answer, answer_type, evidence, limitations.',
+        userPrompt: 'Say OK and confirm 2 + 2 = 4.',
+        consentGranted: true,
+        maxRetries: 0,
+      }).catch(() => ({ available: false, reason: 'diagnostic_error' })),
+      embedTexts(['SCRIPTORA synthetic connectivity check'], { taskType: 'RETRIEVAL_QUERY' })
+        .then(res => {
+          const vec = res?.vectors?.[0] || [];
+          return { available: Array.isArray(vec) && vec.length > 0 && Boolean(res?.is_production_semantic), dims: Array.isArray(vec) ? vec.length : 0 };
+        })
+        .catch(() => ({ available: false, dims: 0 })),
+    ]);
+    sendJson(res, 200, {
+      llm: {
+        ...getLlmStatus(),
+        test_ok: Boolean(llmCheck?.available),
+        test_reason: llmCheck?.available ? null : (llmCheck?.reason || 'unavailable'),
+      },
+      embeddings: {
+        ...getEmbeddingConfig(),
+        test_ok: Boolean(embCheck?.available),
+        test_dims: embCheck?.dims || 0,
+      },
+    });
+    return true;
+  }
+
   if (pathname === '/ai/chat' && method === 'POST') {
     const user = await getAuthUser(req, true);
     const body = await readBody(req);
@@ -63,7 +121,7 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
       if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
       const script = db.scripts.find(s => s.id === scriptId) || null;
       isE2ee = Boolean(script?.isE2ee || script?.encrypted);
-      consentGranted = Boolean(db.ragConsents?.[`${user.id}:${scriptId}`]?.granted);
+      consentGranted = getEffectiveAiConsent(user.id, scriptId, { isE2ee }).granted;
     }
     const result = await runAiOrchestrator({
       userId: user.id,
@@ -86,8 +144,9 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
     const scriptId = capMatch[1];
     const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
     if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
-    const consentKey = `${user.id}:${scriptId}`;
-    const consentRec = db.ragConsents?.[consentKey] || null;
+    const script = db.scripts.find(s => s.id === scriptId) || null;
+    const isE2ee = Boolean(script?.isE2ee || script?.encrypted);
+    const consentState = getEffectiveAiConsent(user.id, scriptId, { isE2ee });
     const emb = getEmbeddingConfig();
     const llm = getLlmStatus();
     sendJson(res, 200, {
@@ -100,8 +159,9 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
         persistence: getRagPersistenceRuntimeStatus(),
         modes: ['bm25', 'dense', 'hybrid'],
         embedding: emb,
-        consent_granted: Boolean(consentRec?.granted),
-        consent_updated_at: consentRec?.updated_at || null,
+        consent_granted: consentState.granted,
+        consent_source: consentState.source,
+        consent_updated_at: consentState.updated_at || null,
       },
       llm,
       embeddings: emb,
@@ -121,8 +181,16 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
     const scriptId = ragConsentMatch[1];
     const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
     if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
-    const rec = db.ragConsents?.[`${user.id}:${scriptId}`] || null;
-    sendJson(res, 200, { script_id: scriptId, granted: Boolean(rec?.granted), updated_at: rec?.updated_at || null });
+    const script = db.scripts.find(s => s.id === scriptId) || null;
+    const isE2ee = Boolean(script?.isE2ee || script?.encrypted);
+    const eff = getEffectiveAiConsent(user.id, scriptId, { isE2ee });
+    sendJson(res, 200, {
+      script_id: scriptId,
+      granted: eff.granted,
+      source: eff.source,
+      scope: eff.scope,
+      updated_at: eff.updated_at || null,
+    });
     return true;
   }
 
@@ -186,7 +254,7 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
     if (!screenplay) { sendJson(res, 404, { error: 'Screenplay not found' }); return true; }
     const script = db.scripts.find(s => s.id === scriptId) || null;
     const isE2ee = Boolean(script?.isE2ee || script?.encrypted);
-    const serverConsent = Boolean(db.ragConsents?.[`${user.id}:${scriptId}`]?.granted);
+    const serverConsent = getEffectiveAiConsent(user.id, scriptId, { isE2ee }).granted;
     const result = await indexScreenplayForRag({
       scriptId,
       ownerId: user.id,
@@ -229,7 +297,7 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
     const script = db.scripts.find(s => s.id === scriptId) || null;
     const isE2ee = Boolean(script?.isE2ee || script?.encrypted);
     // Authoritative server-side consent: NEVER trust client-supplied aiConsentGranted.
-    const serverConsent = Boolean(db.ragConsents?.[`${user.id}:${scriptId}`]?.granted);
+    const serverConsent = getEffectiveAiConsent(user.id, scriptId, { isE2ee }).granted;
     const effectiveMode = (!serverConsent && !isE2ee && mode !== 'bm25') ? 'bm25' : mode;
     const analysis = intelligenceService.analyzeIntelligence(scriptId);
     const result = await queryScreenplayRag({
@@ -286,7 +354,7 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
     const type = body.type === 'synopsis' ? 'synopsis' : 'logline';
     const script = db.scripts.find(s => s.id === scriptId) || null;
     const isE2ee = Boolean(script?.isE2ee || script?.encrypted);
-    const consentGranted = Boolean(db.ragConsents?.[`${user.id}:${scriptId}`]?.granted);
+    const consentGranted = getEffectiveAiConsent(user.id, scriptId, { isE2ee }).granted;
     const result = await generateAiBrief({
       scriptId,
       userId: user.id,
@@ -321,7 +389,7 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
     const body = await readBody(req);
     const script = db.scripts.find(s => s.id === scriptId) || null;
     const isE2ee = Boolean(script?.isE2ee || script?.encrypted);
-    const consentGranted = Boolean(db.ragConsents?.[`${user.id}:${scriptId}`]?.granted);
+    const consentGranted = getEffectiveAiConsent(user.id, scriptId, { isE2ee }).granted;
     const result = await generateModuleInsight({
       scriptId,
       userId: user.id,

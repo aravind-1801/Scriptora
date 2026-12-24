@@ -95,7 +95,9 @@ function buildEmptyDbState() {
     proposals: {},
     officialRevisions: {},
     proposalOpLog: {},
-    revisionTrashByUser: {}
+    revisionTrashByUser: {},
+    ragConsents: {},
+    aiAccountConsents: {}
   };
 }
 
@@ -732,6 +734,18 @@ export async function hydrateCloudDb({ force = false } = {}) {
           if (typeof exp === 'number' && exp > nowSec) {
             db.revokedTokens[jti] = exp;
           }
+        }
+      }
+
+      if (!db.ragConsents) db.ragConsents = {};
+      if (!db.aiAccountConsents) db.aiAccountConsents = {};
+      for (const item of shards.rag_consent || []) {
+        const rec = item.data;
+        if (!rec || !rec.user_id) continue;
+        if (rec.scope === 'account_non_e2ee' || rec.script_id === '*') {
+          db.aiAccountConsents[rec.user_id] = rec;
+        } else if (rec.script_id) {
+          db.ragConsents[`${rec.user_id}:${rec.script_id}`] = rec;
         }
       }
 

@@ -8,6 +8,7 @@ import { exportWorkspaceBackupPayload, validateWorkspaceBackup, restoreWorkspace
 import { showToast } from '../components/toast.js';
 import { openModal, closeModal } from '../utils/popupPosition.js';
 import { applyTheme, normalizeAppearance } from '../services/theme.js';
+import { getAccountAiConsent, revokeAccountAiConsent } from '../services/intelligenceRagClient.js';
 import {
   signInWithGoogleFirebase,
   sendFirebasePhoneOtp,
@@ -897,6 +898,15 @@ export function renderProfileScreen(fromParam = null, scriptParam = null) {
               </div>
               <input type="checkbox" id="cfg-priv-encrypt" ${settings.privacy?.encryption !== false ? 'checked' : ''} class="w-4 h-4 accent-blue-600 cursor-pointer">
             </div>
+            <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 border border-slate-100">
+              <div class="flex flex-col pr-2 min-w-0">
+                <span class="text-xs font-semibold text-slate-800">AI Data Processing (Groq &amp; Gemini)</span>
+                <span class="text-[11px] text-slate-500" id="priv-ai-consent-status">${isLocalMode() ? 'Local Workspace (no cloud AI)' : 'Checking status...'}</span>
+              </div>
+              <button type="button" id="btn-revoke-account-ai-consent" class="hidden px-2.5 py-1 rounded-lg border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors">
+                Revoke
+              </button>
+            </div>
             <div class="pt-2 flex flex-col gap-2 border-t border-slate-100">
               <button type="button" id="btn-export-portfolio-data" class="w-full py-2.5 px-3 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-semibold flex items-center justify-center gap-1.5 border border-blue-200 transition-all cursor-pointer">
                 <span class="material-symbols-outlined text-[17px]">download</span>
@@ -1263,7 +1273,38 @@ export function attachProfileEvents(navigate, fromParam = null, scriptParam = nu
     };
   }
 
-  // 6. Save Privacy & Export Data
+  // 6. Save Privacy & Export Data + Account-level AI Authorization Revocation
+  const aiStatusEl = document.getElementById('priv-ai-consent-status');
+  const revokeAiBtn = document.getElementById('btn-revoke-account-ai-consent');
+  if (aiStatusEl && !isLocalMode()) {
+    getAccountAiConsent()
+      .then(c => {
+        const granted = Boolean(c?.granted);
+        aiStatusEl.textContent = granted ? 'Authorized for non-E2EE cloud screenplays' : (c?.status === 'revoked' ? 'Revoked · external AI blocked' : 'Not granted yet');
+        if (revokeAiBtn) revokeAiBtn.classList.toggle('hidden', !granted);
+      })
+      .catch(() => {
+        aiStatusEl.textContent = 'Status unavailable';
+      });
+  }
+  if (revokeAiBtn) {
+    revokeAiBtn.onclick = async () => {
+      revokeAiBtn.disabled = true;
+      revokeAiBtn.textContent = 'Revoking...';
+      try {
+        await revokeAccountAiConsent();
+        if (aiStatusEl) aiStatusEl.textContent = 'Revoked · external AI blocked';
+        revokeAiBtn.classList.add('hidden');
+        showToast('AI data-processing authorization revoked');
+      } catch (_) {
+        showToast('Could not revoke AI authorization right now', 'error');
+      } finally {
+        revokeAiBtn.disabled = false;
+        revokeAiBtn.textContent = 'Revoke';
+      }
+    };
+  }
+
   const savePrivacyBtn = document.getElementById('btn-save-cfg-privacy');
   if (savePrivacyBtn) {
     savePrivacyBtn.onclick = () => {

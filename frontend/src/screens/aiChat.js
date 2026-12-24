@@ -6,6 +6,7 @@ import { isLocalMode } from '../services/dataMode.js';
 import * as localRepo from '../services/localRepository.js';
 import { promptAIConsentForEncryptedScript } from '../services/crypto.js';
 import { sendAiChatMessage, deleteAiConversation } from '../services/aiChatClient.js';
+import { ensureUnifiedAiConsent } from '../services/intelligenceRagClient.js';
 
 // AI Chat Screen (Universal Natural-Language Assistant)
 // Full-screen conversational interaction anchored immediately above bottom navigation
@@ -233,6 +234,24 @@ export function attachAiChatEvents(navigate) {
           : 'Local-only mode: Select a screenplay to run deterministic local checks, or sign in to a cloud workspace for external AI reasoning.';
       } else {
         try {
+          if (activeScriptId) {
+            const activeSc = store.state.scripts?.find(s => s.id === activeScriptId) || null;
+            const consent = await ensureUnifiedAiConsent({
+              scriptId: activeScriptId,
+              scriptTitle: activeSc?.title || 'this screenplay',
+              isE2ee: Boolean(activeSc?.isE2ee || activeSc?.encrypted),
+            });
+            if (!consent.granted) {
+              thinkingEl.remove();
+              appendMessage(
+                'assistant',
+                consent.cancelled
+                  ? 'AI authorization cancelled. No screenplay content was sent to an external provider.'
+                  : 'Could not verify AI authorization right now. Please try again.'
+              );
+              return;
+            }
+          }
           const convKey = api.getUserStorageKey('active_ai_conversation_id');
           const activeConvId = localStorage.getItem(convKey) || null;
           const orch = await sendAiChatMessage({ message: q, scriptId: activeScriptId, conversationId: activeConvId });

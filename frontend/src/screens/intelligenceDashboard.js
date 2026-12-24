@@ -6,7 +6,7 @@ import { showToast } from '../components/toast.js';
 import { openModal, closeModal } from '../utils/popupPosition.js';
 import { resolveScreenplaySync, resolveAnalysisSync } from '../utils/intelligenceClient.js';
 import { sendAiChatMessage, getCanonicalAuthToken } from '../services/aiChatClient.js';
-import { getRagConsent, setRagConsent } from '../services/intelligenceRagClient.js';
+import { ensureUnifiedAiConsent } from '../services/intelligenceRagClient.js';
 import { isLocalMode } from '../services/dataMode.js';
 
 function formatVectorBadge(statusObj) {
@@ -383,27 +383,19 @@ export function attachIntelligenceDashboardEvents(navigate) {
 
     try {
       const token = getCanonicalAuthToken();
-      let granted = false;
-      try {
-        const c = await getRagConsent(scriptId, token);
-        granted = Boolean(c?.granted);
-      } catch (_) {}
-
-      if (!granted) {
-        const approved = await promptBriefConsentModal(activeScript?.title || 'this screenplay');
-        if (!approved) {
-          aiBody.textContent = hasSavedBrief
-            ? savedLocalText
-            : 'AI generation cancelled. No screenplay content was sent to an external provider.';
-          return;
-        }
-        const saved = await setRagConsent(scriptId, true, token);
-        if (!saved?.granted) {
-          aiBody.textContent = hasSavedBrief
-            ? savedLocalText
-            : 'Could not save AI consent. No screenplay content was sent.';
-          return;
-        }
+      const consent = await ensureUnifiedAiConsent({
+        scriptId,
+        scriptTitle: activeScript?.title || 'this screenplay',
+        isE2ee: Boolean(activeScript?.isE2ee || activeScript?.encrypted),
+        token,
+      });
+      if (!consent.granted) {
+        aiBody.textContent = hasSavedBrief
+          ? savedLocalText
+          : (consent.cancelled
+              ? 'AI authorization cancelled. No screenplay content was sent to an external provider.'
+              : 'Could not verify AI authorization. No screenplay content was sent.');
+        return;
       }
 
       aiBody.textContent = regenerate ? 'Regenerating from full screenplay...' : 'Generating from full screenplay...';

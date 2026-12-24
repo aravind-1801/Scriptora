@@ -148,8 +148,8 @@ await test('4. attachIndividualAnalysisEvents declares availableChars, wires con
   const ia = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');
   const fnBody = ia.slice(ia.indexOf('export function attachIndividualAnalysisEvents'));
   assert(fnBody.includes('const availableChars = getAvailableCharacters(screenplay, analysis);'), 'availableChars MUST be declared inside attachIndividualAnalysisEvents');
-  assert(fnBody.includes('getRagConsent(') && fnBody.includes('setRagConsent(') && fnBody.includes('revokeRagConsent('), 'Must wire full server-side consent lifecycle');
-  assert(fnBody.includes('promptModuleAiConsentModal'), 'Must prompt user before sending screenplay content');
+  assert(fnBody.includes('ensureUnifiedAiConsent(') && fnBody.includes('revokeRagConsent('), 'Must wire full server-side consent lifecycle');
+  assert(fnBody.includes('ensureUnifiedAiConsent('), 'Must prompt user before sending screenplay content');
   assert(fnBody.includes('insightRequestInFlight'), 'Must guard against duplicate concurrent AI requests');
   assert(fnBody.includes("document.getElementById('char-q-chart')"), 'Character selector must update visual 4-quarter chart');
 

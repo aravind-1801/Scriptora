@@ -11,7 +11,7 @@ import {
   resolveProductionExtractionSync
 } from '../utils/intelligenceClient.js';
 import { sendAiChatMessage } from '../services/aiChatClient.js';
-import { getRagConsent, setRagConsent, revokeRagConsent } from '../services/intelligenceRagClient.js';
+import { ensureUnifiedAiConsent, getAccountAiConsent, revokeAccountAiConsent, getRagConsent, revokeRagConsent } from '../services/intelligenceRagClient.js';
 import { computeImportToolbarState } from '../utils/importToolbarState.js';
 export { computeImportToolbarState };
 
@@ -1506,29 +1506,23 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
       insightOut.classList.remove('hidden');
 
       try {
-        // Check authoritative server-stored consent first
-        let granted = moduleConsentGranted;
-        try {
-          const c = await getRagConsent(scriptId, token);
-          granted = Boolean(c?.granted);
-          moduleConsentGranted = granted;
-        } catch (_) {}
-
-        if (!granted) {
-          const approved = await promptModuleAiConsentModal(script?.title || 'Screenplay');
-          if (!approved) {
-            insightOut.textContent = 'AI analysis cancelled. No screenplay content was sent to an external provider.';
-            paintConsentStatus('Consent Required Before Analysis', 'warn');
-            return;
-          }
-          const saved = await setRagConsent(scriptId, true, token);
-          if (!saved?.granted) {
-            insightOut.textContent = 'Could not save AI consent. No screenplay content was sent.';
-            return;
-          }
-          moduleConsentGranted = true;
-          paintConsentStatus('AI Consent Granted', 'ok');
+        // Check authoritative unified account-level consent (or per-screenplay for E2EE)
+        const isE2eeScript = Boolean(script?.isE2ee || script?.encrypted);
+        const consent = await ensureUnifiedAiConsent({
+          scriptId,
+          scriptTitle: script?.title || 'Screenplay',
+          isE2ee: isE2eeScript,
+          token,
+        });
+        if (!consent.granted) {
+          insightOut.textContent = consent.cancelled
+            ? 'AI analysis cancelled. No screenplay content was sent to an external provider.'
+            : 'Could not save AI authorization. No screenplay content was sent.';
+          paintConsentStatus('Authorization Required', 'warn');
+          return;
         }
+        moduleConsentGranted = true;
+        paintConsentStatus('AI Authorization Active', 'ok');
 
         insightOut.textContent = 'Analyzing screenplay scenes...';
         const res = await api.fetchModuleInsight(scriptId, key);

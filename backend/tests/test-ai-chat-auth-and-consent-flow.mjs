@@ -34,7 +34,7 @@ test('2. Main AI Chatbot no longer returns early in Local Workspace mode and lab
 
 test('3. Intelligence Dashboard wires shared consent dialog, preserves saved briefs on regen failure, and labels fallbacks', () => {
   const dash = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceDashboard.js'), 'utf8');
-  assert(dash.includes('getRagConsent(scriptId, token)') && dash.includes('setRagConsent(scriptId, true, token)'), 'Dashboard briefs must enforce shared server-side consent');
+  assert(dash.includes('ensureUnifiedAiConsent('), 'Dashboard briefs must enforce unified server-side consent');
   assert(dash.includes('promptBriefConsentModal'), 'Dashboard briefs must prompt consent before sending screenplay');
   assert(dash.includes('briefRequestInFlight'), 'Dashboard briefs must prevent duplicate requests');
   assert(dash.includes('Local-only Answer') && dash.includes('Deterministic Fact'), 'Dashboard Q&A must label local/deterministic fallback honestly');

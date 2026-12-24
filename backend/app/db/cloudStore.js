@@ -332,7 +332,8 @@ export async function loadAllShards() {
     storyboards: [],
     notifications: [],
     userkeys: [],
-    revoked: []
+    revoked: [],
+    rag_consent: []
   };
 
   if (mode === 'memory') return result;
@@ -369,7 +370,7 @@ export async function loadAllShards() {
 
   if (mode === 'supabase-storage') {
     const prefix = getDbPrefix();
-    const kinds = ['users', 'identities', 'sessions', 'scripts', 'storyboards', 'notifications', 'userkeys', 'revoked'];
+    const kinds = ['users', 'identities', 'sessions', 'scripts', 'storyboards', 'notifications', 'userkeys', 'revoked', 'rag_consent'];
     const listings = await Promise.all(kinds.map(k => listSupabaseFolder(`${prefix}/${k}`)));
 
     const fetchPromises = [];
@@ -400,7 +401,7 @@ export async function cleanupPrefixForTests(prefix) {
     return;
   }
   if (mode === 'supabase-storage') {
-    const kinds = ['users', 'identities', 'sessions', 'scripts', 'storyboards', 'notifications', 'userkeys', 'revoked'];
+    const kinds = ['users', 'identities', 'sessions', 'scripts', 'storyboards', 'notifications', 'userkeys', 'revoked', 'rag_consent'];
     const listings = await Promise.all(kinds.map(k => listSupabaseFolder(`${prefix}/${k}`)));
     const allPaths = listings.flat();
     if (allPaths.length > 0) {

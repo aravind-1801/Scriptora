@@ -82,14 +82,21 @@ export const server = http.createServer(async (req, res) => {
           rag: {
             enabled: true,
             embeddingConfigured: getEmbeddingConfig().externalConfigured,
+            embeddingLiveVerified: getEmbeddingConfig().live_verified,
+            embeddingProvider: getEmbeddingConfig().provider,
+            embeddingModel: getEmbeddingConfig().model,
+            embeddingLastError: getEmbeddingConfig().last_live_error,
             embeddingProductionSemantic: getEmbeddingConfig().live_verified,
+            semanticAvailable: Boolean(getEmbeddingConfig().externalConfigured),
             persistentStore: durableCheck.ok ? mode : 'memory',
             lastWriteVerified: getRagPersistenceRuntimeStatus().last_write_verified,
           },
           llmConfigured: getLlmStatus().available,
           llmLiveVerified: getLlmStatus().live_verified,
+          llmLastVerifiedAt: getLlmStatus().last_live_verified_at,
           llmProvider: getLlmStatus().provider,
-          llmLastError: getLlmStatus().last_live_error
+          llmLastError: getLlmStatus().last_live_error,
+          consentPersistenceReady: Boolean(durableCheck.ok)
         }
       });
     }
