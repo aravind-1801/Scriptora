@@ -100,6 +100,15 @@ export function revokeAccountAiConsent(token = null) {
   });
 }
 
+export function escapeHtmlSafe(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function showUnifiedAiConsentModal({ scriptTitle = 'your cloud screenplays', isE2ee = false } = {}) {
   return new Promise((resolve) => {
     const existing = document.getElementById('unified-ai-consent-modal');
@@ -107,28 +116,65 @@ function showUnifiedAiConsentModal({ scriptTitle = 'your cloud screenplays', isE
     const wrap = document.createElement('div');
     wrap.id = 'unified-ai-consent-modal';
     wrap.className = 'scriptora-modal-overlay fixed inset-0 z-[120] bg-slate-900/50 backdrop-blur-xs flex';
-    const desc = isE2ee
-      ? `This screenplay (<strong>${scriptTitle}</strong>) uses end-to-end encryption. Allowing external AI processing sends relevant decrypted passages to <strong>Groq</strong> (LLM reasoning) and <strong>Google Gemini</strong> (semantic embeddings) for this screenplay only.`
-      : `To power AI Chat, RAG retrieval, screenplay insights, Logline, and Synopsis across your non-E2EE cloud screenplays, SCRIPTORA sends relevant screenplay text and prompts to <strong>Groq</strong> (LLM reasoning) and <strong>Google Gemini</strong> (semantic embeddings).`;
-    wrap.innerHTML = `
-      <div class="scriptora-modal-card w-full max-w-sm bg-white rounded-2xl p-5 flex flex-col gap-3 shadow-xl border border-slate-200">
-        <div class="flex items-center gap-2 text-slate-900">
-          <span class="material-symbols-outlined text-blue-600 text-[20px]">verified_user</span>
-          <h3 class="font-heading font-bold text-sm">${isE2ee ? 'E2EE Screenplay AI Authorization' : 'AI Data Processing Authorization'}</h3>
-        </div>
-        <p class="text-xs text-slate-600 leading-relaxed">${desc}</p>
-        <p class="text-[11px] text-slate-500 leading-relaxed">
-          ${isE2ee ? 'Plaintext E2EE chunks are never persisted to cloud storage.' : 'You only need to accept once per account. '}You can review or revoke authorization anytime in <strong>Profile → Privacy &amp; Data</strong>.
-        </p>
-        <div class="flex items-center justify-end gap-2 pt-1">
-          <button id="btn-unified-consent-cancel" type="button" class="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">Cancel</button>
-          <button id="btn-unified-consent-accept" type="button" class="px-3.5 py-1.5 rounded-lg bg-blue-600 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer">Accept</button>
-        </div>
-      </div>`;
+
+    const card = document.createElement('div');
+    card.className = 'scriptora-modal-card w-full max-w-sm bg-white rounded-2xl p-5 flex flex-col gap-3 shadow-xl border border-slate-200';
+
+    const header = document.createElement('div');
+    header.className = 'flex items-center gap-2 text-slate-900';
+    const icon = document.createElement('span');
+    icon.className = 'material-symbols-outlined text-blue-600 text-[20px]';
+    icon.textContent = 'verified_user';
+    const heading = document.createElement('h3');
+    heading.className = 'font-heading font-bold text-sm';
+    heading.textContent = isE2ee ? 'E2EE Screenplay AI Authorization' : 'AI Data Processing Authorization';
+    header.append(icon, heading);
+
+    const descP = document.createElement('p');
+    descP.className = 'text-xs text-slate-600 leading-relaxed';
+    if (isE2ee) {
+      descP.append('This screenplay (');
+      const strongTitle = document.createElement('strong');
+      strongTitle.textContent = String(scriptTitle || 'this screenplay');
+      descP.append(strongTitle, ') uses end-to-end encryption. Allowing external AI processing sends relevant decrypted passages to ');
+    } else {
+      descP.append('To power AI Chat, RAG retrieval, screenplay insights, Logline, and Synopsis across your non-E2EE cloud screenplays, SCRIPTORA sends relevant screenplay text and prompts to ');
+    }
+    const sGroq = document.createElement('strong');
+    sGroq.textContent = 'Groq';
+    const sGemini = document.createElement('strong');
+    sGemini.textContent = 'Google Gemini';
+    descP.append(sGroq, ' (LLM reasoning) and ', sGemini, isE2ee ? ' (semantic embeddings) for this screenplay only.' : ' (semantic embeddings).');
+
+    const noteP = document.createElement('p');
+    noteP.className = 'text-[11px] text-slate-500 leading-relaxed';
+    noteP.append(isE2ee ? 'Plaintext E2EE chunks are never persisted to cloud storage. ' : 'You only need to accept once per account. ');
+    noteP.append('You can review or revoke authorization anytime in ');
+    const sProfile = document.createElement('strong');
+    sProfile.textContent = 'Profile → Privacy & Data';
+    noteP.append(sProfile, '.');
+
+    const actions = document.createElement('div');
+    actions.className = 'flex items-center justify-end gap-2 pt-1';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.id = 'btn-unified-consent-cancel';
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer';
+    cancelBtn.textContent = 'Cancel';
+    const acceptBtn = document.createElement('button');
+    acceptBtn.id = 'btn-unified-consent-accept';
+    acceptBtn.type = 'button';
+    acceptBtn.className = 'px-3.5 py-1.5 rounded-lg bg-blue-600 text-xs font-semibold text-white hover:bg-blue-700 cursor-pointer';
+    acceptBtn.textContent = 'Accept';
+    actions.append(cancelBtn, acceptBtn);
+
+    card.append(header, descP, noteP, actions);
+    wrap.appendChild(card);
     document.body.appendChild(wrap);
+
     const done = (v) => { wrap.remove(); resolve(v); };
-    wrap.querySelector('#btn-unified-consent-cancel').onclick = () => done(false);
-    wrap.querySelector('#btn-unified-consent-accept').onclick = () => done(true);
+    cancelBtn.onclick = () => done(false);
+    acceptBtn.onclick = () => done(true);
     wrap.addEventListener('click', (e) => { if (e.target === wrap) done(false); });
   });
 }

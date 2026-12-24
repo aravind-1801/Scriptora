@@ -1393,6 +1393,20 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
       ans = `Local-only Answer (deterministic — external AI requires cloud & consent):\n\n${localAns}`;
     } else {
       try {
+        if (scriptId) {
+          const consent = await ensureUnifiedAiConsent({
+            scriptId,
+            scriptTitle: script?.title || 'this screenplay',
+            isE2ee: Boolean(script?.isE2ee || script?.encrypted),
+            token: getAuthTokenSafe(),
+          });
+          if (!consent.granted) {
+            answerBox.textContent = consent.cancelled
+              ? 'AI authorization cancelled. No screenplay content was sent to an external provider.'
+              : 'Could not verify AI authorization. No screenplay content was sent.';
+            return;
+          }
+        }
         const activeConvId = localStorage.getItem(moduleConvKey) || null;
         const categoryMap = {
           character: 'character_arc',

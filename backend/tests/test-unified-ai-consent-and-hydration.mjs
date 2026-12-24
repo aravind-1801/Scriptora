@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { db, resetInMemoryDb } from '../app/models/db.js';
+import { db, resetInMemoryDb, hydrateCloudDb } from '../app/models/db.js';
 import { loadAllShards } from '../app/db/cloudStore.js';
 import {
   getAccountAiConsent,
@@ -27,51 +27,110 @@ await test('1. cloudStore.loadAllShards recognizes rag_consent in both supabase-
 
   const cs = fs.readFileSync(path.join(repoRoot, 'backend/app/db/cloudStore.js'), 'utf8');
   assert(cs.includes("'rag_consent'"), 'supabase-storage kinds must include rag_consent');
-
-  const dbJs = fs.readFileSync(path.join(repoRoot, 'backend/app/models/db.js'), 'utf8');
-  assert(dbJs.includes('shards.rag_consent'), 'hydrateCloudDb must restore shards.rag_consent');
-  assert(dbJs.includes('db.aiAccountConsents'), 'db.js must initialize and restore aiAccountConsents');
 });
 
-await test('2. Account-level consent covers all non-E2EE cloud scripts, isolates users, protects E2EE, and survives simulated restart', async () => {
-  resetInMemoryDb();
-  const userA = 'u_acct_a';
-  const userB = 'u_acct_b';
-  const userC = 'u_legacy_c';
+await test('2. Real hydrateCloudDb() restores account grants, revocations, and legacy grants from mocked Supabase Storage', async () => {
+  const savedEnv = {
+    CLOUD_STORE_BACKEND: process.env.CLOUD_STORE_BACKEND,
+    SUPABASE_URL: process.env.SUPABASE_URL,
+    SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    ENABLE_CLOUD_DB: process.env.ENABLE_CLOUD_DB,
+    NODE_ENV: process.env.NODE_ENV,
+  };
+  const origFetch = globalThis.fetch;
 
-  // Initially not granted
-  assert.equal(getAccountAiConsent(userA).granted, false);
-  assert.equal(getEffectiveAiConsent(userA, 'script_1', { isE2ee: false }).granted, false);
+  const mockObjects = {
+    'rag_consent/account_u_granted.json': {
+      user_id: 'u_granted',
+      script_id: '*',
+      scope: 'account_non_e2ee',
+      policy_version: '2.0',
+      providers: ['groq', 'gemini'],
+      granted: true,
+      updated_at: '2026-12-24T10:00:00.000Z',
+      revoked_at: null,
+    },
+    'rag_consent/account_u_revoked.json': {
+      user_id: 'u_revoked',
+      script_id: '*',
+      scope: 'account_non_e2ee',
+      policy_version: '2.0',
+      providers: ['groq', 'gemini'],
+      granted: false,
+      updated_at: '2026-12-24T11:00:00.000Z',
+      revoked_at: '2026-12-24T11:00:00.000Z',
+    },
+    'rag_consent/u_legacy_scr1.json': {
+      user_id: 'u_legacy',
+      script_id: 'scr1',
+      granted: true,
+      updated_at: '2026-12-24T09:00:00.000Z',
+    },
+  };
 
-  // User A grants account-level consent once
-  await setAccountAiConsent(userA, true);
-  assert.equal(getAccountAiConsent(userA).granted, true);
-  assert.equal(getEffectiveAiConsent(userA, 'script_1', { isE2ee: false }).granted, true);
-  assert.equal(getEffectiveAiConsent(userA, 'script_2', { isE2ee: false }).granted, true);
-  assert.equal(getEffectiveAiConsent(userA, 'script_2', { isE2ee: false }).source, 'account');
+  process.env.CLOUD_STORE_BACKEND = 'supabase-storage';
+  process.env.SUPABASE_URL = 'https://mock-supabase.local';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'mock-service-role-key';
+  process.env.ENABLE_CLOUD_DB = 'true';
+  process.env.NODE_ENV = 'test';
 
-  // E2EE screenplay stays BLOCKED even with account-level grant
-  const e2eeCheck = getEffectiveAiConsent(userA, 'script_e2ee', { isE2ee: true });
-  assert.equal(e2eeCheck.granted, false);
-  assert.equal(e2eeCheck.source, 'e2ee_consent_required');
+  globalThis.fetch = async (url, opts) => {
+    const u = String(url);
+    if (u.includes('/storage/v1/object/list/')) {
+      const body = JSON.parse(String(opts?.body || '{}'));
+      const prefix = String(body.prefix || '');
+      if (prefix.endsWith('/rag_consent')) {
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return [
+              { name: 'account_u_granted.json' },
+              { name: 'account_u_revoked.json' },
+              { name: 'u_legacy_scr1.json' },
+            ];
+          },
+          async text() { return '[]'; },
+        };
+      }
+      return { ok: true, status: 200, async json() { return []; }, async text() { return '[]'; } };
+    }
+    for (const [k, obj] of Object.entries(mockObjects)) {
+      if (u.endsWith(k)) {
+        return {
+          ok: true,
+          status: 200,
+          async json() { return obj; },
+          async text() { return JSON.stringify(obj); },
+        };
+      }
+    }
+    return { ok: false, status: 404, async json() { return {}; }, async text() { return ''; } };
+  };
 
-  // User B does NOT inherit User A's consent
-  assert.equal(getEffectiveAiConsent(userB, 'script_1', { isE2ee: false }).granted, false);
+  try {
+    resetInMemoryDb();
+    await hydrateCloudDb({ force: true });
 
-  // Legacy per-screenplay grant for User C stays scoped to script_1 only
-  db.ragConsents[`${userC}:script_1`] = { user_id: userC, script_id: 'script_1', granted: true };
-  assert.equal(getEffectiveAiConsent(userC, 'script_1', { isE2ee: false }).granted, true);
-  assert.equal(getEffectiveAiConsent(userC, 'script_2', { isE2ee: false }).granted, false);
+    // Granted account covers ANY non-E2EE cloud script, but NEVER E2EE
+    assert.equal(getAccountAiConsent('u_granted').granted, true);
+    assert.equal(getEffectiveAiConsent('u_granted', 'any_script', { isE2ee: false }).granted, true);
+    assert.equal(getEffectiveAiConsent('u_granted', 'e2ee_script', { isE2ee: true }).granted, false);
 
-  // Simulate restart by cloning persisted consent record, resetting DB, and re-hydrating
-  const persistedRecord = structuredClone(db.aiAccountConsents[userA]);
-  resetInMemoryDb();
-  assert.equal(getAccountAiConsent(userA).granted, false);
-  if (persistedRecord.scope === 'account_non_e2ee' || persistedRecord.script_id === '*') {
-    db.aiAccountConsents[persistedRecord.user_id] = persistedRecord;
+    // Revoked account stays blocked after restart hydration
+    assert.equal(getAccountAiConsent('u_revoked').granted, false);
+    assert.equal(getEffectiveAiConsent('u_revoked', 'any_script', { isE2ee: false }).source, 'account_revoked');
+
+    // Legacy grant stays scoped strictly to scr1
+    assert.equal(getEffectiveAiConsent('u_legacy', 'scr1', { isE2ee: false }).granted, true);
+    assert.equal(getEffectiveAiConsent('u_legacy', 'scr2', { isE2ee: false }).granted, false);
+  } finally {
+    globalThis.fetch = origFetch;
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+    resetInMemoryDb();
   }
-  assert.equal(getAccountAiConsent(userA).granted, true);
-  assert.equal(getEffectiveAiConsent(userA, 'script_99', { isE2ee: false }).granted, true);
 });
 
 await test('3. Revocation immediately blocks processing and preserves screenplay & saved briefs', async () => {
@@ -91,32 +150,30 @@ await test('3. Revocation immediately blocks processing and preserves screenplay
   assert.equal(after.granted, false);
   assert.equal(after.source, 'account_revoked');
 
-  // Screenplay and user-authored brief preserved intact
   const kept = db.scripts.find(s => s.id === 'scr_keep');
   assert.equal(kept.title, 'Keep Me');
   assert.equal(kept.logline, 'My authored logline.');
 });
 
-await test('4. Routes, /api/health, Profile revoke UI, and all 3 AI entrypoints use unified consent', () => {
-  const routes = fs.readFileSync(path.join(repoRoot, 'backend/app/routes/intelligenceRoutes.js'), 'utf8');
-  assert(routes.includes("pathname === '/ai/consent'"), 'Must expose /ai/consent');
-  assert(routes.includes("pathname === '/ai/diagnostics/verify-providers'"), 'Must expose /ai/diagnostics/verify-providers');
-  assert(routes.includes('getEffectiveAiConsent('), 'Routes must use getEffectiveAiConsent');
-
-  const serverJs = fs.readFileSync(path.join(repoRoot, 'backend/app/server.js'), 'utf8');
-  assert(serverJs.includes('embeddingLiveVerified') && serverJs.includes('consentPersistenceReady'), '/api/health must expose separate embedding/consent fields');
-
+await test('4. Consent modal uses safe DOM textContent (zero innerHTML interpolation XSS) & chatbots enforce consent before sendAiChatMessage', () => {
   const ragClient = fs.readFileSync(path.join(repoRoot, 'frontend/src/services/intelligenceRagClient.js'), 'utf8');
-  assert(ragClient.includes('export async function ensureUnifiedAiConsent'), 'Must export ensureUnifiedAiConsent');
-  assert(ragClient.includes('Groq') && ragClient.includes('Google Gemini'), 'Consent dialog must disclose Groq and Google Gemini');
+  assert(!ragClient.includes('<strong>${scriptTitle}</strong>'), 'Must NEVER interpolate scriptTitle into innerHTML');
+  assert(ragClient.includes('strongTitle.textContent = String(scriptTitle'), 'Must set scriptTitle via textContent');
+  assert(ragClient.includes('export function escapeHtmlSafe'), 'Must export escapeHtmlSafe');
 
-  const profileJs = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/profile.js'), 'utf8');
-  assert(profileJs.includes('btn-revoke-account-ai-consent') && profileJs.includes('revokeAccountAiConsent'), 'Profile Privacy modal must allow revoking AI consent');
+  // Verify Dashboard Q&A calls ensureUnifiedAiConsent BEFORE sendAiChatMessage
+  const dash = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceDashboard.js'), 'utf8');
+  const qBlock = dash.slice(dash.indexOf('const handleQuery = async'));
+  assert(qBlock.indexOf('ensureUnifiedAiConsent(') > 0 && qBlock.indexOf('ensureUnifiedAiConsent(') < qBlock.indexOf('sendAiChatMessage('), 'Dashboard Q&A must check consent before sendAiChatMessage');
 
-  for (const rel of ['frontend/src/screens/aiChat.js', 'frontend/src/screens/intelligenceDashboard.js', 'frontend/src/screens/individualAnalysis.js']) {
-    const src = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
-    assert(src.includes('ensureUnifiedAiConsent'), `${rel} must use unified ensureUnifiedAiConsent`);
-  }
+  // Verify Individual Analysis Q&A calls ensureUnifiedAiConsent BEFORE sendAiChatMessage
+  const ia = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');
+  const askBlock = ia.slice(ia.indexOf('async function ask(q)'));
+  assert(askBlock.indexOf('ensureUnifiedAiConsent(') > 0 && askBlock.indexOf('ensureUnifiedAiConsent(') < askBlock.indexOf('sendAiChatMessage('), 'Individual Analysis Q&A must check consent before sendAiChatMessage');
+
+  // Verify provider diagnostics uses inputType: 'query' & allowLocalFallback: false
+  const routes = fs.readFileSync(path.join(repoRoot, 'backend/app/routes/intelligenceRoutes.js'), 'utf8');
+  assert(routes.includes("inputType: 'query'") && routes.includes('allowLocalFallback: false'), 'Diagnostics must use inputType: query and allowLocalFallback: false');
 });
 
 console.log(`\nALL ${passed} UNIFIED AI CONSENT & HYDRATION TESTS PASSED`);

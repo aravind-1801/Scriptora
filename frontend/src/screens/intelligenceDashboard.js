@@ -538,6 +538,23 @@ export function attachIntelligenceDashboardEvents(navigate) {
         answer = `Local-only Answer (deterministic — external AI requires cloud & consent):\n\n${localAns}`;
       } else {
         try {
+          if (scriptId) {
+            const activeSc = store.state.scripts?.find(s => s.id === scriptId) || null;
+            const consent = await ensureUnifiedAiConsent({
+              scriptId,
+              scriptTitle: activeSc?.title || 'this screenplay',
+              isE2ee: Boolean(activeSc?.isE2ee || activeSc?.encrypted),
+              token: getCanonicalAuthToken(),
+            });
+            if (!consent.granted) {
+              aiBody.classList.add('whitespace-pre-wrap');
+              aiBody.textContent = consent.cancelled
+                ? 'AI authorization cancelled. No screenplay content was sent to an external provider.'
+                : 'Could not verify AI authorization. No screenplay content was sent.';
+              queryInput.value = '';
+              return;
+            }
+          }
           const dashConvKey = api.getUserStorageKey(`ai_conv_${scriptId || 'global'}_dashboard`);
           const activeConvId = localStorage.getItem(dashConvKey) || null;
           const orch = await sendAiChatMessage({

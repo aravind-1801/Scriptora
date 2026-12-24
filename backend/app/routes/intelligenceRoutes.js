@@ -88,12 +88,21 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
         consentGranted: true,
         maxRetries: 0,
       }).catch(() => ({ available: false, reason: 'diagnostic_error' })),
-      embedTexts(['SCRIPTORA synthetic connectivity check'], { taskType: 'RETRIEVAL_QUERY' })
+      embedTexts(['SCRIPTORA synthetic connectivity check'], {
+        inputType: 'query',
+        allowLocalFallback: false,
+        maxRetries: 0,
+      })
         .then(res => {
           const vec = res?.vectors?.[0] || [];
-          return { available: Array.isArray(vec) && vec.length > 0 && Boolean(res?.is_production_semantic), dims: Array.isArray(vec) ? vec.length : 0 };
+          const expectedDims = getEmbeddingConfig().dimensions;
+          return {
+            available: Array.isArray(vec) && vec.length === expectedDims && Boolean(res?.is_production_semantic),
+            dims: Array.isArray(vec) ? vec.length : 0,
+            is_production_semantic: Boolean(res?.is_production_semantic),
+          };
         })
-        .catch(() => ({ available: false, dims: 0 })),
+        .catch(() => ({ available: false, dims: 0, is_production_semantic: false })),
     ]);
     sendJson(res, 200, {
       llm: {
