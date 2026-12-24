@@ -1297,7 +1297,8 @@ html:not(.dark) .scriptora-float-input {
 .scriptora-otp-box {
   height: 46px;
   text-align: center;
-  font-family: 'Courier Prime', monospace;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-variant-numeric: tabular-nums;
   font-size: 18px;
   font-weight: 700;
   border-radius: 12px;

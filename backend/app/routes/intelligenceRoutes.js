@@ -18,6 +18,8 @@ import {
   getUserConversation,
   deleteUserConversation,
   runAiOrchestrator,
+  generateAiBrief,
+  generateModuleInsight,
 } from '../services/rag/aiOrchestrator.js';
 import { sendJson, readBody, getAuthUser } from '../utils/http.js';
 
@@ -277,11 +279,57 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
   const intelBriefMatch = pathname.match(/^\/intelligence\/([a-zA-Z0-9_-]+)\/brief$/);
   if (intelBriefMatch && method === 'POST') {
     const user = await getAuthUser(req, true);
-    const access = authService.checkScriptAccess(user, intelBriefMatch[1], 'Viewer');
+    const scriptId = intelBriefMatch[1];
+    const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
     if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
     const body = await readBody(req);
     const type = body.type === 'synopsis' ? 'synopsis' : 'logline';
-    sendJson(res, 200, intelligenceService.generateDeterministicBrief(intelBriefMatch[1], type));
+    const script = db.scripts.find(s => s.id === scriptId) || null;
+    const isE2ee = Boolean(script?.isE2ee || script?.encrypted);
+    const consentGranted = Boolean(db.ragConsents?.[`${user.id}:${scriptId}`]?.granted);
+    const result = await generateAiBrief({
+      scriptId,
+      userId: user.id,
+      type,
+      isE2ee,
+      consentGranted,
+      regenerate: Boolean(body.regenerate),
+    });
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  if (intelBriefMatch && method === 'PUT') {
+    const user = await getAuthUser(req, true);
+    const scriptId = intelBriefMatch[1];
+    const access = authService.checkScriptAccess(user, scriptId, 'Editor');
+    if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
+    const body = await readBody(req);
+    const type = body.type === 'synopsis' ? 'synopsis' : 'logline';
+    const saved = intelligenceService.saveBrief(scriptId, type, body.text);
+    if (!saved) { sendJson(res, 404, { error: 'Screenplay not found' }); return true; }
+    sendJson(res, 200, saved);
+    return true;
+  }
+
+  const intelInsightMatch = pathname.match(/^\/intelligence\/([a-zA-Z0-9_-]+)\/module-insight$/);
+  if (intelInsightMatch && method === 'POST') {
+    const user = await getAuthUser(req, true);
+    const scriptId = intelInsightMatch[1];
+    const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+    if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
+    const body = await readBody(req);
+    const script = db.scripts.find(s => s.id === scriptId) || null;
+    const isE2ee = Boolean(script?.isE2ee || script?.encrypted);
+    const consentGranted = Boolean(db.ragConsents?.[`${user.id}:${scriptId}`]?.granted);
+    const result = await generateModuleInsight({
+      scriptId,
+      userId: user.id,
+      moduleKey: String(body.module || '').toLowerCase(),
+      isE2ee,
+      consentGranted,
+    });
+    sendJson(res, 200, result);
     return true;
   }
 

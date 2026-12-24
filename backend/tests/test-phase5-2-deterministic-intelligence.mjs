@@ -264,13 +264,19 @@ async function runTests() {
     }, ownerToken);
     assert(lintRes.status === 200 && lintRes.body.summary?.elementCount > 0 && Array.isArray(lintRes.body.diagnostics), 'POST /api/screenplay/:id/lint returns P2 diagnostics');
 
-    // Brief & Query endpoints
+    // Brief & Query endpoints (LLM+RAG when available, or honest unavailable message; never metadata template)
     const briefRes = await request(`/api/intelligence/${sid}/brief`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: { type: 'logline' }
     }, ownerToken);
-    assert(briefRes.status === 200 && briefRes.body.aiGenerated === false && briefRes.body.text.includes('4 scenes'), 'POST /api/intelligence/:id/brief returns deterministic factual summary');
+    assert(
+      briefRes.status === 200 &&
+      typeof briefRes.body.text === 'string' &&
+      briefRes.body.text.length > 0 &&
+      (briefRes.body.aiGenerated === true || briefRes.body.source === 'unavailable'),
+      'POST /api/intelligence/:id/brief returns AI brief or honest unavailable message (no metadata template)'
+    );
 
     const queryRes = await request('/api/intelligence/query', {
       method: 'POST',

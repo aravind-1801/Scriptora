@@ -297,23 +297,18 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       locationCounts.set(slugParts.location, (locationCounts.get(slugParts.location) || 0) + 1);
     }
 
-    // Continuity heading checks
+    // Continuity heading checks (do NOT penalize omitted DAY/NIGHT suffix)
     if (slugline && !slugParts.hasStandardPrefix) {
       continuityIssues.push({
         sceneNumber,
         sceneId,
+        category: 'location',
         code: 'UNSPECIFIED_INT_EXT',
         severity: 'WARNING',
-        message: `Scene ${sceneNumber} heading "${slugline}" lacks standard INT./EXT. prefix.`
-      });
-    }
-    if (slugline && slugParts.timeOfDay === 'UNSPECIFIED') {
-      continuityIssues.push({
-        sceneNumber,
-        sceneId,
-        code: 'MISSING_TIME_OF_DAY',
-        severity: 'INFO',
-        message: `Scene ${sceneNumber} heading "${slugline}" has no explicit time-of-day indicator.`
+        evidence: slugline,
+        message: `Scene ${sceneNumber} heading "${slugline}" lacks a standard INT. or EXT. prefix.`,
+        whyItMatters: 'Crew and readers rely on INT./EXT. to tell whether a scene shoots indoors or outdoors.',
+        suggestedFix: `Add INT. or EXT. at the start of "${slugline}".`
       });
     }
     if (
@@ -326,9 +321,13 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       continuityIssues.push({
         sceneNumber,
         sceneId,
+        category: 'time',
         code: 'SAME_LOCATION_TIME_JUMP',
         severity: 'INFO',
-        message: `Scene ${sceneNumber} stays at ${slugParts.location} while jumping directly from ${prevTodBucket} to ${slugParts.todBucket}.`
+        evidence: `${prevLoc}: ${prevTodBucket} → ${slugParts.todBucket}`,
+        message: `Scene ${sceneNumber} stays at ${slugParts.location} while jumping directly from ${prevTodBucket} to ${slugParts.todBucket}.`,
+        whyItMatters: 'Back-to-back scenes at the same location jumping from day to night may confuse readers unless a time passage is clear.',
+        suggestedFix: 'Confirm whether time has elapsed or add a brief cue like LATER or a transition.'
       });
     }
     if (slugParts.location !== 'UNSPECIFIED') {
@@ -465,9 +464,13 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
           continuityIssues.push({
             sceneNumber: characterStats.get(b).firstScene || 1,
             sceneId: `scene-${characterStats.get(b).firstScene || 1}`,
+            category: 'character',
             code: 'CHARACTER_NAME_VARIANT',
             severity: 'WARNING',
-            message: `Possible character cue spelling mismatch: "${a}" vs "${b}" (edit distance 1).`
+            evidence: `"${a}" vs "${b}"`,
+            message: `Possible character name mismatch: "${a}" vs "${b}".`,
+            whyItMatters: 'Spelling drift splits a character’s dialogue stats and confuses cast breakdowns.',
+            suggestedFix: `Standardize "${a}" and "${b}" to one consistent name if they are the same character.`
           });
         }
       }
@@ -588,49 +591,128 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     totalDialogueExchanges
   };
 
-  // Transparent deterministic structural telemetry indicators (0-100 ONLY where rule-grounded;
-  // zero inflated baseline constants — short/stub drafts score proportionally to actual coverage).
-  const formattingScore = Math.round(conformanceRate * 100);
+  // Calibrated deterministic structural indicators:
+  // Normal evaluated range avoids artificial automatic 100s; strong evidence is required above 90.
+  const formattingBase = Math.round(conformanceRate * 100);
+  const formattingScore = totalScenes > 0
+    ? (errorLintCount === 0 && warningLintCount === 0
+        ? Math.min(90, Math.round(formattingBase * 0.88))
+        : Math.max(25, Math.min(89, formattingBase)))
+    : 0;
   const pacingTelemetryScore = totalScenes > 0
-    ? Math.min(100, Math.round(
-        Math.min(1, totalScenes / 12) * 50 +
-        Math.min(1, totalWords / 1500) * 30 +
-        (sceneLengthStats.stdDev > 0 ? 20 : 0)
+    ? Math.min(90, Math.round(
+        Math.min(1, totalScenes / 12) * 44 +
+        Math.min(1, totalWords / 1500) * 28 +
+        (sceneLengthStats.stdDev > 0 ? 18 : 6)
       ))
     : 0;
   const dialogueTelemetryScore = totalDialogueBlocks > 0
-    ? Math.min(100, Math.round(
-        Math.min(40, totalDialogueBlocks * 4) +
-        Math.min(35, speakingCharCount * 7) +
-        (averageDialogueLength.wordsPerDialogueBlock <= 35 ? 25 : 10)
+    ? Math.min(90, Math.round(
+        Math.min(36, totalDialogueBlocks * 4) +
+        Math.min(32, speakingCharCount * 7) +
+        (averageDialogueLength.wordsPerDialogueBlock <= 35 ? 22 : 10)
       ))
     : 0;
   const continuityWarnings = continuityIssues.filter(i => i.severity === 'WARNING').length;
   const continuityInfos = continuityIssues.filter(i => i.severity === 'INFO').length;
   const continuityIndicatorScore = totalScenes > 0
-    ? Math.max(0, Math.min(100, 100 - (continuityWarnings * 10) - (continuityInfos * 3)))
+    ? Math.max(25, Math.min(90, 88 - (continuityWarnings * 10) - (continuityInfos * 3)))
     : 0;
   const headingCoverage = totalScenes > 0 ? standardHeadings / totalScenes : 0;
   const productionReadinessScore = totalScenes > 0
-    ? Math.min(100, Math.round(headingCoverage * 40 + Math.min(30, totalScenes * 3) + Math.min(30, locationCounts.size * 6)))
+    ? Math.min(90, Math.round(headingCoverage * 36 + Math.min(28, totalScenes * 3) + Math.min(26, locationCounts.size * 6)))
     : 0;
   const characterDistributionScore = totalScenes > 0
-    ? Math.min(100, Math.round(Math.min(50, speakingCharCount * 10) + Math.min(50, totalScenes * 5)))
+    ? Math.min(90, Math.round(Math.min(46, speakingCharCount * 10) + Math.min(44, totalScenes * 5)))
     : 0;
   const structureBalanceScore = totalScenes > 0
-    ? Math.min(100, Math.round(Math.min(60, totalScenes * 5) + (headingCoverage * 40)))
+    ? Math.min(90, Math.round(Math.min(54, totalScenes * 5) + (headingCoverage * 36)))
     : 0;
 
-  // Structural Coverage Index (0-100): 30% scene depth (target 12+), 30% word depth (target 1500+),
-  // 25% P2 format conformance, 15% continuity cleanliness (no inflated baseline constants).
-  const overallTelemetryIndex = (totalScenes > 0 || totalWords > 0)
-    ? Math.min(100, Math.round(
-        Math.min(1, totalScenes / 12) * 30 +
-        Math.min(1, totalWords / 1500) * 30 +
-        conformanceRate * 25 +
-        Math.max(0, 15 - continuityWarnings * 5)
-      ))
+  // Overall Structural Index computed ONLY from evaluated categories (normal 40-90 calibrated range)
+  const evaluatedScores = [
+    pacingTelemetryScore,
+    dialogueTelemetryScore,
+    formattingScore,
+    continuityIndicatorScore,
+    productionReadinessScore,
+    characterDistributionScore,
+    structureBalanceScore
+  ].filter(v => Number.isFinite(v) && v > 0);
+  const overallTelemetryIndex = evaluatedScores.length > 0
+    ? Math.round(evaluatedScores.reduce((a, b) => a + b, 0) / evaluatedScores.length)
     : 0;
+
+  // 6 explicit writer-friendly formatting checks: 'Correct' | 'Needs attention' | 'Not checked'
+  const headingFindings = p2LintFindings.filter(f => /SCENE|SLUG|HEADING|INT|EXT/i.test(`${f.rule_id || ''} ${f.message || ''}`));
+  const charFindings = p2LintFindings.filter(f => /CHAR|CUE|SPEAKER/i.test(`${f.rule_id || ''} ${f.message || ''}`));
+  const dialogueFindings = p2LintFindings.filter(f => /DIALOG|PAREN/i.test(`${f.rule_id || ''} ${f.message || ''}`));
+  const actionFindings = p2LintFindings.filter(f => /ACTION|LINE_LENGTH|PARAGRAPH/i.test(`${f.rule_id || ''} ${f.message || ''}`));
+  const pageLayoutFindings = p2LintFindings.filter(f => /PAGE|MARGIN|BLANK|XML|MALFORMED/i.test(`${f.rule_id || ''} ${f.message || ''}`));
+  const inconsistentFindings = continuityIssues.filter(i => i.code === 'CHARACTER_NAME_VARIANT' || i.code === 'UNSPECIFIED_INT_EXT');
+
+  const formattingChecks = [
+    {
+      id: 'scene_headings',
+      label: 'Scene Headings',
+      status: (standardHeadings + nonStandardHeadings) === 0
+        ? 'Not checked'
+        : (nonStandardHeadings > 0 || headingFindings.some(f => f.severity === 'ERROR' || f.severity === 'WARNING') ? 'Needs attention' : 'Correct'),
+      detail: (standardHeadings + nonStandardHeadings) === 0
+        ? 'No scene headings found to check.'
+        : (nonStandardHeadings > 0 ? `${nonStandardHeadings} heading(s) missing INT./EXT.` : `${standardHeadings} heading(s) follow standard format.`)
+    },
+    {
+      id: 'character_names',
+      label: 'Character Names',
+      status: characterStats.size === 0
+        ? 'Not checked'
+        : (charFindings.some(f => f.severity === 'ERROR' || f.severity === 'WARNING') ? 'Needs attention' : 'Correct'),
+      detail: characterStats.size === 0
+        ? 'No character cues found to check.'
+        : (charFindings.length > 0 ? `${charFindings.length} character cue note(s).` : `${characterStats.size} character name(s) formatted cleanly.`)
+    },
+    {
+      id: 'dialogue',
+      label: 'Dialogue',
+      status: totalDialogueBlocks === 0
+        ? 'Not checked'
+        : (dialogueFindings.some(f => f.severity === 'ERROR' || f.severity === 'WARNING') ? 'Needs attention' : 'Correct'),
+      detail: totalDialogueBlocks === 0
+        ? 'No dialogue blocks found to check.'
+        : (dialogueFindings.length > 0 ? `${dialogueFindings.length} dialogue formatting note(s).` : `${totalDialogueBlocks} dialogue block(s) look clean.`)
+    },
+    {
+      id: 'action_lines',
+      label: 'Action Lines',
+      status: totalActionBlocks === 0
+        ? 'Not checked'
+        : (actionFindings.some(f => f.severity === 'ERROR' || f.severity === 'WARNING') ? 'Needs attention' : 'Correct'),
+      detail: totalActionBlocks === 0
+        ? 'No action lines found to check.'
+        : (actionFindings.length > 0 ? `${actionFindings.length} long or dense action line(s) flagged.` : `${totalActionBlocks} action block(s) read cleanly.`)
+    },
+    {
+      id: 'inconsistent_elements',
+      label: 'Inconsistent Elements',
+      status: totalScenes === 0
+        ? 'Not checked'
+        : (inconsistentFindings.length > 0 ? 'Needs attention' : 'Correct'),
+      detail: totalScenes === 0
+        ? 'Add scenes to check element consistency.'
+        : (inconsistentFindings.length > 0 ? `${inconsistentFindings.length} inconsistency flag(s) to review.` : 'No spelling or prefix mismatches detected.')
+    },
+    {
+      id: 'page_layout',
+      label: 'Page Layout',
+      status: pageLayoutFindings.length > 0
+        ? 'Needs attention'
+        : (p2Parsed.elements.length > 0 ? 'Not checked' : 'Not checked'),
+      detail: pageLayoutFindings.length > 0
+        ? `${pageLayoutFindings.length} layout/structure issue(s) found.`
+        : 'Full PDF pagination layout is verified during export.'
+    }
+  ];
 
   // Act/Quartile word balance (strictly positional quartiles, not ML act classification)
   const quartileWords = [0, 0, 0, 0];
@@ -773,7 +855,8 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       errorCount: errorLintCount,
       warningCount: warningLintCount,
       infoCount: p2LintFindings.filter(f => f.severity === 'INFO').length,
-      findings: p2LintFindings
+      findings: p2LintFindings,
+      checks: formattingChecks
     },
     continuity: {
       issuesCount: continuityIssues.length,
@@ -879,7 +962,15 @@ function buildEmptyAnalysisResponse({ script, screenplay, context, contentSha256
       errorCount: 0,
       warningCount: 0,
       infoCount: 0,
-      findings: []
+      findings: [],
+      checks: [
+        { id: 'scene_headings', label: 'Scene Headings', status: 'Not checked', detail: 'No scene headings yet.' },
+        { id: 'character_names', label: 'Character Names', status: 'Not checked', detail: 'No character cues yet.' },
+        { id: 'dialogue', label: 'Dialogue', status: 'Not checked', detail: 'No dialogue blocks yet.' },
+        { id: 'action_lines', label: 'Action Lines', status: 'Not checked', detail: 'No action lines yet.' },
+        { id: 'inconsistent_elements', label: 'Inconsistent Elements', status: 'Not checked', detail: 'No scenes yet.' },
+        { id: 'page_layout', label: 'Page Layout', status: 'Not checked', detail: 'No scenes yet.' }
+      ]
     },
     continuity: { issuesCount: 0, warningsCount: 0, issues: [] },
     advanced: computeAdvancedIntelligence({ scenes: [] })

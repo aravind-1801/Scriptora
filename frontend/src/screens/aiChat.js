@@ -223,11 +223,7 @@ export function attachAiChatEvents(navigate) {
         const activeConvId = localStorage.getItem(convKey) || null;
         const orch = await sendAiChatMessage({ message: q, scriptId: activeScriptId, conversationId: activeConvId });
         if (orch?.conversation_id) localStorage.setItem(convKey, orch.conversation_id);
-        replyText = orch?.answer || '';
-        const caps = Array.isArray(orch?.capabilities_invoked) && orch.capabilities_invoked.length
-          ? `\n\n[${orch.source_label || 'INFO'} · ${orch.capabilities_invoked.join(', ')}]`
-          : '';
-        if (replyText) replyText += caps;
+        replyText = String(orch?.answer || '').trim();
       } catch (_) {
         replyText = await api.queryIntelligence(q, activeScriptId);
       }

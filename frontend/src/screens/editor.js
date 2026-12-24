@@ -5422,11 +5422,11 @@ function triggerAutocomplete(blockEl, editableEl) {
       
       const baseHeading = text.replace(/\s+-\s*[A-Za-z]*$/, ' - ');
       suggestions = matchingTimes.map(t => ({ label: t, val: baseHeading + t }));
-    } 
-    // Start of scene line: I -> INT., INT./EXT., I/E.
-    else if (upper === 'I' || upper === 'IN') {
+    }
+    // Start of scene line: I / IN / INT -> INT., INT./EXT., I/E. (and E / EX / EXT -> EXT.)
+    else if (upper === 'I' || upper === 'IN' || upper === 'INT') {
       suggestions = ['INT.', 'INT./EXT.', 'I/E.'].map(p => ({ label: p, val: p + ' ' }));
-    } else if (upper === 'E' || upper === 'EX') {
+    } else if (upper === 'E' || upper === 'EX' || upper === 'EXT') {
       suggestions = ['EXT.', 'INT./EXT.', 'I/E.'].map(p => ({ label: p, val: p + ' ' }));
     }
     // Location memory: only suggest locations actually in known locations
@@ -5638,9 +5638,13 @@ function triggerAutocomplete(blockEl, editableEl) {
         hideAutocomplete();
         setCursorAtEnd(editableEl);
       } else if (type === 'scene') {
-        editableEl.innerText = val;
-        updateBlockModel(blockEl, val);
-        const parsed = parseSceneHeading(val);
+        const normalized = String(val || '').replace(/^(INT\.|EXT\.|INT\.\/EXT\.|I\/E\.)\s+/i, (m, p) => `${p.toUpperCase()} `);
+        const displayVal = normalized.endsWith(' ')
+          ? normalized.slice(0, -1) + '\u00A0'
+          : normalized;
+        editableEl.textContent = displayVal;
+        updateBlockModel(blockEl, normalized);
+        const parsed = parseSceneHeading(normalized);
         if (parsed.location) commitLocationToMemory(parsed.location);
         hideAutocomplete();
         setCursorAtEnd(editableEl);

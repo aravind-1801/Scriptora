@@ -120,6 +120,16 @@ export function updateContext(scriptId, context) {
   return script.context;
 }
 
+export function saveBrief(scriptId, type, text) {
+  const script = db.scripts.find(s => s.id === scriptId);
+  if (!script) return null;
+  const field = type === 'synopsis' ? 'synopsis' : 'logline';
+  script[field] = String(text || '').trim();
+  script.updated = 'Just now';
+  persistScriptState(scriptId);
+  return { type: field, text: script[field], savedAt: new Date().toISOString() };
+}
+
 export function lintScreenplayById(scriptId, { format = 'auto', content = null } = {}) {
   const screenplay = getActiveScreenplay(scriptId);
   let textToLint = typeof content === 'string' ? content : null;

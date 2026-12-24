@@ -84,10 +84,10 @@ export function renderIntelligenceDashboardScreen() {
               <p class="text-xs text-slate-500 mt-0.5">Script metrics & diagnostics</p>
             </div>
           </div>
-          <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0" title="Computed directly from your screenplay text with zero fabricated AI claims">
-            <span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
-            <span>Deterministic Facts</span>
-          </span>
+          <button id="btn-scoring-help" type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-white text-slate-600 hover:text-blue-700 hover:border-blue-200 border border-slate-200 shrink-0 cursor-pointer transition-colors" title="How scoring works">
+            <span class="material-symbols-outlined text-[15px] text-blue-600">visibility</span>
+            <span>How Scoring Works</span>
+          </button>
         </div>
 
         <!-- 1. Script Title Card -->
@@ -149,12 +149,15 @@ export function renderIntelligenceDashboardScreen() {
 
           <!-- Query / Brief Output Container -->
           <div class="hidden bg-white border border-blue-100 rounded-xl p-3.5 shadow-xs transition-all flex flex-col gap-2" id="ai-generated-container">
-            <div class="flex items-center justify-between pb-1.5 border-b border-slate-100">
+            <div class="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100">
               <div class="flex items-center gap-2 min-w-0">
                 <span class="material-symbols-outlined text-[17px] text-blue-600 shrink-0">analytics</span>
                 <span class="text-xs font-bold uppercase tracking-wider text-slate-700 font-heading truncate" id="ai-generated-title">Logline</span>
               </div>
-              <div class="flex items-center gap-2 shrink-0">
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button class="hidden inline-flex items-center justify-center text-slate-600 hover:text-blue-700 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-medium cursor-pointer" id="ai-regen-btn" type="button" title="Regenerate">Regenerate</button>
+                <button class="hidden inline-flex items-center justify-center text-slate-600 hover:text-blue-700 px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-medium cursor-pointer" id="ai-edit-btn" type="button" title="Edit">Edit</button>
+                <button class="hidden inline-flex items-center justify-center text-white bg-blue-600 hover:bg-blue-700 px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer" id="ai-save-btn" type="button" title="Save">Save</button>
                 <button class="inline-flex items-center justify-center text-blue-600 hover:text-blue-700 p-1.5 rounded-lg bg-blue-50 border border-blue-100 cursor-pointer" id="ai-copy-btn" type="button" aria-label="Copy" title="Copy">
                   <span class="material-symbols-outlined text-[15px]" id="ai-copy-icon">content_copy</span>
                 </button>
@@ -164,14 +167,15 @@ export function renderIntelligenceDashboardScreen() {
               </div>
             </div>
             <p class="text-xs text-slate-600 leading-relaxed whitespace-pre-wrap" id="ai-generated-body"></p>
+            <textarea id="ai-edit-textarea" rows="3" class="hidden w-full text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-lg p-2.5 focus:outline-none focus:border-blue-600 resize-y leading-relaxed"></textarea>
           </div>
         </div>
 
         <!-- 3. Deterministic Telemetry Index Card -->
         <div class="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs flex flex-col gap-4">
           <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
-            <span class="text-xs font-bold uppercase tracking-wider text-slate-500 font-heading">TELEMETRY &amp; RULE DIAGNOSTICS</span>
-            <span class="text-xs font-medium text-slate-400">7 Active · 3 ML Pending</span>
+            <span class="text-xs font-bold uppercase tracking-wider text-slate-500 font-heading">INTELLIGENCE OVERVIEW</span>
+            <span class="text-xs font-medium text-slate-400">7 Evaluated · 3 AI-Assisted</span>
           </div>
 
           <div class="flex items-center gap-4 p-4 rounded-xl bg-slate-50 border border-slate-100">
@@ -213,7 +217,8 @@ export function renderIntelligenceDashboardScreen() {
                   <div class="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
                     <div class="h-full ${isUnsupported ? 'bg-slate-200' : 'bg-blue-600'} rounded-full" style="width: ${widthPct}%;"></div>
                   </div>
-                  <span class="text-xs sm:text-sm font-bold ${isUnsupported ? 'text-slate-400' : 'text-slate-900'} w-8 sm:w-10 shrink-0 text-right font-mono">${isUnsupported ? 'N/A' : m.score}</span>
+                  <span class="text-xs sm:text-sm font-bold ${isUnsupported ? 'text-slate-400' : 'text-slate-900'} w-8 sm:w-10 shrink-0 text-right tabular-nums">${isUnsupported ? '—' : m.score}</span>
+                  ${!isUnsupported ? `<button type="button" class="score-eye-btn w-6 h-6 rounded-md hover:bg-blue-50 text-slate-400 hover:text-blue-600 flex items-center justify-center shrink-0" data-score-key="${m.key}" data-score-name="${m.name}" data-score-val="${m.score}" title="Explain ${m.name} score" aria-label="Explain ${m.name} score"><span class="material-symbols-outlined text-[15px]">visibility</span></button>` : '<span class="w-6 shrink-0"></span>'}
                 </a>
               `;
             }).join('')}
@@ -303,19 +308,108 @@ export function attachIntelligenceDashboardEvents(navigate) {
     api.getIntelligenceAnalysis(scriptId).catch(() => {});
   }
 
-  async function renderBrief(type) {
+  let activeBriefType = null;
+  const aiRegen = document.getElementById('ai-regen-btn');
+  const aiEdit = document.getElementById('ai-edit-btn');
+  const aiSave = document.getElementById('ai-save-btn');
+  const aiTextarea = document.getElementById('ai-edit-textarea');
+
+  async function renderBrief(type, regenerate = false) {
     if (!aiContainer || !scriptId) return;
+    activeBriefType = type;
     aiContainer.classList.remove('hidden');
     aiTitle.textContent = type === 'logline' ? 'Logline' : 'Synopsis';
-    aiBody.textContent = 'Computing directly from screenplay structure...';
+    aiBody.classList.remove('hidden');
+    if (aiTextarea) aiTextarea.classList.add('hidden');
+    if (aiSave) aiSave.classList.add('hidden');
+    if (aiRegen) aiRegen.classList.remove('hidden');
+    if (aiEdit) aiEdit.classList.remove('hidden');
+    aiBody.textContent = regenerate ? 'Regenerating from screenplay...' : 'Loading screenplay brief...';
 
-    const brief = await api.generateIntelligenceBrief(scriptId, type);
+    const brief = await api.generateIntelligenceBrief(scriptId, type, { regenerate });
     aiBody.textContent = brief.text;
   }
 
-  if (loglineBtn) loglineBtn.onclick = () => renderBrief('logline');
-  if (synopsisBtn) synopsisBtn.onclick = () => renderBrief('synopsis');
+  if (loglineBtn) loglineBtn.onclick = () => renderBrief('logline', false);
+  if (synopsisBtn) synopsisBtn.onclick = () => renderBrief('synopsis', false);
+  if (aiRegen) aiRegen.onclick = () => { if (activeBriefType) renderBrief(activeBriefType, true); };
+  if (aiEdit && aiTextarea) {
+    aiEdit.onclick = () => {
+      aiTextarea.value = aiBody.textContent || '';
+      aiBody.classList.add('hidden');
+      aiTextarea.classList.remove('hidden');
+      if (aiSave) aiSave.classList.remove('hidden');
+      aiTextarea.focus();
+    };
+  }
+  if (aiSave && aiTextarea) {
+    aiSave.onclick = async () => {
+      if (!activeBriefType || !scriptId) return;
+      const savedText = aiTextarea.value.trim();
+      await api.saveIntelligenceBrief(scriptId, activeBriefType, savedText);
+      aiBody.textContent = savedText;
+      aiTextarea.classList.add('hidden');
+      aiBody.classList.remove('hidden');
+      aiSave.classList.add('hidden');
+      showToast(`${activeBriefType === 'logline' ? 'Logline' : 'Synopsis'} saved`);
+    };
+  }
   if (aiClose) aiClose.onclick = () => aiContainer.classList.add('hidden');
+
+  const scoringHelpBtn = document.getElementById('btn-scoring-help');
+  const openScoreExplainModal = (title, value, body) => {
+    const existing = document.getElementById('score-explain-modal');
+    if (existing) existing.remove();
+    const wrap = document.createElement('div');
+    wrap.id = 'score-explain-modal';
+    wrap.className = 'scriptora-modal-overlay fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-sm flex';
+    wrap.innerHTML = `
+      <div class="scriptora-modal-card w-full max-w-sm bg-white rounded-2xl p-4 flex flex-col gap-3 shadow-xl">
+        <div class="flex items-center justify-between pb-2 border-b border-slate-100">
+          <div class="flex items-center gap-2">
+            <span class="material-symbols-outlined text-blue-600 text-[18px]">visibility</span>
+            <span class="text-xs font-bold uppercase tracking-wider text-slate-700 font-heading">${title}</span>
+          </div>
+          <button id="close-score-explain" type="button" class="w-7 h-7 rounded-full flex items-center justify-center text-slate-400 hover:bg-slate-100">
+            <span class="material-symbols-outlined text-[18px]">close</span>
+          </button>
+        </div>
+        ${value !== null ? `<div class="text-2xl font-bold text-blue-600 font-heading">${value}<span class="text-xs font-medium text-slate-400 ml-1">/ 100</span></div>` : ''}
+        <p class="text-xs text-slate-600 leading-relaxed">${body}</p>
+      </div>`;
+    document.body.appendChild(wrap);
+    wrap.querySelector('#close-score-explain')?.addEventListener('click', () => wrap.remove());
+    wrap.addEventListener('click', (e) => { if (e.target === wrap) wrap.remove(); });
+  };
+
+  if (scoringHelpBtn) {
+    scoringHelpBtn.onclick = () => openScoreExplainModal(
+      'How Scoring Works',
+      null,
+      'Evaluated scores use a calibrated 40–90 range for typical drafts rather than defaulting to 100. Scores below 40 or above 90 require strong evidence. The overall score averages only evaluated categories; Emotion, Theme, and Cinema are analyzed separately via AI when enabled.'
+    );
+  }
+
+  const rubricNotes = {
+    pacing: 'Measures scene length progression, variation, and dialogue-to-action balance. Write varied scene lengths suited to your story rhythm.',
+    dialogue: 'Measures dialogue density, average line length, and speaking cast balance across scenes.',
+    formatting: 'Checks scene headings, character cues, dialogue blocks, action lines, and consistency. Never defaults to 100 automatically.',
+    continuity: 'Checks character name consistency, INT./EXT. prefixes, and abrupt same-location day/night jumps. Omitting DAY/NIGHT is not penalized.',
+    production: 'Measures how many scenes have clear headings and identifiable locations for pre-production breakdown.',
+    'character-arc': 'Tracks character appearances across positional quarters of the screenplay. Psychological arc requires AI review.',
+    'story-structure': 'Tracks word balance across four positional quarters and scene length thresholds. Story beats require AI review.',
+  };
+
+  document.querySelectorAll('.score-eye-btn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const key = btn.getAttribute('data-score-key');
+      const name = btn.getAttribute('data-score-name');
+      const val = btn.getAttribute('data-score-val');
+      openScoreExplainModal(`${name} Score`, val, rubricNotes[key] || 'Derived from measurable screenplay evidence.');
+    });
+  });
   if (aiCopy) {
     aiCopy.onclick = () => {
       navigator.clipboard?.writeText(aiBody.textContent || '');
@@ -354,10 +448,6 @@ export function attachIntelligenceDashboardEvents(navigate) {
             return e.quote ? `• ${scLabel}: "${String(e.quote).slice(0, 100)}"` : `• ${scLabel}`;
           });
           answer += `\n\nEvidence:\n${refs.join('\n')}`;
-        }
-        const caps = Array.isArray(orch?.capabilities_invoked) ? orch.capabilities_invoked : [];
-        if (orch?.source_label || caps.length) {
-          answer += `\n\n[${orch.source_label || 'INFO'}${caps.length ? ` · ${caps.join(', ')}` : ''}]`;
         }
       } catch (_) {
         answer = await api.queryIntelligence(q, scriptId);

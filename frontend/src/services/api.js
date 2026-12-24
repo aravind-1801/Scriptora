@@ -2939,24 +2939,68 @@ export async function lintScreenplay(scriptId, { format = 'auto', content = null
   }
 }
 
-export async function generateIntelligenceBrief(scriptId, type = 'logline') {
+export async function generateIntelligenceBrief(scriptId, type = 'logline', { regenerate = false } = {}) {
   if (!scriptId) {
-    return { source: 'missing_script', aiGenerated: false, text: 'Select a screenplay first.' };
+    return { source: 'missing_script', aiGenerated: false, available: false, text: 'Select a screenplay first.' };
   }
+  const unavailable = {
+    source: 'unavailable',
+    aiGenerated: false,
+    available: false,
+    text: 'AI generation is currently unavailable. Please check the AI provider configuration.'
+  };
   if (isLocalMode()) {
-    return await localRepo.generateLocalBrief(scriptId, type);
+    return unavailable;
   }
   try {
     const data = await request(`/intelligence/${scriptId}/brief`, {
       method: 'POST',
-      body: JSON.stringify({ type })
+      body: JSON.stringify({ type, regenerate })
     });
     if (data && typeof data.text === 'string') return data;
   } catch (_) {}
-  const analysis = await computeClientFallbackAnalysis(scriptId);
-  let script = null;
-  try { script = await getScript(scriptId); } catch (_) {}
-  return buildDeterministicBrief(type, analysis, script);
+  return unavailable;
+}
+
+export async function saveIntelligenceBrief(scriptId, type = 'logline', text = '') {
+  if (!scriptId) return null;
+  const field = type === 'synopsis' ? 'synopsis' : 'logline';
+  try {
+    if (!isLocalMode()) {
+      const data = await request(`/intelligence/${scriptId}/brief`, {
+        method: 'PUT',
+        body: JSON.stringify({ type: field, text })
+      });
+      if (data?.text !== undefined) {
+        const s = store.state.scripts?.find(sc => sc.id === scriptId);
+        if (s) s[field] = data.text;
+        return data;
+      }
+    }
+  } catch (_) {}
+  const s = store.state.scripts?.find(sc => sc.id === scriptId);
+  if (s) s[field] = String(text || '').trim();
+  return { type: field, text: String(text || '').trim(), localOnly: true };
+}
+
+export async function fetchModuleInsight(scriptId, moduleKey) {
+  if (!scriptId || !moduleKey || isLocalMode()) {
+    return {
+      available: false,
+      text: 'AI generation is currently unavailable. Please check the AI provider configuration.'
+    };
+  }
+  try {
+    const data = await request(`/intelligence/${scriptId}/module-insight`, {
+      method: 'POST',
+      body: JSON.stringify({ module: moduleKey })
+    });
+    if (data) return data;
+  } catch (_) {}
+  return {
+    available: false,
+    text: 'AI generation is currently unavailable. Please check the AI provider configuration.'
+  };
 }
 
 export async function autoExtractProductionBreakdown(scriptId, { apply = true, screenplay = null } = {}) {
