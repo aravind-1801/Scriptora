@@ -167,7 +167,7 @@ await test('3. Deterministic coverage achieves 100% via intelligenceService (no 
     assert.equal(out.evaluationCoverage.continuity.coverage_percentage, 75);
     assert.equal(out.evaluationCoverage.continuity.dimensions.story_action, 'NOT_EVALUATED');
     assert.equal(out.evaluationCoverage.continuity.dimension_records.story_action.method, 'ai_continuity_audit_required');
-    assert.equal(out.scores.continuity, 100, 'Clean evaluated continuity dimensions score 100, NOT hardcoded 88');
+    assert.equal(out.scores.continuity, null, 'Partial 3/4 deterministic continuity MUST return null (never 100 while story_action is NOT_EVALUATED)');
 
     // Production: intelligenceService passes completed extraction -> 100% coverage, no 88 ceiling!
     assert.equal(out.evaluationCoverage.production.evaluation_status, 'FULLY_EVALUATED');
@@ -196,9 +196,34 @@ await test('3b. Failed or unmarked production extraction cannot claim FULLY_EVAL
     scenes: [{ id: 's1', number: 1, slugline: 'INT. ROOM - DAY', blocks: [{ id: 'sc', type: 'scene', content: 'INT. ROOM - DAY' }] }],
   };
   assert.equal(analyzeScreenplayDeterministic(sp, { productionExtraction: { items: [] } }).evaluationCoverage.production.extraction_status_code, 'NOT_RUN');
+  assert.equal(analyzeScreenplayDeterministic(sp, { productionExtraction: { items: [] } }).scores.production, null, 'Unrun production extraction must NOT return a score');
   assert.equal(analyzeScreenplayDeterministic(sp, { productionExtraction: { status: 'failed', items: [] } }).evaluationCoverage.production.extraction_status_code, 'FAILED');
+  assert.equal(analyzeScreenplayDeterministic(sp, { productionExtraction: { status: 'failed', items: [] } }).scores.production, null, 'Failed production extraction must NOT return a score');
   assert.equal(analyzeScreenplayDeterministic(sp, { productionExtraction: { status: 'partial', items: [] } }).evaluationCoverage.production.extraction_status_code, 'PARTIAL');
+  assert.equal(analyzeScreenplayDeterministic(sp, { productionExtraction: { status: 'partial', items: [] } }).scores.production, null, 'Partial production extraction must NOT return a score');
   assert.equal(analyzeScreenplayDeterministic(sp, { productionExtraction: { status: 'completed', items: [] } }).evaluationCoverage.production.extraction_status_code, 'COMPLETED_EMPTY');
+
+  // Verify dialogueEvidence preserves all >30 blocks, extensions, CONT'D, parentheticals, dual dialogue, and blockIds
+  const bigSp = {
+    id: 'dlg-35', title: 'Big Dialogue Script',
+    scenes: Array.from({ length: 35 }, (_, i) => ({
+      id: `sc_${i + 1}`, number: i + 1, slugline: `INT. HALL ${i + 1} - DAY`,
+      blocks: [
+        { id: `ch_${i + 1}`, type: 'character', content: i % 3 === 0 ? "ANANYA (V.O.) (CONT'D)" : 'ROHAN' },
+        ...(i % 2 === 0 ? [{ id: `pr_${i + 1}`, type: 'parenthetical', content: '(softly)' }] : []),
+        { id: `dl_${i + 1}`, type: i % 5 === 0 ? 'dual' : 'dialogue', content: `Exact dialogue line ${i + 1}.` },
+      ],
+    })),
+  };
+  const bigOut = analyzeScreenplayDeterministic(bigSp);
+  assert.equal(bigOut.dialogueEvidence.length, 35, 'All 35 dialogue blocks must be retained without truncation');
+  assert.equal(bigOut.dialogueEvidence[0].blockId, 'dl_1');
+  assert.equal(bigOut.dialogueEvidence[0].speaker, 'ANANYA');
+  assert.equal(bigOut.dialogueEvidence[0].extension, 'V.O.');
+  assert.equal(bigOut.dialogueEvidence[0].isContinued, true);
+  assert.equal(bigOut.dialogueEvidence[0].isDualDialogue, true);
+  assert.equal(bigOut.dialogueEvidence[0].parenthetical, '(softly)');
+  assert.equal(bigOut.dialogueIssues.length, 0, 'Short clean dialogue lines must produce zero fabricated findings');
 });
 
 await test('4. Critical threshold (< 40 unrounded) flags Emotion, Theme, and Continuity; null component scores never coerced to 0', async () => {

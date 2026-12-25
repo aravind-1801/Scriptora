@@ -6134,18 +6134,34 @@ function setupNavigationSelectors() {
     }, { passive: true });
   }
 
-  // Deep-link jump to scene on load if specified in URL query or store
+  // Deep-link jump to exact block (or scene fallback) on load if specified in URL query or store
   let targetScene = null;
+  let targetBlockId = null;
   try {
     const loc = window.location.hash.includes('?') ? window.location.hash.split('?')[1] : window.location.search;
     const p = new URLSearchParams(loc || '');
     if (p.get('scene')) targetScene = p.get('scene');
+    if (p.get('block')) targetBlockId = p.get('block');
   } catch (e) {}
   if (!targetScene && store.state.currentSceneId) {
     targetScene = store.state.currentSceneId;
   }
 
-  if (targetScene && currentScreenplay?.scenes) {
+  if (targetBlockId) {
+    setTimeout(() => {
+      const exactBlock = document.getElementById(targetBlockId) || document.querySelector(`[data-block-id="${targetBlockId}"]`);
+      if (exactBlock) {
+        exactBlock.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        exactBlock.classList.add('bg-blue-50/70', 'ring-2', 'ring-blue-300');
+        setTimeout(() => exactBlock.classList.remove('bg-blue-50/70', 'ring-2', 'ring-blue-300'), 1800);
+        return;
+      }
+      if (targetScene && currentScreenplay?.scenes) {
+        const matched = currentScreenplay.scenes.find(s => String(s.number) === String(targetScene) || s.id === String(targetScene) || s.id === `scene-${targetScene}`);
+        if (matched) scrollToScene(matched.id);
+      }
+    }, 250);
+  } else if (targetScene && currentScreenplay?.scenes) {
     const matched = currentScreenplay.scenes.find(s => String(s.number) === String(targetScene) || s.id === String(targetScene) || s.id === `scene-${targetScene}`);
     if (matched) {
       if (sceneSelect) sceneSelect.value = matched.id;

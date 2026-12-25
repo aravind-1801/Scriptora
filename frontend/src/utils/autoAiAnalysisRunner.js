@@ -14,7 +14,8 @@ import { ensureUnifiedAiConsent } from '../services/intelligenceRagClient.js';
 import { readCachedAiInsight, writeCachedAiInsight, getActiveOwnerScope } from './aiInsightCache.js';
 
 export const AI_ANALYSIS_MODULES = Object.freeze(['emotion', 'theme', 'cinema']);
-export const ALL_AI_AUDIT_MODULES = Object.freeze(['emotion', 'theme', 'cinema', 'dialogue', 'continuity']);
+// Dialogue is strictly deterministic (no separate AI/LLM audit request).
+export const ALL_AI_AUDIT_MODULES = Object.freeze(['emotion', 'theme', 'cinema', 'continuity']);
 const MAX_CONCURRENT_REQUESTS = 2;
 const MAX_ATTEMPTS = 3;
 
@@ -95,18 +96,8 @@ function setsEqualExact(expected, processed) {
 export function isModuleComplete(moduleKey, res) {
   if (!res || typeof res !== 'object' || res.available !== true) return false;
   if (moduleKey === 'dialogue') {
-    const cov = res.coverage;
-    if (!cov || typeof cov !== 'object') return false;
-    if (cov.complete !== true) return false;
-    if (Number(cov.failed_batches || 0) > 0) return false;
-    if (cov.dialogue_blocks_eligible == null || cov.dialogue_blocks_audited == null) return false;
-    if (Number(cov.dialogue_blocks_audited) !== Number(cov.dialogue_blocks_eligible)) return false;
-    if (cov.dialogue_chars_eligible == null || cov.dialogue_chars_audited == null) return false;
-    if (Number(cov.dialogue_chars_audited) !== Number(cov.dialogue_chars_eligible)) return false;
-    if (Array.isArray(cov.eligible_block_ids) && Array.isArray(cov.audited_block_ids)) {
-      if (!setsEqualExact(cov.eligible_block_ids, cov.audited_block_ids)) return false;
-    }
-    return true;
+    // Dialogue is deterministic — never evaluated via AI audit runner.
+    return false;
   }
   const hasValidSynthesis = (pm) => {
     if (pm.synthesis_status === 'NOT_APPLICABLE') return true;
@@ -225,19 +216,12 @@ export function startAutoAiModuleAnalysis({
   }
 
   const dispatchModuleRequest = async (mod) => {
-    if (mod === 'dialogue') return fetchDialogueAuditFn(scriptId);
     if (mod === 'continuity') return fetchContinuityAuditFn(scriptId);
     return fetchModuleInsightFn(scriptId, mod);
   };
 
   const normalizeModuleResponse = (mod, res) => {
     if (!res || typeof res !== 'object') return res;
-    if (mod === 'dialogue') {
-      return {
-        ...res,
-        answer: res.answer || res.answer_summary || 'Dialogue audit completed.',
-      };
-    }
     if (mod === 'continuity') {
       return {
         ...res,

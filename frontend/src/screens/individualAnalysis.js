@@ -511,7 +511,7 @@ function renderFindingCardHtml(f, idx) {
       </div>
       ${!f.hideEditorButton && f.targetScene ? `
       <div class="pt-2 flex justify-end border-t border-slate-100">
-        <button type="button" class="btn-open-editor-scene px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-medium text-xs flex items-center gap-1.5 shadow-xs transition-all" data-scene="${f.targetScene}">
+        <button type="button" class="btn-open-editor-scene px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-medium text-xs flex items-center gap-1.5 shadow-xs transition-all" data-scene="${f.targetScene}"${f.blockId ? ` data-block-id="${escapeHtml(f.blockId)}"` : ''}>
           <span class="material-symbols-outlined text-[15px]">edit_note</span>
           <span>Open in Editor (Scene ${f.targetScene})</span>
         </button>
@@ -520,7 +520,72 @@ function renderFindingCardHtml(f, idx) {
   `;
 }
 
-function buildVectorFindings(type, analysis, extraction, currentSceneData, currentCharData) {
+function buildDialogueEvidenceFromScreenplay(screenplay) {
+  if (!screenplay || !Array.isArray(screenplay.scenes)) return [];
+  const items = [];
+  for (const scene of screenplay.scenes) {
+    const scNum = Number(scene?.number || 1);
+    const scId = scene?.id || `scene-${scNum}`;
+    const blocks = Array.isArray(scene?.blocks) ? scene.blocks : [];
+    let activeSpeaker = null;
+    let activeExt = null;
+    let activeContd = false;
+    let lastParen = null;
+    let prevType = null;
+    let dlgIdx = 0;
+    for (const block of blocks) {
+      const bType = block?.type || 'action';
+      const content = String(block?.content || '').trim();
+      if (!content) continue;
+      if (bType === 'character') {
+        const clean = content.replace(/\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+        const isHeading = /^(?:INT|EXT|INT\/EXT|I\/E)[\.\s]/i.test(content);
+        const isTrans = /:\s*$|^FADE\s+(?:IN|OUT)|^CUT\s+TO|^DISSOLVE\s+TO|^SMASH\s+CUT|^MATCH\s+CUT/i.test(content);
+        const isOverlay = /^(?:SUPER|TITLE|CHYRON|ON\s+PHONE|ON\s+SCREEN|INTERCUT|MONTAGE|BACK\s+TO|LATER|TIME\s+CARD)\b/i.test(content);
+        if (clean.length >= 2 && !isHeading && !isTrans && !isOverlay) {
+          activeSpeaker = clean;
+          const exts = (content.match(/\(([^)]+)\)/g) || []).map(x => x.slice(1, -1).trim().toUpperCase());
+          activeContd = exts.some(t => t.includes("CONT'D") || t === 'CONTD' || t === 'CONTINUED');
+          const otherExts = exts.filter(t => !t.includes("CONT'D") && t !== 'CONTD' && t !== 'CONTINUED');
+          activeExt = otherExts.length > 0 ? otherExts.join(', ') : null;
+        } else {
+          activeSpeaker = null;
+          activeExt = null;
+          activeContd = false;
+        }
+        lastParen = null;
+      } else if (bType === 'parenthetical') {
+        lastParen = content;
+      } else if (bType === 'dialogue' || bType === 'dual') {
+        dlgIdx++;
+        const blockId = block?.id || `${scId}_dlg_${dlgIdx}`;
+        items.push({
+          id: `dlg_ev:${scId}:${blockId}`,
+          blockId,
+          sceneId: scId,
+          sceneNumber: scNum,
+          speaker: activeSpeaker,
+          extension: activeExt,
+          isContinued: activeContd,
+          isDualDialogue: bType === 'dual' || Boolean(block?.dualDialogue || block?.isDual),
+          parenthetical: prevType === 'parenthetical' ? lastParen : null,
+          text: content,
+          wordCount: content.split(/\s+/).filter(Boolean).length,
+        });
+        lastParen = null;
+      } else if (bType === 'action' || bType === 'shot' || bType === 'transition') {
+        activeSpeaker = null;
+        activeExt = null;
+        activeContd = false;
+        lastParen = null;
+      }
+      prevType = bType;
+    }
+  }
+  return items;
+}
+
+function buildVectorFindings(type, analysis, extraction, currentSceneData, currentCharData, screenplay = null) {
   const m = analysis?.metrics || {};
   const t = analysis?.telemetry || {};
   const fmt = analysis?.formatting || {};
@@ -533,6 +598,7 @@ function buildVectorFindings(type, analysis, extraction, currentSceneData, curre
       return {
         findingId: f.id || `fmt:${f.rule_id || 'RULE'}:${scNum || 0}:${f.line_number || 0}`,
         checkId: f.check_id || 'general_formatting',
+        blockId: f.block_id || null,
         scene: scNum
           ? (hasLine ? `Scene ${String(scNum).padStart(2, '0')} · Line ${f.line_number}` : `Scene ${String(scNum).padStart(2, '0')}`)
           : (hasLine ? `Line ${f.line_number}` : 'Screenplay'),
@@ -543,6 +609,7 @@ function buildVectorFindings(type, analysis, extraction, currentSceneData, curre
         title: f.message,
         desc: [
           f.element_type ? `Element: ${f.element_type}` : '',
+          f.source_text ? `Source: "${String(f.source_text).trim()}"` : '',
           f.suggestion || 'Verify formatting rule in Editor.'
         ].filter(Boolean).join('\n'),
         targetScene: scNum,
@@ -593,11 +660,13 @@ function buildVectorFindings(type, analysis, extraction, currentSceneData, curre
 
   if (type === 'dialogue') {
     const issues = Array.isArray(analysis?.dialogueIssues) ? analysis.dialogueIssues : [];
-    return issues.slice(0, 20).map(di => ({
+    const issueCards = issues.map(di => ({
+      findingId: di.id || null,
+      blockId: di.blockId || null,
       scene: `Scene ${String(di.sceneNumber || 1).padStart(2, '0')}`,
       tag: di.type === 'extended_dialogue'
-        ? 'Extended Dialogue'
-        : (di.type === 'delivery_clarification' ? 'Delivery Clarification' : (di.type === 'orphan_cue' ? 'Orphan Cue' : 'Dialogue Review')),
+        ? 'Finding · Extended Dialogue'
+        : (di.type === 'delivery_clarification' ? 'Finding · Delivery Clarification' : (di.type === 'orphan_cue' ? 'Finding · Orphan Cue' : 'Finding · Dialogue Review')),
       tagClass: di.severity === 'WARNING'
         ? 'bg-amber-50 text-amber-700 border border-amber-200'
         : 'bg-sky-50 text-sky-700 border border-sky-200',
@@ -610,6 +679,32 @@ function buildVectorFindings(type, analysis, extraction, currentSceneData, curre
       targetScene: di.sceneNumber || 1,
       hideEditorButton: !di.sceneNumber
     }));
+    const rawEvidence = Array.isArray(analysis?.dialogueEvidence) && analysis.dialogueEvidence.length > 0
+      ? analysis.dialogueEvidence
+      : buildDialogueEvidenceFromScreenplay(screenplay);
+    const evidenceCards = rawEvidence.map(ev => {
+      const speakerLabel = ev.speaker || 'Unattributed Speaker';
+      const metaBadges = [
+        ev.extension ? ev.extension : null,
+        ev.isContinued ? "CONT'D" : null,
+        ev.isDualDialogue ? 'DUAL' : null,
+      ].filter(Boolean).join(' · ');
+      return {
+        findingId: ev.id || null,
+        blockId: ev.blockId || null,
+        scene: `Scene ${String(ev.sceneNumber || 1).padStart(2, '0')}`,
+        tag: metaBadges ? `Evidence · ${metaBadges}` : 'Tracked Evidence',
+        tagClass: 'bg-slate-100 text-slate-700 border border-slate-200',
+        title: `${speakerLabel}${ev.wordCount ? ` · ${ev.wordCount}w` : ''}`,
+        desc: [
+          ev.parenthetical ? `${ev.parenthetical}` : '',
+          `"${String(ev.text || '').trim()}"`,
+        ].filter(Boolean).join('\n'),
+        targetScene: ev.sceneNumber || 1,
+        hideEditorButton: !ev.sceneNumber
+      };
+    });
+    return [...issueCards, ...evidenceCards];
   }
 
   if (type === 'production') {
@@ -1370,7 +1465,7 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
     : (scoreKeyMap[type] ? analysis?.scores?.[scoreKeyMap[type]] : null);
   const displayScore = rawScore === null ? '—' : (hasContent ? rawScore : 0);
 
-  detail.findings = buildVectorFindings(type, analysis, extraction, currentSceneData, currentCharData);
+  detail.findings = buildVectorFindings(type, analysis, extraction, currentSceneData, currentCharData, screenplay);
 
   const fromParamClean = from || urlParams.get('from');
   let backUrl = '/intelligence/analysis';
@@ -1500,8 +1595,12 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
       btn.onclick = () => {
         if (!scriptId) return navigate('/workspace');
         const sceneNum = btn.getAttribute('data-scene');
+        const blockId = btn.getAttribute('data-block-id') || '';
         store.setState({ currentSceneId: Number(sceneNum) });
-        navigate(`/editor/${scriptId}?scene=${sceneNum}`);
+        const qs = blockId
+          ? `?scene=${encodeURIComponent(sceneNum)}&block=${encodeURIComponent(blockId)}`
+          : `?scene=${encodeURIComponent(sceneNum)}`;
+        navigate(`/editor/${scriptId}${qs}`);
       };
     });
   }
@@ -1513,7 +1612,8 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     analysis,
     extractionNow,
     getSceneDetails(Number(store.state.currentSceneId || availableScenes[0]?.number || 1), availableScenes, analysis),
-    getCharacterDetails(availableChars[0]?.name || '', screenplay, analysis)
+    getCharacterDetails(availableChars[0]?.name || '', screenplay, analysis),
+    screenplay
   );
   const importToolbar = document.getElementById('findings-import-toolbar');
   const selectAllCb = document.getElementById('findings-select-all');
@@ -1655,7 +1755,8 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
       analysis,
       extractionNow,
       scData,
-      getCharacterDetails(availableChars[0]?.name || '', screenplay, analysis)
+      getCharacterDetails(availableChars[0]?.name || '', screenplay, analysis),
+      screenplay
     );
     renderFindingsList(updatedFindings);
   }
@@ -1916,95 +2017,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     }
   }
 
-  // Dialogue contextual AI Audit auto-load (combines deterministic structural findings + validated AI findings)
-  if (type === 'dialogue' && scriptId && !isLocalMode()) {
-    const ownerId = getActiveOwnerScope(store);
-    const clientRevHash = analysis?.contentSha256 || 'default';
-    const expectedScriptId = scriptId;
-    const dlgInFlightKey = `${ownerId}:${expectedScriptId}:dialogue_audit:${clientRevHash}`;
-
-    const mapAiDialogueFindings = (aiFindings = []) => aiFindings.map(af => ({
-      scene: `Scene ${String(af.scene_number || 1).padStart(2, '0')}`,
-      tag: `${af.severity === 'WARNING' ? 'AI Review' : 'AI Advisory'} · ${String(af.type || 'dialogue').replace(/_/g, ' ')}`,
-      tagClass: af.severity === 'WARNING'
-        ? 'bg-amber-50 text-amber-700 border border-amber-200'
-        : 'bg-indigo-50 text-indigo-700 border border-indigo-200',
-      title: `${af.character ? `${af.character} — ` : ''}${String(af.type || 'Dialogue Review').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}`,
-      desc: [
-        af.quote ? `"${String(af.quote).trim()}"` : '',
-        af.reason ? af.reason : '',
-        af.suggestion ? `Suggestion: ${af.suggestion}` : '',
-        typeof af.confidence === 'number' ? `AI-assisted (confidence ${Math.round(af.confidence * 100)}%)` : 'AI-assisted'
-      ].filter(Boolean).join('\n\n'),
-      targetScene: af.scene_number || 1,
-      hideEditorButton: !af.scene_number
-    }));
-
-    const mergeDialogueFindings = (detItems, aiRes) => {
-      const det = Array.isArray(detItems) ? detItems : [];
-      if (!aiRes || aiRes.available !== true) {
-        return [
-          ...det,
-          {
-            scene: 'Contextual AI Review',
-            tag: 'Unavailable',
-            tagClass: 'bg-slate-100 text-slate-600 border border-slate-200',
-            title: 'Contextual AI dialogue audit unavailable',
-            desc: String(aiRes?.answer_summary || 'Showing deterministic structural dialogue checks only.'),
-            targetScene: null,
-            hideEditorButton: true
-          }
-        ];
-      }
-      const aiCards = mapAiDialogueFindings(aiRes.findings || []);
-      return [...aiCards, ...det];
-    };
-
-    const rawCachedDlg = readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: 'dialogue_audit', clientRevisionHash: clientRevHash });
-    const cachedDlg = rawCachedDlg && isModuleComplete('dialogue', rawCachedDlg) ? rawCachedDlg : null;
-    if (cachedDlg) {
-      const detOnly = buildVectorFindings('dialogue', analysis, extractionNow, currentSceneData, currentCharData);
-      renderFindingsList(mergeDialogueFindings(detOnly, cachedDlg));
-    } else {
-      const rawCachedFromRunner = readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: 'dialogue', clientRevisionHash: clientRevHash });
-      const cachedFromRunner = rawCachedFromRunner && isModuleComplete('dialogue', rawCachedFromRunner) ? rawCachedFromRunner : null;
-      if (cachedFromRunner) {
-        const detOnly = buildVectorFindings('dialogue', analysis, extractionNow, currentSceneData, currentCharData);
-        renderFindingsList(mergeDialogueFindings(detOnly, cachedFromRunner));
-      } else {
-        window.__scriptoraModuleInsightInFlight = window.__scriptoraModuleInsightInFlight || new Set();
-        if (!window.__scriptoraModuleInsightInFlight.has(dlgInFlightKey)) {
-          window.__scriptoraModuleInsightInFlight.add(dlgInFlightKey);
-          (async () => {
-            try {
-              const consent = await ensureUnifiedAiConsent({
-                scriptId: expectedScriptId,
-                scriptTitle: script?.title || 'Screenplay',
-                isE2ee: Boolean(script?.isE2ee || script?.encrypted),
-                token: getAuthTokenSafe(),
-              });
-              if (!consent.granted) return;
-              const res = await api.fetchDialogueAudit(expectedScriptId);
-              if (store.state.selectedScriptId && store.state.selectedScriptId !== expectedScriptId) return;
-              if (res?.available) {
-                writeCachedAiInsight({
-                  ownerId,
-                  scriptId: expectedScriptId,
-                  moduleKey: 'dialogue_audit',
-                  clientRevisionHash: clientRevHash,
-                  result: { ...res, answer: res.answer_summary || 'Dialogue audit completed.' },
-                });
-              }
-              const detOnly = buildVectorFindings('dialogue', analysis, extractionNow, currentSceneData, currentCharData);
-              renderFindingsList(mergeDialogueFindings(detOnly, res));
-            } finally {
-              window.__scriptoraModuleInsightInFlight.delete(dlgInFlightKey);
-            }
-          })();
-        }
-      }
-    }
-  }
+  // Dialogue is strictly deterministic — no separate AI/LLM audit request is made here.
 
   // Full-screenplay Continuity Audit integration — reuses Enter Analysis cache first (0 redundant provider calls!)
   if (type === 'continuity' && scriptId && !isLocalMode() && (analysis?.summary?.wordCount || 0) > 0) {
@@ -2058,7 +2071,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
       || readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: 'continuity_audit', clientRevisionHash: clientRevHash });
     const cachedCont = rawCachedCont && isModuleComplete('continuity', rawCachedCont) ? rawCachedCont : null;
     if (cachedCont) {
-      const detOnly = buildVectorFindings('continuity', analysis, extractionNow, currentSceneData, currentCharData);
+      const detOnly = buildVectorFindings('continuity', analysis, extractionNow, currentSceneData, currentCharData, screenplay);
       renderFindingsList(mergeContinuityFindings(detOnly, cachedCont));
     } else {
       window.__scriptoraModuleInsightInFlight = window.__scriptoraModuleInsightInFlight || new Set();
@@ -2084,7 +2097,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
                 result: { ...res, answer: res.summary || 'Continuity audit completed.' },
               });
             }
-            const detOnly = buildVectorFindings('continuity', analysis, extractionNow, currentSceneData, currentCharData);
+            const detOnly = buildVectorFindings('continuity', analysis, extractionNow, currentSceneData, currentCharData, screenplay);
             renderFindingsList(mergeContinuityFindings(detOnly, res));
           } finally {
             window.__scriptoraModuleInsightInFlight.delete(contInFlightKey);

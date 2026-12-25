@@ -287,6 +287,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
   const sceneWordCounts = [];
   const continuityIssues = [];
   const dialogueIssues = [];
+  const dialogueEvidence = [];
 
   let totalBlocks = 0;
   let totalDialogueBlocks = 0;
@@ -374,6 +375,10 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     let sceneTransitionCount = 0;
     const sceneChars = new Set();
     let activeSpeaker = null;
+    let activeRawCue = null;
+    let activeExtension = null;
+    let activeIsContinued = false;
+    let lastParenthetical = null;
     let lastSpeakerInExchange = null;
     let prevBlockType = null;
 
@@ -391,6 +396,13 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
         const cleanChar = cleanCharacterCue(content);
         if (cleanChar && cleanChar.length >= 2) {
           activeSpeaker = cleanChar;
+          activeRawCue = content;
+          const extMatch = content.match(/\(([^)]+)\)/g);
+          const extTokens = extMatch ? extMatch.map(m => m.slice(1, -1).trim().toUpperCase()) : [];
+          activeIsContinued = extTokens.some(t => t.includes("CONT'D") || t === 'CONTD' || t === 'CONTINUED');
+          const nonContdExts = extTokens.filter(t => !t.includes("CONT'D") && t !== 'CONTD' && t !== 'CONTINUED');
+          activeExtension = nonContdExts.length > 0 ? nonContdExts.join(', ') : null;
+          lastParenthetical = null;
           if (!characterStats.has(cleanChar)) {
             characterStats.set(cleanChar, {
               speakerId: normalizeCanonicalSpeakerId(cleanChar),
@@ -414,11 +426,36 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
         } else {
           // Non-character cue (e.g. SUPER 30 MINUTES LATER, ON PHONE 3 30 PM) MUST NOT attribute dialogue
           activeSpeaker = null;
+          activeRawCue = null;
+          activeExtension = null;
+          activeIsContinued = false;
+          lastParenthetical = null;
         }
         totalOtherWords += w;
       } else if (bType === 'dialogue' || bType === 'dual') {
         totalDialogueBlocks++;
         sceneDialogueBlocks++;
+        const blockId = block?.id || `${sceneId}_dlg_${sceneDialogueBlocks}`;
+        const isDualDialogue = bType === 'dual' || Boolean(block?.dualDialogue || block?.isDual);
+        const attachedParenthetical = prevBlockType === 'parenthetical' ? lastParenthetical : null;
+        dialogueEvidence.push({
+          id: `dlg_ev:${sceneId}:${blockId}`,
+          blockId,
+          sceneId,
+          sceneNumber,
+          speaker: activeSpeaker && characterStats.has(activeSpeaker) ? activeSpeaker : null,
+          rawCue: activeRawCue,
+          extension: activeExtension,
+          isContinued: activeIsContinued,
+          isDualDialogue,
+          parenthetical: attachedParenthetical,
+          text: content,
+          wordCount: w,
+          hasQuestion: content.includes('?'),
+          hasExclamation: content.includes('!'),
+          source: 'deterministic',
+        });
+        lastParenthetical = null;
         if (activeSpeaker && characterStats.has(activeSpeaker)) {
           totalDialogueWords += w;
           sceneDialogueWords += w;
@@ -513,18 +550,27 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
         }
       } else if (bType === 'parenthetical') {
         totalParentheticalBlocks++;
+        lastParenthetical = content;
         totalOtherWords += w;
       } else if (bType === 'action' || bType === 'shot') {
         totalActionBlocks++;
         totalActionWords += w;
         sceneActionWords += w;
         activeSpeaker = null;
+        activeRawCue = null;
+        activeExtension = null;
+        activeIsContinued = false;
+        lastParenthetical = null;
         lastSpeakerInExchange = null;
       } else if (bType === 'transition') {
         totalTransitionBlocks++;
         sceneTransitionCount++;
         totalOtherWords += w;
         activeSpeaker = null;
+        activeRawCue = null;
+        activeExtension = null;
+        activeIsContinued = false;
+        lastParenthetical = null;
         lastSpeakerInExchange = null;
       } else {
         totalOtherWords += w;
@@ -854,8 +900,9 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     story_action: buildContDim('story_action', storyActionContEvaluated, 'ai_continuity_audit_required', storyActionBlockCount),
   };
   const evaluatedContDims = Object.values(continuityDimensionRecords).filter(d => d.evaluated && typeof d.score === 'number');
-  const continuityIndicatorScore = evaluatedContDims.length > 0
-    ? Math.round(evaluatedContDims.reduce((sum, d) => sum + d.score, 0) / evaluatedContDims.length)
+  // Never emit a final continuity score from partial dimensions (all 4 required dimensions must be evaluated!)
+  const continuityIndicatorScore = evaluatedContDims.length === 4
+    ? Math.round(evaluatedContDims.reduce((sum, d) => sum + d.score, 0) / 4)
     : null;
 
   // 5. Production — explicit extraction status + heading/location clarity (NO artificial 88 ceiling!)
@@ -877,7 +924,8 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
   const prodExtractionPartial = prodStatusCode === 'PARTIAL';
   const prodCatCovComp = buildProductionCategoryCoverageComp(productionExtraction);
 
-  const productionReadinessScore = totalScenes > 0
+  // Do NOT compute a Production readiness score before extraction has genuinely completed.
+  const productionReadinessScore = (totalScenes > 0 && prodExtractionCompleted)
     ? Math.max(0, Math.min(100, Math.round(headingCoverage * 50 + locClarityRatio * 50)))
     : null;
 
@@ -1424,6 +1472,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       checks: formattingChecks
     },
     dialogueIssues,
+    dialogueEvidence,
     radarProfiles,
     evaluationCoverage,
     continuity: {
@@ -1541,6 +1590,7 @@ function buildEmptyAnalysisResponse({ script, screenplay, context, contentSha256
       ]
     },
     dialogueIssues: [],
+    dialogueEvidence: [],
     radarProfiles: {
       pacing: [],
       dialogue: [],

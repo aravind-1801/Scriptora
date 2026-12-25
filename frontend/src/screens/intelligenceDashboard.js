@@ -227,37 +227,50 @@ export function renderIntelligenceDashboardScreen() {
           <!-- Transparent Category Indicators -->
           <div class="flex flex-col divide-y divide-slate-100" id="dash-category-list">
             ${categories.map(m => {
-              const hasAiAudit = m.isAiModule || m.key === 'dialogue' || m.key === 'continuity';
+              // Dialogue is deterministic — only Emotion, Theme, Cinema, and Continuity run AI audits
+              const hasAiAudit = m.isAiModule || m.key === 'continuity';
               const liveState = hasAiAudit && hasContent
                 ? getAutoAiModuleStatus({ ownerId, scriptId, clientRevisionHash: analysis?.contentSha256 || 'default', moduleKey: m.key })
                 : null;
               const isLoadingAi = m.isAiModule && liveState?.status === 'loading';
               const isLoadingAudit = !m.isAiModule && hasAiAudit && liveState?.status === 'loading';
-              const isErrorAi = liveState?.status === 'error' || liveState?.status === 'consent_required';
+              const isErrorAi = hasAiAudit && (liveState?.status === 'error' || liveState?.status === 'consent_required');
               const cov = m.isAiModule ? null : (evalCov[m.rubricKey] || null);
               const covStatus = cov?.evaluation_status || null;
               const isContinuityComplete = m.key === 'continuity' && liveState?.status === 'ready';
-              const isDialogueComplete = m.key === 'dialogue' && liveState?.status === 'ready';
               const aiContScore = isContinuityComplete && typeof liveState?.result?.score === 'number' && Number.isFinite(liveState.result.score)
                 ? Math.round(liveState.result.score)
                 : null;
-              const isPartialCov = !isContinuityComplete && covStatus === 'PARTIALLY_EVALUATED' && (cov?.coverage_percentage ?? 100) < 100;
+              const isPartialCov = !isContinuityComplete && covStatus === 'PARTIALLY_EVALUATED' && (cov?.coverage_percentage ?? 0) < 100;
               const isUnscoredCov = !isContinuityComplete && (isPartialCov || covStatus === 'NOT_EVALUATED' || covStatus === 'INSUFFICIENT_EVIDENCE');
               const effectiveScore = isLoadingAi ? null : (isContinuityComplete ? aiContScore : (isUnscoredCov ? null : m.score));
               const isUnsupported = effectiveScore === null;
               const widthPct = isUnsupported ? 0 : Math.min(100, Math.max(0, Number(effectiveScore) || 0));
               const scoreDisplay = isLoadingAi
                 ? '<span class="material-symbols-outlined text-[15px] text-blue-600 animate-spin" title="Analyzing...">progress_activity</span>'
-                : (isErrorAi && isUnsupported
-                    ? '<span class="text-[11px] font-semibold text-amber-600" title="Retry required">!</span>'
-                    : (isUnsupported ? '—' : effectiveScore));
+                : (isUnsupported ? '—' : effectiveScore);
+              const subTextHtml = isLoadingAi || isLoadingAudit
+                ? '<span class="font-medium text-blue-600">Analyzing…</span>'
+                : (isContinuityComplete
+                    ? '<span class="text-emerald-600">Complete</span>'
+                    : (isErrorAi
+                        ? ''
+                        : (m.isAiModule && isUnsupported && hasContent
+                            ? '<span class="text-slate-400">Not started</span>'
+                            : (isPartialCov
+                                ? `<span class="font-medium text-amber-600">Partial · ${cov.coverage_percentage}%</span>`
+                                : (covStatus === 'NOT_EVALUATED'
+                                    ? '<span class="text-slate-400">Not evaluated</span>'
+                                    : (covStatus === 'INSUFFICIENT_EVIDENCE'
+                                        ? '<span class="text-slate-400">Insufficient evidence</span>'
+                                        : ''))))));
               return `
                 <a href="/intelligence/analysis/${m.key}?from=/intelligence/dashboard" class="py-2.5 px-1 sm:px-2 sm:-mx-2 rounded-xl flex items-center justify-between gap-2 sm:gap-2.5 hover:bg-slate-50 transition-colors no-underline group cursor-pointer" data-dash-cat-row="${m.key}">
                   <div class="flex items-center gap-2 w-32 sm:w-44 shrink-0">
                     <span class="material-symbols-outlined text-[17px] text-slate-400 group-hover:text-blue-600 transition-colors">${m.icon}</span>
                     <div class="min-w-0 flex flex-col">
                       <span class="text-xs sm:text-sm font-medium text-slate-700 group-hover:text-slate-900 transition-colors truncate">${m.name}</span>
-                      <span class="text-[10px] leading-tight" data-dash-cat-subtitle="${m.key}">${isLoadingAi || isLoadingAudit ? '<span class="font-medium text-blue-600">Analyzing…</span>' : (isErrorAi && m.isAiModule ? '<span class="font-medium text-amber-600">Retry required</span>' : (isContinuityComplete || isDialogueComplete ? '<span class="text-emerald-600">Complete · 100%</span>' : (m.isAiModule && isUnsupported && hasContent ? '<span class="text-slate-400">Not started</span>' : (isPartialCov ? `<span class="font-medium text-amber-600">Partial · ${cov.coverage_percentage}%</span>` : (covStatus === 'NOT_EVALUATED' ? '<span class="text-slate-400">Not evaluated</span>' : (covStatus === 'INSUFFICIENT_EVIDENCE' ? '<span class="text-slate-400">Insufficient evidence</span>' : ''))))))}</span>
+                      <span class="text-[10px] leading-tight" data-dash-cat-subtitle="${m.key}">${subTextHtml}</span>
                     </div>
                   </div>
                   <div class="hidden sm:flex shrink-0">${formatVectorBadge(m.status)}</div>
@@ -265,8 +278,8 @@ export function renderIntelligenceDashboardScreen() {
                     <div class="h-full ${isUnsupported ? 'bg-slate-200' : 'bg-blue-600'} rounded-full transition-all duration-300" style="width: ${widthPct}%;" data-dash-cat-bar="${m.key}"></div>
                   </div>
                   <span class="text-xs sm:text-sm font-bold ${isUnsupported ? 'text-slate-400' : 'text-slate-900'} w-8 sm:w-10 shrink-0 text-right tabular-nums flex items-center justify-end" data-dash-cat-score="${m.key}">${scoreDisplay}</span>
-                  ${isErrorAi && isUnsupported
-                    ? `<button type="button" class="btn-retry-ai-module px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-[10px] font-semibold shrink-0 cursor-pointer" data-retry-ai-module="${m.key}" ${isLoadingAi ? 'disabled' : ''}>Retry</button>`
+                  ${isErrorAi
+                    ? `<button type="button" class="btn-retry-ai-module px-2.5 py-1 rounded-md bg-amber-400 hover:bg-amber-500 text-slate-950 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors" data-retry-ai-module="${m.key}" ${isLoadingAi || isLoadingAudit ? 'disabled' : ''}>Retry</button>`
                     : (!isUnsupported ? `<button type="button" class="score-eye-btn w-6 h-6 rounded-md hover:bg-blue-50 text-slate-400 hover:text-blue-600 flex items-center justify-center shrink-0" data-score-key="${m.key}" data-score-name="${m.name}" data-score-val="${effectiveScore}" title="Explain ${m.name} score" aria-label="Explain ${m.name} score"><span class="material-symbols-outlined text-[15px]">visibility</span></button>` : '<span class="w-6 shrink-0"></span>')}
                 </a>
               `;
@@ -373,6 +386,8 @@ export function attachIntelligenceDashboardEvents(navigate) {
           rowScore.innerHTML = '<span class="material-symbols-outlined text-[15px] text-blue-600 animate-spin" title="Analyzing...">progress_activity</span>';
         }
         if (rowSub) rowSub.innerHTML = '<span class="font-medium text-blue-600">Analyzing…</span>';
+        const retryBtn = document.querySelector(`[data-retry-ai-module="${detail.moduleKey}"]`);
+        if (retryBtn) retryBtn.remove();
       } else if (detail.status === 'ready') {
         if (typeof detail.result?.score === 'number' && Number.isFinite(detail.result.score)) {
           const s = Math.max(0, Math.min(100, Math.round(detail.result.score)));
@@ -381,18 +396,51 @@ export function attachIntelligenceDashboardEvents(navigate) {
           rowScore.className = 'text-xs sm:text-sm font-bold text-slate-900 w-8 sm:w-10 shrink-0 text-right tabular-nums flex items-center justify-end';
           rowScore.textContent = String(s);
         }
-        if (rowSub) rowSub.innerHTML = '<span class="text-emerald-600">Complete · 100%</span>';
+        if (rowSub) rowSub.innerHTML = '<span class="text-emerald-600">Complete</span>';
         const retryBtn = document.querySelector(`[data-retry-ai-module="${detail.moduleKey}"]`);
         if (retryBtn) retryBtn.remove();
       } else if (detail.status === 'error' || detail.status === 'consent_required') {
         if (isAiThree) {
           rowBar.style.width = '0%';
           rowBar.className = 'h-full bg-slate-200 rounded-full transition-all duration-300';
-          rowScore.innerHTML = '<span class="text-[11px] font-semibold text-amber-600" title="Retry required">!</span>';
+          rowScore.className = 'text-xs sm:text-sm font-bold text-slate-400 w-8 sm:w-10 shrink-0 text-right tabular-nums flex items-center justify-end';
+          rowScore.textContent = '—';
         }
-        if (rowSub) rowSub.innerHTML = '<span class="font-medium text-amber-600">Retry required</span>';
-        const retryBtn = document.querySelector(`[data-retry-ai-module="${detail.moduleKey}"]`);
-        if (retryBtn) retryBtn.disabled = false;
+        if (rowSub) rowSub.innerHTML = '';
+        const rowEl = document.querySelector(`[data-dash-cat-row="${detail.moduleKey}"]`);
+        if (rowEl && !rowEl.querySelector(`[data-retry-ai-module="${detail.moduleKey}"]`)) {
+          const trailing = rowEl.lastElementChild;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'btn-retry-ai-module px-2.5 py-1 rounded-md bg-amber-400 hover:bg-amber-500 text-slate-950 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors';
+          btn.setAttribute('data-retry-ai-module', detail.moduleKey);
+          btn.textContent = 'Retry';
+          if (trailing && trailing.tagName === 'SPAN' && trailing.classList.contains('w-6')) {
+            trailing.replaceWith(btn);
+          } else {
+            rowEl.appendChild(btn);
+          }
+          btn.onclick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const spNow = resolveScreenplaySync(scriptId);
+            const scrNow = store.state.scripts?.find(s => s.id === scriptId) || null;
+            const revNow = analysis?.contentSha256 || (spNow ? resolveAnalysisSync(scrNow, spNow)?.contentSha256 : null);
+            if (!revNow || revNow === 'default') return;
+            btn.disabled = true;
+            retrySingleAutoAiModule({
+              store,
+              scriptId,
+              script: scrNow,
+              clientRevisionHash: revNow,
+              moduleKey: detail.moduleKey,
+              token: getCanonicalAuthToken(),
+            }).catch(() => {});
+          };
+        } else {
+          const retryBtn = document.querySelector(`[data-retry-ai-module="${detail.moduleKey}"]`);
+          if (retryBtn) retryBtn.disabled = false;
+        }
       }
     };
     window.addEventListener('scriptora:ai-module-status', onAiStatus);
