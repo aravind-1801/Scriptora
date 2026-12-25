@@ -51,11 +51,19 @@ export function writeCachedAiInsight({ ownerId = 'anon', scriptId, moduleKey, cl
     module_key: String(moduleKey),
     client_revision_hash: String(clientRevisionHash),
     canonical_content_sha256: result.content_sha256 || result.canonical_content_sha256 || null,
-    answer: String(result.answer || '').trim(),
+    answer: String(result.answer || result.answer_summary || result.summary || '').trim(),
+    answer_summary: result.answer_summary || null,
+    summary: result.summary || null,
     score: (typeof result.score === 'number' && Number.isFinite(result.score) && result.score >= 0 && result.score <= 100)
       ? Math.round(result.score)
       : null,
+    raw_score: typeof result.raw_score === 'number' && Number.isFinite(result.raw_score) ? result.raw_score : null,
+    is_critical: Boolean(result.is_critical),
     score_breakdown: result.score_breakdown && typeof result.score_breakdown === 'object' ? result.score_breakdown : {},
+    score_coverage: result.score_coverage && typeof result.score_coverage === 'object' ? result.score_coverage : null,
+    processing_manifest: result.processing_manifest && typeof result.processing_manifest === 'object' ? result.processing_manifest : null,
+    dimensions_evaluated: Array.isArray(result.dimensions_evaluated) ? result.dimensions_evaluated : [],
+    findings: Array.isArray(result.findings) ? result.findings : [],
     evidence: Array.isArray(result.evidence) ? result.evidence : [],
     evidence_source: result.evidence_source || 'none',
     limitations: Array.isArray(result.limitations) ? result.limitations : [],
@@ -85,7 +93,8 @@ export function readCachedAiInsight({ ownerId = 'anon', scriptId, moduleKey, cli
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
     if (parsed.schema_version !== CACHE_SCHEMA_VERSION) return null;
-    if (parsed.available !== true || !parsed.answer) return null;
+    if (parsed.available !== true) return null;
+    if (!parsed.answer && !parsed.answer_summary && !parsed.summary && !(Array.isArray(parsed.findings))) return null;
     if (String(parsed.owner_id || '') !== String(ownerId || 'anon')) return null;
     if (String(parsed.script_id || '') !== String(scriptId)) return null;
     if (String(parsed.module_key || '') !== String(moduleKey)) return null;

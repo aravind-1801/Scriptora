@@ -1964,9 +1964,102 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
       const detOnly = buildVectorFindings('dialogue', analysis, extractionNow, currentSceneData, currentCharData);
       renderFindingsList(mergeDialogueFindings(detOnly, cachedDlg));
     } else {
+      const cachedFromRunner = readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: 'dialogue', clientRevisionHash: clientRevHash });
+      if (cachedFromRunner) {
+        const detOnly = buildVectorFindings('dialogue', analysis, extractionNow, currentSceneData, currentCharData);
+        renderFindingsList(mergeDialogueFindings(detOnly, cachedFromRunner));
+      } else {
+        window.__scriptoraModuleInsightInFlight = window.__scriptoraModuleInsightInFlight || new Set();
+        if (!window.__scriptoraModuleInsightInFlight.has(dlgInFlightKey)) {
+          window.__scriptoraModuleInsightInFlight.add(dlgInFlightKey);
+          (async () => {
+            try {
+              const consent = await ensureUnifiedAiConsent({
+                scriptId: expectedScriptId,
+                scriptTitle: script?.title || 'Screenplay',
+                isE2ee: Boolean(script?.isE2ee || script?.encrypted),
+                token: getAuthTokenSafe(),
+              });
+              if (!consent.granted) return;
+              const res = await api.fetchDialogueAudit(expectedScriptId);
+              if (store.state.selectedScriptId && store.state.selectedScriptId !== expectedScriptId) return;
+              if (res?.available) {
+                writeCachedAiInsight({
+                  ownerId,
+                  scriptId: expectedScriptId,
+                  moduleKey: 'dialogue_audit',
+                  clientRevisionHash: clientRevHash,
+                  result: { ...res, answer: res.answer_summary || 'Dialogue audit completed.' },
+                });
+              }
+              const detOnly = buildVectorFindings('dialogue', analysis, extractionNow, currentSceneData, currentCharData);
+              renderFindingsList(mergeDialogueFindings(detOnly, res));
+            } finally {
+              window.__scriptoraModuleInsightInFlight.delete(dlgInFlightKey);
+            }
+          })();
+        }
+      }
+    }
+  }
+
+  // Full-screenplay Continuity Audit integration — reuses Enter Analysis cache first (0 redundant provider calls!)
+  if (type === 'continuity' && scriptId && !isLocalMode() && (analysis?.summary?.wordCount || 0) > 0) {
+    const ownerId = getActiveOwnerScope(store);
+    const clientRevHash = analysis?.contentSha256 || 'default';
+    const expectedScriptId = scriptId;
+    const contInFlightKey = `${ownerId}:${expectedScriptId}:continuity_audit:${clientRevHash}`;
+    const mergeContinuityFindings = (detFindings, aiAudit) => {
+      const merged = [...(detFindings || [])];
+      const aiList = Array.isArray(aiAudit?.findings) ? aiAudit.findings : [];
+      if (aiList.length === 0 && aiAudit?.available) {
+        const sceneCount = aiAudit?.processing_manifest?.processed_scene_ids?.length || analysis?.summary?.scenesCount || 0;
+        merged.push({
+          scene: 'Full Screenplay',
+          tag: 'Audit Complete',
+          tagClass: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
+          title: 'No qualifying continuity issues found',
+          desc: `Reviewed all ${sceneCount} scene(s) across Character, Location, Time, and Story & Action continuity.`,
+          targetScene: null,
+          hideEditorButton: true,
+        });
+        return merged;
+      }
+      for (const f of aiList) {
+        const evList = Array.isArray(f.evidence) ? f.evidence : [];
+        const scNums = Array.isArray(f.scene_numbers) && f.scene_numbers.length > 0
+          ? f.scene_numbers
+          : [...new Set(evList.map(e => Number(e.scene_number)).filter(Boolean))];
+        const firstScene = scNums[0] || 1;
+        const quoteLines = evList.map(e => `Scene ${e.scene_number}: "${e.quote}"`).join('\n');
+        merged.push({
+          scene: scNums.length > 1 ? `SCENES ${scNums.join(' & ')}` : `SCENE ${String(firstScene).padStart(2, '0')}`,
+          tag: `${String(f.category || 'story_action').replace('_', ' & ').toUpperCase()} · ${f.severity || 'WARNING'}`,
+          tagClass: f.severity === 'ERROR'
+            ? 'bg-rose-50 text-rose-700 border border-rose-200'
+            : (f.severity === 'WARNING' ? 'bg-amber-50 text-amber-700 border border-amber-200' : 'bg-sky-50 text-sky-700 border border-sky-200'),
+          title: f.explanation || 'Continuity contradiction detected',
+          desc: [
+            quoteLines,
+            f.why_it_matters ? `Why it matters: ${f.why_it_matters}` : '',
+            f.suggestion ? `Suggested fix: ${f.suggestion}` : '',
+          ].filter(Boolean).join('\n'),
+          targetScene: firstScene,
+          productionImportable: false,
+        });
+      }
+      return merged;
+    };
+
+    const cachedCont = readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: 'continuity', clientRevisionHash: clientRevHash })
+      || readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: 'continuity_audit', clientRevisionHash: clientRevHash });
+    if (cachedCont) {
+      const detOnly = buildVectorFindings('continuity', analysis, extractionNow, currentSceneData, currentCharData);
+      renderFindingsList(mergeContinuityFindings(detOnly, cachedCont));
+    } else {
       window.__scriptoraModuleInsightInFlight = window.__scriptoraModuleInsightInFlight || new Set();
-      if (!window.__scriptoraModuleInsightInFlight.has(dlgInFlightKey)) {
-        window.__scriptoraModuleInsightInFlight.add(dlgInFlightKey);
+      if (!window.__scriptoraModuleInsightInFlight.has(contInFlightKey)) {
+        window.__scriptoraModuleInsightInFlight.add(contInFlightKey);
         (async () => {
           try {
             const consent = await ensureUnifiedAiConsent({
@@ -1976,21 +2069,21 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
               token: getAuthTokenSafe(),
             });
             if (!consent.granted) return;
-            const res = await api.fetchDialogueAudit(expectedScriptId);
+            const res = await api.fetchContinuityAudit(expectedScriptId);
             if (store.state.selectedScriptId && store.state.selectedScriptId !== expectedScriptId) return;
             if (res?.available) {
               writeCachedAiInsight({
                 ownerId,
                 scriptId: expectedScriptId,
-                moduleKey: 'dialogue_audit',
+                moduleKey: 'continuity',
                 clientRevisionHash: clientRevHash,
-                result: { ...res, answer: res.answer_summary || 'Dialogue audit completed.' },
+                result: { ...res, answer: res.summary || 'Continuity audit completed.' },
               });
             }
-            const detOnly = buildVectorFindings('dialogue', analysis, extractionNow, currentSceneData, currentCharData);
-            renderFindingsList(mergeDialogueFindings(detOnly, res));
+            const detOnly = buildVectorFindings('continuity', analysis, extractionNow, currentSceneData, currentCharData);
+            renderFindingsList(mergeContinuityFindings(detOnly, res));
           } finally {
-            window.__scriptoraModuleInsightInFlight.delete(dlgInFlightKey);
+            window.__scriptoraModuleInsightInFlight.delete(contInFlightKey);
           }
         })();
       }

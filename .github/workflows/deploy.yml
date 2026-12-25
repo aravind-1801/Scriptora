@@ -72,6 +72,9 @@ jobs:
       - name: Run narrative-aware and evaluation coverage tests
         run: node backend/tests/test-narrative-aware-and-coverage.mjs
 
+      - name: Run multi-chunk coverage and all-5-audits tests
+        run: node backend/tests/test-chunk-coverage-and-all-audits.mjs
+
       - name: Run backend isolation and deterministic intelligence tests
         run: |
           node backend/tests/test-two-account-isolation.js

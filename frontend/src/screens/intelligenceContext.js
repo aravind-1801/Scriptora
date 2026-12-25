@@ -5,7 +5,7 @@ import * as api from '../services/api.js';
 import { showToast } from '../components/toast.js';
 import { resolveScreenplaySync, resolveAnalysisSync } from '../utils/intelligenceClient.js';
 import { computeScreenplayHashSync } from '../engine/screenplayAnalytics.js';
-import { startAutoAiModuleAnalysis } from '../utils/autoAiAnalysisRunner.js';
+import { startAutoAiModuleAnalysis, ALL_AI_AUDIT_MODULES } from '../utils/autoAiAnalysisRunner.js';
 import { getCanonicalAuthToken } from '../services/aiChatClient.js';
 
 export function renderIntelligenceContextScreen() {
@@ -322,6 +322,7 @@ export function attachIntelligenceContextEvents(navigate) {
             scriptId,
             script: scrNow,
             clientRevisionHash: computedHash,
+            modules: ALL_AI_AUDIT_MODULES,
             token: getCanonicalAuthToken(),
           });
         } else {

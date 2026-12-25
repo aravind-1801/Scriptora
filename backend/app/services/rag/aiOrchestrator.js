@@ -76,6 +76,39 @@ const INTELLIGENCE_MODULES = Object.freeze([
   'production',
 ]);
 
+export function buildBoundedSceneChunks(canonicalChunks = [], { maxChars = 6000 } = {}) {
+  const safeMax = Math.max(800, Number(maxChars) || 6000);
+  const groups = [];
+  let curScenes = [];
+  let curChars = 0;
+
+  const flush = () => {
+    if (curScenes.length === 0) return;
+    groups.push({
+      chunk_id: `chunk_${groups.length + 1}`,
+      scene_ids: curScenes.map(c => c.scene_id),
+      scene_numbers: curScenes.map(c => Number(c.scene_number)),
+      block_ids: curScenes.flatMap(c => Array.isArray(c.block_ids) ? c.block_ids : []),
+      text: curScenes
+        .map(c => `SCENE ${c.scene_number} (scene_id=${c.scene_id}, heading="${c.scene_heading || ''}"):\n${c.text}`)
+        .join('\n\n'),
+    });
+    curScenes = [];
+    curChars = 0;
+  };
+
+  for (const sc of (Array.isArray(canonicalChunks) ? canonicalChunks : [])) {
+    const entryLen = String(sc?.text || '').length + 80;
+    if (curScenes.length > 0 && curChars + entryLen > safeMax) {
+      flush();
+    }
+    curScenes.push(sc);
+    curChars += entryLen;
+  }
+  flush();
+  return groups;
+}
+
 export function detectNarrativeStyle(screenplay) {
   const scenes = Array.isArray(screenplay?.scenes) ? screenplay.scenes : [];
   let dialogueWords = 0;
@@ -1022,12 +1055,134 @@ export async function generateModuleInsight({
           }).userPrompt
         : `MODULE: ${key}\n\nSCREENPLAY SCENES:\n${fallbackSceneSummary}`);
 
-  const llmRes = await generateGroundedCompletion({
-    systemPrompt,
-    userPrompt,
-    consentGranted,
-    fetchImpl,
-  });
+  // Real bounded chunk-based processing — EVERY chunk is executed and verified from actual provider responses
+  const boundedChunks = buildBoundedSceneChunks(allCanonicalChunks, { maxChars: 6000 });
+  const expectedChunkIds = boundedChunks.map(ch => ch.chunk_id);
+  const processedChunkIds = [];
+  const failedChunkIds = [];
+  const processedSceneIdSet = new Set();
+  const processedBlockIdSet = new Set();
+
+  let llmRes = null;
+  const chunkMergedEvidence = [];
+  const chunkMergedLimitations = [];
+  const chunkMergedSolutions = [];
+  const chunkMergedScores = [];
+
+  if (boundedChunks.length <= 1) {
+    const singleChunk = boundedChunks[0] || null;
+    llmRes = await generateGroundedCompletion({
+      systemPrompt,
+      userPrompt,
+      consentGranted,
+      fetchImpl,
+    });
+    if (llmRes?.available && llmRes.parsed?.answer && singleChunk) {
+      processedChunkIds.push(singleChunk.chunk_id);
+      singleChunk.scene_ids.forEach(id => processedSceneIdSet.add(id));
+      singleChunk.block_ids.forEach(id => processedBlockIdSet.add(id));
+    } else if (singleChunk) {
+      failedChunkIds.push(singleChunk.chunk_id);
+    }
+  } else {
+    // Process every bounded chunk (max 2 concurrent) and track ONLY successful provider responses
+    const CHUNK_CONCURRENCY = 2;
+    const chunkSummaries = [];
+    let chunkCursor = 0;
+    const chunkWorkers = Array.from({ length: Math.min(CHUNK_CONCURRENCY, boundedChunks.length) }, async () => {
+      while (chunkCursor < boundedChunks.length) {
+        const idx = chunkCursor++;
+        const ch = boundedChunks[idx];
+        const chRes = await generateGroundedCompletion({
+          systemPrompt,
+          userPrompt: `MODULE: ${key}\nCHUNK ${idx + 1}/${boundedChunks.length} (chunk_id=${ch.chunk_id}, scenes=${ch.scene_numbers.join(',')})\n\n${ch.text}`,
+          consentGranted,
+          fetchImpl,
+        });
+        if (chRes?.available && chRes.parsed?.answer) {
+          processedChunkIds.push(ch.chunk_id);
+          ch.scene_ids.forEach(id => processedSceneIdSet.add(id));
+          ch.block_ids.forEach(id => processedBlockIdSet.add(id));
+          chunkSummaries.push(`Chunk ${idx + 1} (Scenes ${ch.scene_numbers.join(',')}): ${chRes.parsed.answer}`);
+          if (Array.isArray(chRes.parsed.evidence)) chunkMergedEvidence.push(...chRes.parsed.evidence);
+          if (Array.isArray(chRes.parsed.limitations)) chunkMergedLimitations.push(...chRes.parsed.limitations);
+          if (Array.isArray(chRes.parsed.solutions)) chunkMergedSolutions.push(...chRes.parsed.solutions);
+          if (chRes.parsed.component_scores && typeof chRes.parsed.component_scores === 'object') {
+            chunkMergedScores.push(chRes.parsed.component_scores);
+          }
+          if (!llmRes) llmRes = chRes;
+        } else {
+          failedChunkIds.push(ch.chunk_id);
+        }
+      }
+    });
+    await Promise.all(chunkWorkers);
+
+    // If any chunk failed, report INCOMPLETE honestly — NEVER fabricate 100% coverage!
+    if (failedChunkIds.length > 0 || processedChunkIds.length !== expectedChunkIds.length) {
+      return {
+        available: false,
+        reason: 'incomplete_chunk_processing',
+        analysis_type: 'llm_assisted_interpretation',
+        ml_scoring_available: false,
+        text: 'Analysis incomplete — Retry required.',
+        processing_manifest: {
+          revision_hash: canonical.content_sha256 || null,
+          expected_chunk_ids: expectedChunkIds,
+          processed_chunk_ids: processedChunkIds,
+          failed_chunk_ids: failedChunkIds,
+          total_expected_scenes: allExpectedSceneIds.length,
+          processed_scene_ids: [...processedSceneIdSet],
+          total_applicable_blocks: allExpectedBlockIds.length,
+          processed_block_ids: [...processedBlockIdSet],
+          coverage_percentage: expectedChunkIds.length > 0 ? Math.round((processedChunkIds.length / expectedChunkIds.length) * 100) : 0,
+          final_status: 'INCOMPLETE',
+        },
+      };
+    }
+
+    // Aggregate numeric component scores across all successful chunks
+    const aggComp = {};
+    for (const f of fields) {
+      const vals = chunkMergedScores
+        .map(sc => sc[f])
+        .filter(rv => rv !== null && rv !== undefined && typeof rv !== 'boolean' && typeof rv !== 'object' && !(typeof rv === 'string' && rv.trim() === ''))
+        .map(Number)
+        .filter(n => Number.isFinite(n) && n >= 0 && n <= 100);
+      if (vals.length > 0) aggComp[f] = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+    }
+
+    // Final cross-scene synthesis pass over ALL chunk summaries
+    const synthRes = await generateGroundedCompletion({
+      systemPrompt,
+      userPrompt: `MODULE: ${key}\nFINAL CROSS-SCENE SYNTHESIS across ALL ${boundedChunks.length} chunks (${allExpectedSceneIds.length} scenes):\n${chunkSummaries.join('\n')}`,
+      consentGranted,
+      fetchImpl,
+    });
+    if (synthRes?.available && synthRes.parsed?.answer) {
+      llmRes = {
+        ...synthRes,
+        parsed: {
+          ...synthRes.parsed,
+          evidence: Array.isArray(synthRes.parsed.evidence) && synthRes.parsed.evidence.length > 0 ? synthRes.parsed.evidence : chunkMergedEvidence,
+          limitations: Array.isArray(synthRes.parsed.limitations) && synthRes.parsed.limitations.length > 0 ? synthRes.parsed.limitations : chunkMergedLimitations,
+          solutions: Array.isArray(synthRes.parsed.solutions) && synthRes.parsed.solutions.length > 0 ? synthRes.parsed.solutions : chunkMergedSolutions,
+          component_scores: Object.keys(aggComp).length > 0 ? aggComp : (synthRes.parsed.component_scores || {}),
+        },
+      };
+    } else if (llmRes?.parsed) {
+      llmRes = {
+        ...llmRes,
+        parsed: {
+          ...llmRes.parsed,
+          evidence: chunkMergedEvidence,
+          limitations: chunkMergedLimitations,
+          solutions: chunkMergedSolutions,
+          component_scores: Object.keys(aggComp).length > 0 ? aggComp : (llmRes.parsed.component_scores || {}),
+        },
+      };
+    }
+  }
   if (!llmRes.available || !llmRes.parsed?.answer) {
     return {
       available: false,
@@ -1064,12 +1219,19 @@ export async function generateModuleInsight({
   const isCritical = (key === 'emotion' || key === 'theme') && rawScore !== null && rawScore < 40;
   const processingManifest = {
     revision_hash: canonical.content_sha256 || null,
+    expected_chunk_ids: expectedChunkIds,
+    processed_chunk_ids: processedChunkIds,
+    failed_chunk_ids: failedChunkIds,
     total_expected_scenes: allExpectedSceneIds.length,
-    processed_scene_ids: allExpectedSceneIds,
+    processed_scene_ids: [...processedSceneIdSet],
     total_applicable_blocks: allExpectedBlockIds.length,
-    processed_block_ids: allExpectedBlockIds,
-    coverage_percentage: allExpectedSceneIds.length > 0 ? 100 : 0,
-    final_status: allExpectedSceneIds.length > 0 ? 'COMPLETED' : 'EMPTY',
+    processed_block_ids: [...processedBlockIdSet],
+    coverage_percentage: allExpectedSceneIds.length > 0
+      ? Math.round((processedSceneIdSet.size / allExpectedSceneIds.length) * 100)
+      : 0,
+    final_status: (failedChunkIds.length === 0 && processedChunkIds.length === expectedChunkIds.length && expectedChunkIds.length > 0)
+      ? 'COMPLETED'
+      : 'INCOMPLETE',
   };
   const scoreCoverage = {
     evaluated_components: validNums.length,
@@ -2348,26 +2510,78 @@ export async function generateContinuityAudit({
       'Respond strictly as JSON: {"summary":"concise audit summary","dimensions_evaluated":["character","location","time","story_action"],"findings":[{"finding_id":"cont_1","category":"character|location|time|story_action","severity":"ERROR|WARNING|INFO","explanation":"clear issue","why_it_matters":"story impact","suggestion":"practical fix","evidence":[{"scene_id":"actual-scene-id","scene_number":1,"block_id":"actual-block-id","quote":"exact verbatim quote"}]}]}.',
     ].join('\n');
 
-    const llmRes = await generateGroundedCompletion({
-      systemPrompt,
-      userPrompt: `CANONICAL FULL SCREENPLAY (${chunks.length} scenes, ${expectedBlockIds.length} blocks):\n${contextText}`,
-      consentGranted,
-      fetchImpl,
-    });
+    const boundedChunks = buildBoundedSceneChunks(chunks, { maxChars: 6000 });
+    const expectedChunkIds = boundedChunks.map(ch => ch.chunk_id);
+    const processedChunkIds = [];
+    const failedChunkIds = [];
+    const processedSceneIdSet = new Set();
+    const processedBlockIdSet = new Set();
+    const allRawFindings = [];
+    const summaries = [];
+    let lastProvider = null;
+    let lastModel = null;
+    let runningStateContext = '';
 
-    if (!llmRes.available || !llmRes.parsed) {
+    for (let i = 0; i < boundedChunks.length; i++) {
+      const ch = boundedChunks[i];
+      const chRes = await generateGroundedCompletion({
+        systemPrompt,
+        userPrompt: [
+          `CONTINUITY AUDIT CHUNK ${i + 1}/${boundedChunks.length} (chunk_id=${ch.chunk_id}, scenes=${ch.scene_numbers.join(',')})`,
+          runningStateContext ? `PRIOR SCENES SUMMARY (check for cross-chunk contradictions):\n${runningStateContext}` : '',
+          ch.text,
+        ].filter(Boolean).join('\n\n'),
+        consentGranted,
+        fetchImpl,
+      });
+      if (chRes?.available && chRes.parsed) {
+        processedChunkIds.push(ch.chunk_id);
+        ch.scene_ids.forEach(id => processedSceneIdSet.add(id));
+        ch.block_ids.forEach(id => processedBlockIdSet.add(id));
+        lastProvider = chRes.provider || lastProvider;
+        lastModel = chRes.model || lastModel;
+        if (chRes.parsed.summary) {
+          summaries.push(String(chRes.parsed.summary).trim());
+          runningStateContext = summaries.slice(-6).join('\n').slice(0, 1800);
+        }
+        if (Array.isArray(chRes.parsed.findings)) allRawFindings.push(...chRes.parsed.findings);
+      } else {
+        failedChunkIds.push(ch.chunk_id);
+      }
+    }
+
+    if (failedChunkIds.length > 0 || processedChunkIds.length !== expectedChunkIds.length) {
       return {
         available: false,
-        reason: llmRes.reason || 'llm_failed',
+        reason: 'incomplete_chunk_processing',
         findings: [],
         rejected_findings: [],
         dimensions_evaluated: [],
         score: null,
         raw_score: null,
         is_critical: false,
-        text: formatSafeLlmErrorMessage(llmRes.reason),
+        text: 'Analysis incomplete — Retry required.',
+        processing_manifest: {
+          revision_hash: canonicalSha,
+          expected_chunk_ids: expectedChunkIds,
+          processed_chunk_ids: processedChunkIds,
+          failed_chunk_ids: failedChunkIds,
+          total_expected_scenes: expectedSceneIds.length,
+          processed_scene_ids: [...processedSceneIdSet],
+          total_applicable_blocks: expectedBlockIds.length,
+          processed_block_ids: [...processedBlockIdSet],
+          coverage_percentage: expectedChunkIds.length > 0 ? Math.round((processedChunkIds.length / expectedChunkIds.length) * 100) : 0,
+          final_status: 'INCOMPLETE',
+        },
       };
     }
+
+    const llmRes = {
+      available: true,
+      provider: lastProvider,
+      model: lastModel,
+      parsed: { summary: summaries.join(' ').trim(), findings: allRawFindings },
+    };
 
     const validCats = new Set(['character', 'location', 'time', 'story_action']);
     const rawFindings = Array.isArray(llmRes.parsed.findings) ? llmRes.parsed.findings : [];
@@ -2425,12 +2639,19 @@ export async function generateContinuityAudit({
 
     const processingManifest = {
       revision_hash: canonicalSha,
+      expected_chunk_ids: expectedChunkIds,
+      processed_chunk_ids: processedChunkIds,
+      failed_chunk_ids: failedChunkIds,
       total_expected_scenes: expectedSceneIds.length,
-      processed_scene_ids: expectedSceneIds,
+      processed_scene_ids: [...processedSceneIdSet],
       total_applicable_blocks: expectedBlockIds.length,
-      processed_block_ids: expectedBlockIds,
-      coverage_percentage: expectedSceneIds.length > 0 ? 100 : 0,
-      final_status: expectedSceneIds.length > 0 ? 'COMPLETED' : 'EMPTY',
+      processed_block_ids: [...processedBlockIdSet],
+      coverage_percentage: expectedSceneIds.length > 0
+        ? Math.round((processedSceneIdSet.size / expectedSceneIds.length) * 100)
+        : 0,
+      final_status: (failedChunkIds.length === 0 && processedChunkIds.length === expectedChunkIds.length && expectedChunkIds.length > 0)
+        ? 'COMPLETED'
+        : 'INCOMPLETE',
     };
 
     const payload = {

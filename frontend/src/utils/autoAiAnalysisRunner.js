@@ -99,6 +99,8 @@ export function startAutoAiModuleAnalysis({
   modules = AI_ANALYSIS_MODULES,
   token = null,
   fetchModuleInsightFn = api.fetchModuleInsight,
+  fetchDialogueAuditFn = api.fetchDialogueAudit,
+  fetchContinuityAuditFn = api.fetchContinuityAudit,
   ensureConsentFn = ensureUnifiedAiConsent,
   localMode = isLocalMode(),
   maxConcurrent = MAX_CONCURRENT_REQUESTS,
@@ -107,7 +109,7 @@ export function startAutoAiModuleAnalysis({
   forceRetry = false,
 }) {
   const targetModules = (Array.isArray(modules) && modules.length > 0 ? modules : AI_ANALYSIS_MODULES)
-    .filter(m => AI_ANALYSIS_MODULES.includes(m));
+    .filter(m => ALL_AI_AUDIT_MODULES.includes(m));
   const ownerId = getActiveOwnerScope(store);
 
   if (!scriptId || !isValidRevisionHash(clientRevisionHash)) {
@@ -151,6 +153,29 @@ export function startAutoAiModuleAnalysis({
     emitModuleStatus({ ownerId, scriptId, clientRevisionHash, moduleKey: mod, status: 'loading', result: null });
   }
 
+  const dispatchModuleRequest = async (mod) => {
+    if (mod === 'dialogue') return fetchDialogueAuditFn(scriptId);
+    if (mod === 'continuity') return fetchContinuityAuditFn(scriptId);
+    return fetchModuleInsightFn(scriptId, mod);
+  };
+
+  const normalizeModuleResponse = (mod, res) => {
+    if (!res || typeof res !== 'object') return res;
+    if (mod === 'dialogue') {
+      return {
+        ...res,
+        answer: res.answer || res.answer_summary || 'Dialogue audit completed.',
+      };
+    }
+    if (mod === 'continuity') {
+      return {
+        ...res,
+        answer: res.answer || res.summary || 'Continuity audit completed.',
+      };
+    }
+    return res;
+  };
+
   const runSingleModule = async (mod) => {
     const k = statusKey(ownerId, scriptId, clientRevisionHash, mod);
     let lastRes = null;
@@ -159,8 +184,13 @@ export function startAutoAiModuleAnalysis({
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
       try {
         lastErr = null;
-        lastRes = await fetchModuleInsightFn(scriptId, mod);
-        if (lastRes?.available && lastRes?.answer) {
+        lastRes = normalizeModuleResponse(mod, await dispatchModuleRequest(mod));
+        const hasPayload = Boolean(lastRes?.available) && (
+          Boolean(lastRes?.answer) ||
+          mod === 'dialogue' ||
+          mod === 'continuity'
+        );
+        if (hasPayload) {
           const saved = writeCachedAiInsight({
             ownerId,
             scriptId,
@@ -235,7 +265,7 @@ export function startAutoAiModuleAnalysis({
 }
 
 export function retrySingleAutoAiModule(opts = {}) {
-  if (!opts.moduleKey || !AI_ANALYSIS_MODULES.includes(opts.moduleKey)) {
+  if (!opts.moduleKey || !ALL_AI_AUDIT_MODULES.includes(opts.moduleKey)) {
     return Promise.resolve({});
   }
   return startAutoAiModuleAnalysis({
