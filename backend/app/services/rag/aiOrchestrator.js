@@ -1182,17 +1182,33 @@ export async function generateDialogueAudit({
     const BLOCK_CHUNK_SIZE = 3200;
     const BLOCK_CHUNK_OVERLAP = 200;
     const chunkBlockText = (text) => {
-      if (text.length <= BLOCK_CHUNK_SIZE) return [{ part: 1, total: 1, text }];
+      if (text.length <= BLOCK_CHUNK_SIZE) return [{ part: 1, total: 1, start: 0, end: text.length, text }];
       const parts = [];
       let start = 0;
       while (start < text.length) {
         const end = Math.min(text.length, start + BLOCK_CHUNK_SIZE);
-        parts.push({ part: parts.length + 1, total: 0, text: text.slice(start, end) });
+        parts.push({ part: parts.length + 1, total: 0, start, end, text: text.slice(start, end) });
         if (end >= text.length) break;
         start = Math.max(start + 1, end - BLOCK_CHUNK_OVERLAP);
       }
       parts.forEach(p => { p.total = parts.length; });
       return parts;
+    };
+
+    const mergeIntervals = (intervals = []) => {
+      if (intervals.length === 0) return [];
+      const sorted = [...intervals].sort((a, b) => a.start - b.start || a.end - b.end);
+      const merged = [{ start: sorted[0].start, end: sorted[0].end }];
+      for (let i = 1; i < sorted.length; i++) {
+        const prev = merged[merged.length - 1];
+        const cur = sorted[i];
+        if (cur.start <= prev.end) {
+          prev.end = Math.max(prev.end, cur.end);
+        } else {
+          merged.push({ start: cur.start, end: cur.end });
+        }
+      }
+      return merged;
     };
 
     const normalizeCueBase = (raw) => String(raw || '')
@@ -1205,6 +1221,7 @@ export async function generateDialogueAudit({
     const allSceneWindows = [];
     const blockLookup = new Map();
     const sceneLookup = new Map();
+    const sceneEligibleDlgIds = new Map(); // sceneId -> Set<blockId>
     let dialogueBlocksEligible = 0;
     let dialogueCharsEligible = 0;
 
@@ -1217,7 +1234,7 @@ export async function generateDialogueAudit({
 
       let curCue = null;
       let sceneHasDialogue = false;
-      const sceneDlgBlockIds = [];
+      const dlgIdSet = new Set();
       const windowLines = [];
       for (let bi = 0; bi < blocks.length; bi++) {
         const b = blocks[bi];
@@ -1231,7 +1248,7 @@ export async function generateDialogueAudit({
           sceneHasDialogue = true;
           dialogueBlocksEligible += 1;
           dialogueCharsEligible += bText.length;
-          sceneDlgBlockIds.push(bId);
+          dlgIdSet.add(bId);
         }
         blockLookup.set(bId, {
           scene_id: sceneId,
@@ -1248,25 +1265,28 @@ export async function generateDialogueAudit({
           const partTag = ch.total > 1 ? ` chunk=${ch.part}/${ch.total}` : '';
           windowLines.push({
             blockId: bId,
+            sceneId,
             isDialogue: isDlg,
-            charLen: ch.text.length,
+            start: ch.start,
+            end: ch.end,
             line: `[block_id=${bId} type=${bType}${curCue && isDlg ? ` cue="${curCue}"` : ''}${partTag}] ${ch.text}`,
           });
         }
       }
       if (sceneHasDialogue) {
+        sceneEligibleDlgIds.set(sceneId, dlgIdSet);
         // Split very large scenes into multiple bounded context units without dropping ANY block text.
         const UNIT_CHAR_LIMIT = 7500;
         const header = `SCENE ${sceneNumber} (scene_id=${sceneId}, heading="${sc.slugline || sc.heading || ''}"):\n`;
         let unitLines = [];
         let unitChars = header.length;
-        let unitDlgIds = new Set();
+        let unitDlgRanges = [];
         const flushUnit = () => {
           if (unitLines.length === 0) return;
           allSceneWindows.push({
             sceneId,
             sceneNumber,
-            dlgBlockIds: [...unitDlgIds],
+            dlgRanges: unitDlgRanges,
             text: header + unitLines.map(u => u.line).join('\n'),
           });
         };
@@ -1275,11 +1295,13 @@ export async function generateDialogueAudit({
             flushUnit();
             unitLines = [];
             unitChars = header.length;
-            unitDlgIds = new Set();
+            unitDlgRanges = [];
           }
           unitLines.push(wl);
           unitChars += wl.line.length + 1;
-          if (wl.isDialogue) unitDlgIds.add(wl.blockId);
+          if (wl.isDialogue) {
+            unitDlgRanges.push({ blockId: wl.blockId, sceneId: wl.sceneId, start: wl.start, end: wl.end });
+          }
         }
         flushUnit();
       }
@@ -1352,8 +1374,7 @@ export async function generateDialogueAudit({
     const summaries = [];
     let batchesSucceeded = 0;
     let failedBatches = 0;
-    const auditedSceneIds = new Set();
-    const auditedBlockIds = new Set();
+    const auditedRangesByBlock = new Map(); // blockId -> [{ start, end }]
     let lastProvider = llmStatus.provider;
     let lastModel = llmStatus.model;
     let lastFailureReason = null;
@@ -1375,9 +1396,12 @@ export async function generateDialogueAudit({
       batchesSucceeded += 1;
       lastProvider = llmRes.provider || lastProvider;
       lastModel = llmRes.model || lastModel;
+      // Record ONLY ranges from successful provider responses
       for (const sw of batch) {
-        auditedSceneIds.add(sw.sceneId);
-        for (const bid of sw.dlgBlockIds) auditedBlockIds.add(bid);
+        for (const rng of sw.dlgRanges) {
+          if (!auditedRangesByBlock.has(rng.blockId)) auditedRangesByBlock.set(rng.blockId, []);
+          auditedRangesByBlock.get(rng.blockId).push({ start: rng.start, end: rng.end });
+        }
       }
       if (llmRes.parsed.answer_summary) summaries.push(String(llmRes.parsed.answer_summary).trim());
 
@@ -1442,12 +1466,25 @@ export async function generateDialogueAudit({
       }
     }
 
-    const dialogueScenesAudited = auditedSceneIds.size;
-    const dialogueBlocksAudited = auditedBlockIds.size;
+    // Interval-merged unique dialogue character coverage + strict full-block / full-scene checks
     let dialogueCharsAudited = 0;
-    for (const bid of auditedBlockIds) {
-      const rec = blockLookup.get(bid);
-      if (rec) dialogueCharsAudited += rec.text.length;
+    const fullyAuditedBlockIds = new Set();
+    for (const [bid, rec] of blockLookup.entries()) {
+      if (rec.type !== 'dialogue' && rec.type !== 'dual') continue;
+      const rawRanges = auditedRangesByBlock.get(bid) || [];
+      const merged = mergeIntervals(rawRanges);
+      const coveredChars = merged.reduce((sum, r) => sum + Math.max(0, r.end - r.start), 0);
+      dialogueCharsAudited += Math.min(rec.text.length, coveredChars);
+      if (merged.length === 1 && merged[0].start === 0 && merged[0].end >= rec.text.length) {
+        fullyAuditedBlockIds.add(bid);
+      }
+    }
+    const dialogueBlocksAudited = fullyAuditedBlockIds.size;
+    let dialogueScenesAudited = 0;
+    for (const [, dlgIds] of sceneEligibleDlgIds.entries()) {
+      if (dlgIds.size > 0 && [...dlgIds].every(bid => fullyAuditedBlockIds.has(bid))) {
+        dialogueScenesAudited += 1;
+      }
     }
 
     if (batchesSucceeded === 0) {
@@ -1637,17 +1674,54 @@ export async function generateModuleSolution({
       }
     }
 
-    // Build targeted context strictly from resolved scene (or retrieved scenes) — never invent a source!
+    // Build authoritative immutable source context + track exact block IDs included in the prompt
+    const includedBlockIds = new Set();
+    let resolutionOrigin = 'none';
+    if (resolvedScene) {
+      resolutionOrigin = retrievedContextChunks.length > 0 ? 'rag' : 'explicit';
+    }
+
     let targetContext = '';
     if (resolvedScene) {
       const blocks = Array.isArray(resolvedScene.scene.blocks) ? resolvedScene.scene.blocks : [];
-      const body = blocks.map((b, bi) => `[block_id=${b.id || `${resolvedScene.sceneId}_blk_${bi + 1}`} type=${b.type || 'action'}] ${String(b.content || b.text || '').trim()}`).filter(l => !l.endsWith('] ')).join('\n');
-      targetContext = `TARGET SCENE ${resolvedScene.sceneNumber} (scene_id=${resolvedScene.sceneId}, heading="${resolvedScene.scene.slugline || resolvedScene.scene.heading || ''}"):\n${body.slice(0, 3500)}`;
-    } else if (retrievedContextChunks.length > 0) {
-      targetContext = retrievedContextChunks.map(c => `SCENE ${c.scene_number} (scene_id=${c.scene_id}):\n${String(c.text || '').slice(0, 1200)}`).join('\n\n');
+      const formattedBlocks = blocks.map((b, bi) => {
+        const bid = b.id || `${resolvedScene.sceneId}_blk_${bi + 1}`;
+        const txt = String(b.content || b.text || '').trim();
+        return txt ? { bid, isTarget: bid === resolvedBlockId, line: `[block_id=${bid} type=${b.type || 'action'}] ${txt}` } : null;
+      }).filter(Boolean);
+
+      // Ensure targeted block is ALWAYS included in full even when surrounding scene is long.
+      const CHAR_BUDGET = 3500;
+      const chosen = [];
+      let usedChars = 0;
+      const targetEntry = resolvedBlockId ? formattedBlocks.find(e => e.isTarget) : null;
+      if (targetEntry) {
+        chosen.push(targetEntry);
+        includedBlockIds.add(targetEntry.bid);
+        usedChars += targetEntry.line.length + 1;
+      }
+      for (const entry of formattedBlocks) {
+        if (includedBlockIds.has(entry.bid)) continue;
+        if (usedChars + entry.line.length + 1 > CHAR_BUDGET) continue;
+        chosen.push(entry);
+        includedBlockIds.add(entry.bid);
+        usedChars += entry.line.length + 1;
+      }
+      targetContext = `TARGET SCENE ${resolvedScene.sceneNumber} (scene_id=${resolvedScene.sceneId}, heading="${resolvedScene.scene.slugline || resolvedScene.scene.heading || ''}"):\n${chosen.map(c => c.line).join('\n')}`;
     } else {
       targetContext = 'NO SPECIFIC SCENE OR BLOCK COULD BE CONFIDENTLY RESOLVED FOR THIS LIMITATION. Do NOT invent a scene number, block ID, or quotation.';
     }
+
+    const authoritativeSource = Object.freeze({
+      resolved: Boolean(resolvedScene && !explicitTargetRejected),
+      origin: resolutionOrigin,
+      sceneId: resolvedScene ? resolvedScene.sceneId : null,
+      sceneNumber: resolvedScene ? resolvedScene.sceneNumber : null,
+      explicitBlockId: (resolutionOrigin === 'explicit' && resolvedBlockId) ? resolvedBlockId : null,
+      fallbackBlockId: resolvedBlockId,
+      includedBlockIds: Object.freeze([...includedBlockIds]),
+    });
+    const includedBlockIdSet = new Set(authoritativeSource.includedBlockIds);
 
     const systemPrompt = [
       'You are SCRIPTORA Script Coach. Provide a concrete, actionable solution grounded strictly in the provided screenplay context.',
@@ -1666,26 +1740,23 @@ export async function generateModuleSolution({
       return { available: false, reason: llmRes.reason || 'llm_failed', text: formatSafeLlmErrorMessage(llmRes.reason) };
     }
 
-    // Validate returned scene/block references as a RELATED PAIR belonging to the current screenplay!
-    const validSceneIds = new Set((canonical.chunks || []).map(c => c.scene_id));
+    // Bind final references strictly to the authoritative resolved source context (AI CANNOT redirect to another scene!).
     let retSceneId = null;
     let retBlockId = null;
     let retSceneNumber = null;
 
-    if (!explicitTargetRejected) {
-      const candidateSceneId = llmRes.parsed.scene_id && validSceneIds.has(String(llmRes.parsed.scene_id))
-        ? String(llmRes.parsed.scene_id)
-        : (resolvedScene ? resolvedScene.sceneId : null);
-      const candidateBlockId = llmRes.parsed.block_id ? String(llmRes.parsed.block_id) : resolvedBlockId;
-      if (candidateSceneId) {
-        retSceneId = candidateSceneId;
-        const idx = screenplay.scenes.findIndex((s, i) => (s.id || `scene_${s.number || i + 1}`) === retSceneId);
-        retSceneNumber = idx >= 0 ? Number(screenplay.scenes[idx].number || idx + 1) : (resolvedScene?.sceneNumber || null);
-        if (candidateBlockId) {
-          const blkRec = canonical.blocksById?.get(candidateBlockId);
-          if (blkRec && blkRec.scene_id === retSceneId) {
-            retBlockId = candidateBlockId;
-          }
+    if (authoritativeSource.resolved) {
+      retSceneId = authoritativeSource.sceneId;
+      retSceneNumber = authoritativeSource.sceneNumber;
+      if (authoritativeSource.explicitBlockId) {
+        retBlockId = authoritativeSource.explicitBlockId;
+      } else {
+        const aiBlk = llmRes.parsed.block_id ? String(llmRes.parsed.block_id) : null;
+        const aiBlkRec = aiBlk ? canonical.blocksById?.get(aiBlk) : null;
+        if (aiBlk && aiBlkRec && aiBlkRec.scene_id === authoritativeSource.sceneId && includedBlockIdSet.has(aiBlk)) {
+          retBlockId = aiBlk;
+        } else if (authoritativeSource.fallbackBlockId && includedBlockIdSet.has(authoritativeSource.fallbackBlockId)) {
+          retBlockId = authoritativeSource.fallbackBlockId;
         }
       }
     }
@@ -1695,7 +1766,8 @@ export async function generateModuleSolution({
       module: moduleKey,
       limitation_id: limId,
       solution: String(llmRes.parsed.solution).trim(),
-      target_resolved: Boolean(retSceneId && !explicitTargetRejected),
+      target_resolved: authoritativeSource.resolved,
+      resolution_origin: authoritativeSource.origin,
       scene_id: retSceneId,
       scene_number: retSceneNumber,
       block_id: retBlockId,

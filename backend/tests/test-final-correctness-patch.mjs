@@ -311,4 +311,112 @@ await test('5/6/7/8. Get Solution accepts valid pair, rejects cross-scene block,
   });
 });
 
+// 9. Dialogue Audit partial chunk failure excludes failed range, counts block/scene incomplete, and never caches
+await test('9. Failed middle chunk in multi-chunk block accurately reports partial coverage and is NOT cached', async () => {
+  await withMockEnv(async () => {
+    clearMemoryAiCacheForTest();
+    const sid = 'patch-partial-mid';
+    const hugeDlg = 'Alpha beta gamma delta epsilon zeta eta theta. '.repeat(260); // >12,000 chars -> 4 chunks (2+ batches)
+    let shardWrites = 0;
+
+    db.scripts.push({ id: sid, ownerId: 'u_p9', title: 'Partial Mid', encrypted: false });
+    db.screenplays[sid] = {
+      id: sid,
+      title: 'Partial Mid',
+      scenes: [{
+        id: 'sc_1',
+        number: 1,
+        slugline: 'INT. LAB - NIGHT',
+        blocks: [
+          { id: 'c1', type: 'character', content: 'NAINA' },
+          { id: 'd1', type: 'dialogue', content: hugeDlg },
+        ],
+      }],
+    };
+
+    let callIdx = 0;
+    const mockFetch = async () => {
+      callIdx += 1;
+      if (callIdx === 2) {
+        return { ok: false, status: 400, json: async () => ({ error: 'bad_request' }) };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ choices: [{ message: { content: JSON.stringify({ available: true, answer_summary: 'OK', findings: [] }) } }] }),
+      };
+    };
+
+    try {
+      const res = await generateDialogueAudit({
+        scriptId: sid, userId: 'u_p9', consentGranted: true, fetchImpl: mockFetch,
+        saveShardFn: async () => { shardWrites += 1; return true; },
+      });
+      assert.equal(res.available, true);
+      assert(res.coverage.failed_batches === 1);
+      assert.equal(res.coverage.complete, false);
+      assert.equal(res.coverage.dialogue_blocks_audited, 0, 'Partially covered block MUST NOT count as fully audited');
+      assert.equal(res.coverage.dialogue_scenes_audited, 0, 'Scene with partially covered block MUST NOT count as fully audited');
+      assert(res.coverage.dialogue_chars_audited > 0 && res.coverage.dialogue_chars_audited < res.coverage.dialogue_chars_eligible, 'Audited chars must exclude failed chunk range');
+      assert.equal(shardWrites, 0, 'Incomplete audit MUST NOT be cached durably');
+    } finally {
+      db.scripts = db.scripts.filter(s => s.id !== sid);
+      delete db.screenplays[sid];
+    }
+  });
+});
+
+// 10. Get Solution authoritative source binding — AI cannot redirect to another valid scene or excluded block
+await test('10. Get Solution locks to authoritative resolved source even if AI returns another valid scene/block', async () => {
+  await withMockEnv(async () => {
+    clearMemoryAiCacheForTest();
+    const sid = 'patch-auth-bind';
+    db.scripts.push({ id: sid, ownerId: 'u_p10', title: 'Bind Test', encrypted: false });
+    db.screenplays[sid] = {
+      id: sid,
+      title: 'Bind Test',
+      scenes: [
+        { id: 'sc_1', number: 1, slugline: 'INT. A - DAY', blocks: [{ id: 'blk_1', type: 'action', content: 'Actual target block.' }] },
+        { id: 'sc_2', number: 2, slugline: 'INT. B - NIGHT', blocks: [{ id: 'blk_2', type: 'action', content: 'Different valid scene.' }] },
+      ],
+    };
+
+    try {
+      // Explicit target sc_1 / blk_1, AI tries to redirect to sc_2 / blk_2
+      const redirected = await generateModuleSolution({
+        scriptId: sid, userId: 'u_p10', moduleKey: 'cinema', limitationId: 'bind_1',
+        limitationText: 'Expand visual beat.', targetSceneId: 'sc_1', targetSceneNumber: 1, targetBlockId: 'blk_1',
+        consentGranted: true,
+        fetchImpl: async () => ({
+          ok: true, status: 200,
+          json: async () => ({ choices: [{ message: { content: JSON.stringify({ solution: 'Try visual contrast.', scene_id: 'sc_2', block_id: 'blk_2' }) } }] }),
+        }),
+        saveShardFn: async () => true,
+      });
+      assert.equal(redirected.target_resolved, true);
+      assert.equal(redirected.scene_id, 'sc_1', 'AI MUST NOT redirect away from authoritative sc_1');
+      assert.equal(redirected.block_id, 'blk_1', 'AI MUST NOT redirect away from authoritative blk_1');
+      assert.equal(redirected.resolution_origin, 'explicit');
+
+      // Scene-only target where AI tries to return valid blk_2 from sc_2
+      const sceneOnly = await generateModuleSolution({
+        scriptId: sid, userId: 'u_p10', moduleKey: 'cinema', limitationId: 'bind_2',
+        limitationText: 'Expand visual beat.', targetSceneId: 'sc_1', targetSceneNumber: 1,
+        consentGranted: true,
+        fetchImpl: async () => ({
+          ok: true, status: 200,
+          json: async () => ({ choices: [{ message: { content: JSON.stringify({ solution: 'Use lighting.', scene_id: 'sc_2', block_id: 'blk_2' }) } }] }),
+        }),
+        saveShardFn: async () => true,
+      });
+      assert.equal(sceneOnly.target_resolved, true);
+      assert.equal(sceneOnly.scene_id, 'sc_1');
+      assert.equal(sceneOnly.block_id, null, 'Block from another scene MUST be discarded');
+    } finally {
+      db.scripts = db.scripts.filter(s => s.id !== sid);
+      delete db.screenplays[sid];
+    }
+  });
+});
+
 console.log(`\nALL ${passed} FINAL CORRECTNESS PATCH TESTS PASSED`);
