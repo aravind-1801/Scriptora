@@ -752,6 +752,7 @@ export async function hydrateCloudDb({ force = false } = {}) {
       // 5. Idempotently backfill any legacy users without identity records
       await backfillLegacyUsersToIdentities(true);
 
+      hydrateAiCacheRecords(shards.ai_cache || []);
       hydrated = true;
       console.log(`[CloudStore:${mode}|Identity:${relAuth.mode}] Hydrated ${db.users.length} users, ${db.authIdentities.length} identities, ${db.scripts.length} scripts.`);
     } catch (err) {
@@ -769,6 +770,8 @@ export async function hydrateCloudDb({ force = false } = {}) {
 
   return hydrationPromise;
 }
+
+import { hydrateAiCacheRecords } from '../services/rag/aiCacheService.js';
 
 export async function ensureDbReady() {
   if (!hydrated) {

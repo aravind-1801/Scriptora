@@ -35,9 +35,11 @@ export function resolveAnalysisSync(script, screenplay = null) {
   const sp = screenplay || resolveScreenplaySync(scriptId);
 
   if (sp && Array.isArray(sp.scenes)) {
+    const extraction = extractProductionBreakdownDeterministic(sp, scriptId);
     return analyzeScreenplayDeterministic(sp, {
       script,
-      context: script?.context || null
+      context: script?.context || null,
+      productionExtraction: extraction
     });
   }
 

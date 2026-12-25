@@ -11,6 +11,16 @@
 
 import { cleanCharacterCue, parseSluglineParts } from './screenplayAnalytics.js';
 
+export const SUPPORTED_PRODUCTION_CATEGORIES = Object.freeze([
+  'Cast',
+  'Locations',
+  'Props',
+  'Vehicles',
+  'Costumes',
+  'Practical FX',
+  'Animals'
+]);
+
 const GAZETTEERS = Object.freeze({
   Vehicles: [
     'ambulance', 'bicycle', 'bike', 'boat', 'bus', 'cab', 'car', 'chopper', 'cruiser',

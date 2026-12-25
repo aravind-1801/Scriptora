@@ -26,7 +26,11 @@ import {
   runAiOrchestrator,
   generateAiBrief,
   generateModuleInsight,
+  generateDialogueAudit,
+  generateModuleSolution,
 } from '../services/rag/aiOrchestrator.js';
+import { getAiCacheSummary } from '../services/rag/aiCacheService.js';
+import { chunkScreenplay } from '../services/rag/screenplayChunker.js';
 import { sendJson, readBody, getAuthUser } from '../utils/http.js';
 
 export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
@@ -407,6 +411,61 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
       consentGranted,
     });
     sendJson(res, 200, result);
+    return true;
+  }
+
+  const intelDialogueAuditMatch = pathname.match(/^\/intelligence\/([a-zA-Z0-9_-]+)\/dialogue-audit$/);
+  if (intelDialogueAuditMatch && method === 'POST') {
+    const user = await getAuthUser(req, true);
+    const scriptId = intelDialogueAuditMatch[1];
+    const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+    if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
+    const script = db.scripts.find(s => s.id === scriptId) || null;
+    const isE2ee = Boolean(script?.isE2ee || script?.encrypted);
+    const consentGranted = getEffectiveAiConsent(user.id, scriptId, { isE2ee }).granted;
+    const result = await generateDialogueAudit({
+      scriptId,
+      userId: user.id,
+      isE2ee,
+      consentGranted,
+    });
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  const intelSolutionMatch = pathname.match(/^\/intelligence\/([a-zA-Z0-9_-]+)\/module-solution$/);
+  if (intelSolutionMatch && method === 'POST') {
+    const user = await getAuthUser(req, true);
+    const scriptId = intelSolutionMatch[1];
+    const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+    if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
+    const body = await readBody(req);
+    const script = db.scripts.find(s => s.id === scriptId) || null;
+    const isE2ee = Boolean(script?.isE2ee || script?.encrypted);
+    const consentGranted = getEffectiveAiConsent(user.id, scriptId, { isE2ee }).granted;
+    const result = await generateModuleSolution({
+      scriptId,
+      userId: user.id,
+      moduleKey: String(body.module || '').toLowerCase(),
+      limitationId: String(body.limitationId || 'general'),
+      limitationText: String(body.limitationText || ''),
+      isE2ee,
+      consentGranted,
+    });
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  const intelCacheSummaryMatch = pathname.match(/^\/intelligence\/([a-zA-Z0-9_-]+)\/ai-cache-summary$/);
+  if (intelCacheSummaryMatch && method === 'GET') {
+    const user = await getAuthUser(req, true);
+    const scriptId = intelCacheSummaryMatch[1];
+    const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+    if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
+    const screenplay = db.screenplays?.[scriptId];
+    const canonicalSha = screenplay ? chunkScreenplay(screenplay, { scriptId, ownerId: user.id }).content_sha256 : null;
+    const summary = getAiCacheSummary({ userId: user.id, scriptId, canonicalContentSha256: canonicalSha });
+    sendJson(res, 200, { scriptId, canonical_content_sha256: canonicalSha, modules: summary });
     return true;
   }
 

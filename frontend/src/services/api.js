@@ -3028,11 +3028,48 @@ export async function fetchModuleInsight(scriptId, moduleKey) {
       text: 'Could not reach the AI analysis service right now. Check your connection and try again.'
     };
   }
-  return {
-    available: false,
-    reason: 'llm_unavailable',
-    text: 'AI generation is currently unavailable. Please check the AI provider configuration.'
-  };
+  return { available: false, reason: 'unexpected_response', text: 'AI analysis is currently unavailable.' };
+}
+
+export async function fetchDialogueAudit(scriptId) {
+  if (!scriptId) return { available: false, reason: 'missing_script', findings: [] };
+  if (isLocalMode()) {
+    return { available: false, reason: 'local_mode', findings: [], answer_summary: 'Contextual AI dialogue audit requires a cloud-connected screenplay.' };
+  }
+  try {
+    const data = await request(`/intelligence/${scriptId}/dialogue-audit`, { method: 'POST', body: JSON.stringify({}) });
+    if (data && typeof data === 'object') return data;
+  } catch (err) {
+    return { available: false, reason: 'provider_network_error', findings: [], answer_summary: err?.message || 'Contextual AI dialogue audit is currently unavailable.' };
+  }
+  return { available: false, reason: 'unexpected_response', findings: [] };
+}
+
+export async function fetchModuleSolution(scriptId, { module, limitationId, limitationText }) {
+  if (!scriptId || !module) return { available: false, reason: 'missing_script', text: 'Select a screenplay first.' };
+  if (isLocalMode()) {
+    return { available: false, reason: 'local_mode', text: 'External AI solutions require a cloud-connected screenplay.' };
+  }
+  try {
+    const data = await request(`/intelligence/${scriptId}/module-solution`, {
+      method: 'POST',
+      body: JSON.stringify({ module, limitationId, limitationText })
+    });
+    if (data && typeof data === 'object') return data;
+  } catch (err) {
+    return { available: false, reason: 'provider_network_error', text: err?.message || 'Could not reach the AI solution service.' };
+  }
+  return { available: false, reason: 'unexpected_response', text: 'Could not generate a grounded solution right now.' };
+}
+
+export async function fetchAiCacheSummary(scriptId) {
+  if (!scriptId || isLocalMode()) return null;
+  try {
+    const data = await request(`/intelligence/${scriptId}/ai-cache-summary`, { method: 'GET' });
+    return data && typeof data === 'object' ? data : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function autoExtractProductionBreakdown(scriptId, { apply = true, screenplay = null } = {}) {

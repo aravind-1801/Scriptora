@@ -1554,14 +1554,17 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
             outEl.textContent = 'AI authorization required before generating a solution. No screenplay content was sent.';
             return;
           }
-          const prompt = `Provide a concrete, screenplay-grounded solution (relevant scene number, exact issue, suggested revision without inventing plot events or altering the script automatically) for this ${type} limitation: ${btn.getAttribute('data-solution-prompt') || ''}`;
-          const res = await sendAiChatMessage({ message: prompt, scriptId, token });
-          const solText = String(res?.reply || res?.answer || '').trim();
-          if (solText) {
+          const solRes = await api.fetchModuleSolution(scriptId, {
+            module: type,
+            limitationId: limId,
+            limitationText: btn.getAttribute('data-solution-prompt') || ''
+          });
+          const solText = String(solRes?.solution || '').trim();
+          if (solRes?.available && solText) {
             writeCachedSolution({ ownerId, scriptId, moduleKey: type, clientRevisionHash: clientRevHash, limitationId: limId, solution: solText });
             outEl.textContent = solText;
           } else {
-            outEl.textContent = 'Could not generate a grounded solution right now. Please try again later.';
+            outEl.textContent = solRes?.text || 'Could not generate a grounded solution right now. Please try again later.';
           }
         } catch (err) {
           outEl.textContent = err?.message || 'Could not reach the AI solution service right now.';
@@ -1826,6 +1829,88 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
             renderFindingsList(buildAiModuleFindings(expectedType, err, 'error'));
           } finally {
             window.__scriptoraModuleInsightInFlight.delete(inFlightKey);
+          }
+        })();
+      }
+    }
+  }
+
+  // Dialogue contextual AI Audit auto-load (combines deterministic structural findings + validated AI findings)
+  if (type === 'dialogue' && scriptId && !isLocalMode()) {
+    const ownerId = getActiveOwnerScope(store);
+    const clientRevHash = analysis?.contentSha256 || 'default';
+    const expectedScriptId = scriptId;
+    const dlgInFlightKey = `${ownerId}:${expectedScriptId}:dialogue_audit:${clientRevHash}`;
+
+    const mapAiDialogueFindings = (aiFindings = []) => aiFindings.map(af => ({
+      scene: `Scene ${String(af.scene_number || 1).padStart(2, '0')}`,
+      tag: `${af.severity === 'WARNING' ? 'AI Review' : 'AI Advisory'} · ${String(af.type || 'dialogue').replace(/_/g, ' ')}`,
+      tagClass: af.severity === 'WARNING'
+        ? 'bg-amber-50 text-amber-700 border border-amber-200'
+        : 'bg-indigo-50 text-indigo-700 border border-indigo-200',
+      title: `${af.character ? `${af.character} — ` : ''}${String(af.type || 'Dialogue Review').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}`,
+      desc: [
+        af.quote ? `"${String(af.quote).trim()}"` : '',
+        af.reason ? af.reason : '',
+        af.suggestion ? `Suggestion: ${af.suggestion}` : '',
+        typeof af.confidence === 'number' ? `AI-assisted (confidence ${Math.round(af.confidence * 100)}%)` : 'AI-assisted'
+      ].filter(Boolean).join('\n\n'),
+      targetScene: af.scene_number || 1,
+      hideEditorButton: !af.scene_number
+    }));
+
+    const mergeDialogueFindings = (detItems, aiRes) => {
+      const det = Array.isArray(detItems) ? detItems : [];
+      if (!aiRes || aiRes.available !== true) {
+        return [
+          ...det,
+          {
+            scene: 'Contextual AI Review',
+            tag: 'Unavailable',
+            tagClass: 'bg-slate-100 text-slate-600 border border-slate-200',
+            title: 'Contextual AI dialogue audit unavailable',
+            desc: String(aiRes?.answer_summary || 'Showing deterministic structural dialogue checks only.'),
+            targetScene: null,
+            hideEditorButton: true
+          }
+        ];
+      }
+      const aiCards = mapAiDialogueFindings(aiRes.findings || []);
+      return [...aiCards, ...det];
+    };
+
+    const cachedDlg = readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: 'dialogue_audit', clientRevisionHash: clientRevHash });
+    if (cachedDlg) {
+      const detOnly = buildVectorFindings('dialogue', analysis, extractionNow, currentSceneData, currentCharData);
+      renderFindingsList(mergeDialogueFindings(detOnly, cachedDlg));
+    } else {
+      window.__scriptoraModuleInsightInFlight = window.__scriptoraModuleInsightInFlight || new Set();
+      if (!window.__scriptoraModuleInsightInFlight.has(dlgInFlightKey)) {
+        window.__scriptoraModuleInsightInFlight.add(dlgInFlightKey);
+        (async () => {
+          try {
+            const consent = await ensureUnifiedAiConsent({
+              scriptId: expectedScriptId,
+              scriptTitle: script?.title || 'Screenplay',
+              isE2ee: Boolean(script?.isE2ee || script?.encrypted),
+              token: getAuthTokenSafe(),
+            });
+            if (!consent.granted) return;
+            const res = await api.fetchDialogueAudit(expectedScriptId);
+            if (store.state.selectedScriptId && store.state.selectedScriptId !== expectedScriptId) return;
+            if (res?.available) {
+              writeCachedAiInsight({
+                ownerId,
+                scriptId: expectedScriptId,
+                moduleKey: 'dialogue_audit',
+                clientRevisionHash: clientRevHash,
+                result: { ...res, answer: res.answer_summary || 'Dialogue audit completed.' },
+              });
+            }
+            const detOnly = buildVectorFindings('dialogue', analysis, extractionNow, currentSceneData, currentCharData);
+            renderFindingsList(mergeDialogueFindings(detOnly, res));
+          } finally {
+            window.__scriptoraModuleInsightInFlight.delete(dlgInFlightKey);
           }
         })();
       }

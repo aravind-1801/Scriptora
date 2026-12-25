@@ -238,7 +238,7 @@ function detectConsecutiveRuns(scenes, predicateFn, minRun = 2) {
 /**
  * Primary deterministic analysis entrypoint.
  */
-export function analyzeScreenplayDeterministic(screenplay, { script = null, context = null, lintResult = null } = {}) {
+export function analyzeScreenplayDeterministic(screenplay, { script = null, context = null, lintResult = null, productionExtraction = null } = {}) {
   const startMs = Date.now();
   const scenesRaw = Array.isArray(screenplay?.scenes) ? screenplay.scenes : [];
   const contentSha256 = computeScreenplayHashSync(screenplay);
@@ -1035,11 +1035,32 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       makeComp('time', 'Time', contCatScore('time'), continuityIssues.filter(i => i.category === 'time').length, 'flags', 'deterministic', 'max(0, 100 - warn×10 - info×3)'),
       makeComp('story_action', 'Story & Action', contCatScore('story_action'), continuityIssues.filter(i => (i.category || 'story_action') === 'story_action').length, 'flags', 'deterministic', 'max(0, 100 - warn×10 - info×3)'),
     ],
-    production: totalScenes > 0 ? [
-      makeComp('heading_coverage', 'Heading Coverage', headingCoverage * 100, `${standardHeadings}/${totalScenes}`, 'ratio', 'deterministic', 'standardHeadings / totalScenes × 100'),
-      makeComp('location_clarity', 'Location Clarity', locClarityRatio * 100, Math.round(locClarityRatio * 100), '%', 'deterministic', 'clearLocations / totalScenes × 100'),
-      makeComp('cast_density', 'Cast Presence', speakingCharCount > 0 ? Math.min(100, (speakingCharCount / Math.max(1, totalScenes)) * 50 + 50) : 0, speakingCharCount, 'cast', 'measured', 'Measured speaking cast ratio indicator'),
-    ] : [],
+    production: totalScenes > 0 ? (() => {
+      const SUPPORTED_CATS = ['Cast', 'Locations', 'Props', 'Vehicles', 'Costumes', 'Practical FX', 'Animals'];
+      let catCovPct = null;
+      let catRaw = 'Unavailable';
+      let catAvail = false;
+      if (productionExtraction && typeof productionExtraction === 'object' && productionExtraction.byCategory && typeof productionExtraction.byCategory === 'object') {
+        const populatedCount = SUPPORTED_CATS.filter(cat => (Number(productionExtraction.byCategory[cat]) || 0) > 0).length;
+        catCovPct = (populatedCount / SUPPORTED_CATS.length) * 100;
+        catRaw = `${populatedCount}/${SUPPORTED_CATS.length}`;
+        catAvail = true;
+      }
+      return [
+        makeComp('heading_coverage', 'Heading Coverage', headingCoverage * 100, `${standardHeadings}/${totalScenes}`, 'ratio', 'deterministic', 'standardHeadings / totalScenes × 100'),
+        makeComp('location_clarity', 'Location Clarity', locClarityRatio * 100, Math.round(locClarityRatio * 100), '%', 'deterministic', 'clearLocations / totalScenes × 100'),
+        {
+          key: 'category_coverage',
+          label: 'Production Category Coverage',
+          value: catAvail ? Math.round(catCovPct) : null,
+          raw_value: catRaw,
+          unit: 'categories',
+          source: 'deterministic production extractor',
+          method: 'Populated supported categories / 7 supported categories × 100',
+          available: catAvail
+        },
+      ];
+    })() : [],
     characterArc: (speakingCharCount >= 1 && totalScenes >= 1) ? [
       makeComp('lead_spread', 'Lead Spread', (spreadPtsRadar / 45) * 100, leadProgRadar.filter(c => c > 0).length, 'quarters', 'deterministic', 'spreadPts / 45 × 100'),
       makeComp('share_balance', 'Share Balance', (shareBalancePtsRadar / 35) * 100, topSpeakerShare, '%', 'deterministic', 'shareBalancePts / 35 × 100'),

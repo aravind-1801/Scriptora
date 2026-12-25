@@ -96,7 +96,7 @@ export function renderIntelligenceGraphsScreen(scriptIdParam = null) {
       title: 'Production',
       kind: 'Rule-Assisted Coverage',
       axes: (rp.production || []).map(c => ({ label: c.label, value: c.value })),
-      desc: 'Measures standard heading coverage, location clarity, and speaking cast presence.',
+      desc: 'Measures standard heading coverage, location clarity, and Production Category Coverage across the 7 supported extractor categories.',
     },
     {
       key: 'character-arc',
