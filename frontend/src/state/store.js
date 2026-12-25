@@ -2,6 +2,7 @@
 import * as api from '../services/api.js';
 import { isLocalMode, getDataMode } from '../services/dataMode.js';
 import * as localRepo from '../services/localRepository.js';
+import { migrateLegacyProductionDataForUser } from '../utils/productionLegacyMigration.js';
 import { applyTheme, initSystemThemeListener, getStoredAppearance } from '../services/theme.js';
 
 export function isSessionUsableStatus(status) {
@@ -234,6 +235,13 @@ class Store {
         unreadNotifications: unreadCount,
         settings
       });
+      // Non-blocking automatic legacy Production data migration on session restore / login
+      if (resolvedStatus === 'authenticated' && user?.id) {
+        migrateLegacyProductionDataForUser({
+          ownerId: user.id,
+          scripts: scripts || [],
+        }).catch(() => {});
+      }
     } catch (err) {
       console.error("Init store error:", err);
       const cachedUser = (() => {
