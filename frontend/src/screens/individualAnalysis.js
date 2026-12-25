@@ -1812,6 +1812,26 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
         scoreEl.className = `font-heading font-extrabold text-3xl sm:text-4xl ${hasScore ? 'text-blue-600' : 'text-slate-400'} tracking-tight`;
         if (labelEl) labelEl.textContent = hasScore ? '/ 100' : 'Not evaluated';
       }
+      const pf = updatedAnalysis?.productionFeasibility;
+      const baseProdFindings = buildVectorFindings('production', updatedAnalysis, extractionNow, currentSceneData, currentCharData, screenplay);
+      if (pf && pf.constraintsApplied) {
+        const parts = [];
+        if (pf.shootDays) parts.push(`Schedule pace: ${pf.scenesPerDay} scene(s)/day and ${pf.locationsPerDay} location(s)/day across ${pf.shootDays} shoot day(s).`);
+        if (pf.budgetInr) parts.push(`Entered budget: ₹${pf.budgetInr.toLocaleString('en-IN')} (planning heuristic only — not a vendor quote or exact cost estimate).`);
+        if (pf.unconfirmedItemsCount > 0) parts.push(`${pf.unconfirmedItemsCount}/${pf.totalExtractedItems} extracted item(s) remain Needs Review until confirmed.`);
+        const feasibilityCard = {
+          scene: 'Planning Feasibility',
+          tag: 'Heuristic Estimate',
+          tagClass: 'bg-sky-50 text-sky-700 border border-sky-200',
+          title: 'Production constraints updated',
+          desc: parts.join('\n'),
+          targetScene: null,
+          hideEditorButton: true,
+        };
+        renderFindingsList([feasibilityCard, ...baseProdFindings]);
+      } else {
+        renderFindingsList(baseProdFindings);
+      }
     };
     const bindNumericInput = (el, maxVal) => {
       if (!el) return;

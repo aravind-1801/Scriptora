@@ -70,9 +70,11 @@ export function renderIntelligenceDashboardScreen() {
     if (localRec && isModuleComplete(moduleKey, localRec) && typeof localRec.score === 'number' && Number.isFinite(localRec.score)) {
       return Math.round(localRec.score);
     }
+    // Never accept a summary-only server cache record as proof of a completed audit.
     const srv = readServerAiSummary({ ownerId, scriptId, clientRevisionHash: clientRevHash });
-    if (srv && srv[moduleKey] && typeof srv[moduleKey].score === 'number' && Number.isFinite(srv[moduleKey].score)) {
-      return Math.round(srv[moduleKey].score);
+    const srvRec = srv && srv[moduleKey];
+    if (srvRec && isModuleComplete(moduleKey, srvRec) && typeof srvRec.score === 'number' && Number.isFinite(srvRec.score)) {
+      return Math.round(srvRec.score);
     }
     return null;
   };

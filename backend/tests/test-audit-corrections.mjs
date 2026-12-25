@@ -297,14 +297,22 @@ try {
     }
   });
 
-  await test('6. Scoring methodology evaluates 7 deterministic categories, keeps AI modules separate & discloses rubrics and coverage', () => {
+  await test('6. Scoring methodology keeps incomplete Continuity/Production null, evaluates 5 core deterministic categories (6 with extraction) & discloses rubrics', () => {
     const out = analyzeScreenplayDeterministic(db.screenplays[TEST_SCRIPT_ID], { script: { id: TEST_SCRIPT_ID } });
     assert(typeof out.scores.characterArc === 'number' && out.scores.characterArc >= 0 && out.scores.characterArc <= 100, 'characterArc must be a valid 0-100 deterministic index');
     assert(typeof out.scores.storyStructure === 'number' && out.scores.storyStructure >= 0 && out.scores.storyStructure <= 100, 'storyStructure must be a valid 0-100 deterministic index');
     assert.equal(out.scores.emotion, null);
     assert.equal(out.scores.theme, null);
     assert.equal(out.scores.cinema, null);
-    assert.equal(out.scoreCoverage.evaluatedCount, 7);
+    assert.equal(out.scores.continuity, null, 'Continuity must remain null until all 4 dimensions (including story_action AI audit) are evaluated');
+    assert.equal(out.scores.production, null, 'Production must remain null until extraction completes');
+    assert.equal(out.scoreCoverage.evaluatedCount, 5, 'Without extraction or 4-dim continuity AI audit, exactly 5 deterministic categories are evaluated');
+    const outWithExt = analyzeScreenplayDeterministic(db.screenplays[TEST_SCRIPT_ID], {
+      script: { id: TEST_SCRIPT_ID },
+      productionExtraction: { status: 'completed', items: [] },
+    });
+    assert(typeof outWithExt.scores.production === 'number', 'Completed extraction unlocks deterministic production score');
+    assert.equal(outWithExt.scoreCoverage.evaluatedCount, 6, 'With completed extraction, 6 categories are evaluated (continuity still awaits 4-dim AI audit)');
     assert(out.scoreRubrics.pacing.method && out.scoreRubrics.pacing.evidence && out.scoreRubrics.pacing.limitations && out.scoreRubrics.pacing.improve);
     assert.equal(out.vectorStatus.emotion.status, 'llm_assisted_no_ml');
     assert.equal(out.vectorStatus.theme.status, 'llm_assisted_no_ml');

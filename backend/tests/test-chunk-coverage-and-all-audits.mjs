@@ -535,4 +535,37 @@ await test('13. Deterministic Dialogue evidence preserves >30 blocks, blockId, e
   assert.ok(indSrc.includes('data-block-id='), 'Editor buttons must carry exact blockId');
 });
 
+await test('14. Server summary cache cannot bypass isModuleComplete, and Dialogue issues directly govern score without touching evidence', async () => {
+  const dashSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceDashboard.js'), 'utf8');
+  assert.ok(dashSrc.includes('isModuleComplete(moduleKey, srvRec)'), 'Server summary cache MUST pass isModuleComplete before showing an AI score');
+
+  const { analyzeScreenplayDeterministic } = await import('../../shared/screenplay-core/src/screenplayAnalytics.js');
+  const sharedFixture = {
+    id: 'dlg-agree-1',
+    title: 'Shared Dialogue Fixture',
+    scenes: [{
+      id: 'sc_1',
+      number: 1,
+      slugline: 'INT. CAFE - DAY',
+      blocks: [
+        { id: 'c1', type: 'character', content: 'MEERA' },
+        { id: 'd1', type: 'dialogue', content: 'Hi, are you ready?' },
+        { id: 'c2', type: 'character', content: 'ARJUN' },
+        { id: 'd2', type: 'dialogue', content: 'I kept thinking about that night for weeks and every time I tried to explain what happened it felt like nobody wanted to listen so I finally wrote everything down carefully hoping you would read it before we leave tomorrow morning!' },
+      ],
+    }],
+  };
+  const cleanOnly = analyzeScreenplayDeterministic({
+    ...sharedFixture,
+    scenes: [{ ...sharedFixture.scenes[0], blocks: sharedFixture.scenes[0].blocks.slice(0, 2) }],
+  });
+  const withIssue = analyzeScreenplayDeterministic(sharedFixture);
+  assert.equal(cleanOnly.dialogueIssues.length, 0, 'Clean short dialogue passage must produce 0 findings');
+  assert.ok(withIssue.dialogueIssues.length >= 1, 'Extended speech must produce a real finding');
+  assert.equal(withIssue.dialogueEvidence.length, 2, 'Both dialogue blocks remain in tracked evidence');
+  assert.equal(withIssue.dialogueEvidence[1].blockId, 'd2');
+  assert.ok(withIssue.dialogueEvidence[1].text.includes('before we leave tomorrow morning!'));
+  assert.ok(withIssue.scores.dialogue < 100, `Dialogue with genuine findings must score < 100, got ${withIssue.scores.dialogue}`);
+});
+
 console.log(`\nALL ${passed} CHUNK COVERAGE & ALL-5-AUDITS TESTS PASSED.`);
