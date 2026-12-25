@@ -1178,11 +1178,35 @@ export async function generateDialogueAudit({
       }
     }
 
-    // Collect ALL dialogue-containing scenes and ALL eligible dialogue blocks (no 18-scene cap).
+    // Collect ALL dialogue-containing scenes and ALL eligible dialogue blocks WITHOUT truncating text.
+    const BLOCK_CHUNK_SIZE = 3200;
+    const BLOCK_CHUNK_OVERLAP = 200;
+    const chunkBlockText = (text) => {
+      if (text.length <= BLOCK_CHUNK_SIZE) return [{ part: 1, total: 1, text }];
+      const parts = [];
+      let start = 0;
+      while (start < text.length) {
+        const end = Math.min(text.length, start + BLOCK_CHUNK_SIZE);
+        parts.push({ part: parts.length + 1, total: 0, text: text.slice(start, end) });
+        if (end >= text.length) break;
+        start = Math.max(start + 1, end - BLOCK_CHUNK_OVERLAP);
+      }
+      parts.forEach(p => { p.total = parts.length; });
+      return parts;
+    };
+
+    const normalizeCueBase = (raw) => String(raw || '')
+      .replace(/\^$/, '')
+      .replace(/\s*\([^)]*\)\s*/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toUpperCase();
+
     const allSceneWindows = [];
     const blockLookup = new Map();
     const sceneLookup = new Map();
     let dialogueBlocksEligible = 0;
+    let dialogueCharsEligible = 0;
 
     for (let si = 0; si < screenplay.scenes.length; si++) {
       const sc = screenplay.scenes[si];
@@ -1193,7 +1217,7 @@ export async function generateDialogueAudit({
 
       let curCue = null;
       let sceneHasDialogue = false;
-      let sceneDlgBlocks = 0;
+      const sceneDlgBlockIds = [];
       const windowLines = [];
       for (let bi = 0; bi < blocks.length; bi++) {
         const b = blocks[bi];
@@ -1202,10 +1226,12 @@ export async function generateDialogueAudit({
         const bText = String(b.content || b.text || '').trim();
         if (!bText) continue;
         if (bType === 'character') curCue = bText.toUpperCase();
-        if (bType === 'dialogue' || bType === 'dual') {
+        const isDlg = bType === 'dialogue' || bType === 'dual';
+        if (isDlg) {
           sceneHasDialogue = true;
-          sceneDlgBlocks += 1;
           dialogueBlocksEligible += 1;
+          dialogueCharsEligible += bText.length;
+          sceneDlgBlockIds.push(bId);
         }
         blockLookup.set(bId, {
           scene_id: sceneId,
@@ -1213,18 +1239,49 @@ export async function generateDialogueAudit({
           block_id: bId,
           type: bType,
           text: bText,
-          character: (bType === 'dialogue' || bType === 'dual' || bType === 'parenthetical') ? curCue : (bType === 'character' ? curCue : null),
+          character: (isDlg || bType === 'parenthetical') ? curCue : (bType === 'character' ? curCue : null),
+          character_base: (isDlg || bType === 'parenthetical' || bType === 'character') ? normalizeCueBase(curCue) : null,
         });
         if (bType === 'action' || bType === 'shot') curCue = null;
-        windowLines.push(`[block_id=${bId} type=${bType}${curCue && (bType === 'dialogue' || bType === 'dual') ? ` cue="${curCue}"` : ''}] ${bText.slice(0, 320)}`);
+        const chunks = chunkBlockText(bText);
+        for (const ch of chunks) {
+          const partTag = ch.total > 1 ? ` chunk=${ch.part}/${ch.total}` : '';
+          windowLines.push({
+            blockId: bId,
+            isDialogue: isDlg,
+            charLen: ch.text.length,
+            line: `[block_id=${bId} type=${bType}${curCue && isDlg ? ` cue="${curCue}"` : ''}${partTag}] ${ch.text}`,
+          });
+        }
       }
       if (sceneHasDialogue) {
-        allSceneWindows.push({
-          sceneId,
-          sceneNumber,
-          dialogueBlocks: sceneDlgBlocks,
-          text: `SCENE ${sceneNumber} (scene_id=${sceneId}, heading="${sc.slugline || sc.heading || ''}"):\n${windowLines.join('\n')}`,
-        });
+        // Split very large scenes into multiple bounded context units without dropping ANY block text.
+        const UNIT_CHAR_LIMIT = 7500;
+        const header = `SCENE ${sceneNumber} (scene_id=${sceneId}, heading="${sc.slugline || sc.heading || ''}"):\n`;
+        let unitLines = [];
+        let unitChars = header.length;
+        let unitDlgIds = new Set();
+        const flushUnit = () => {
+          if (unitLines.length === 0) return;
+          allSceneWindows.push({
+            sceneId,
+            sceneNumber,
+            dlgBlockIds: [...unitDlgIds],
+            text: header + unitLines.map(u => u.line).join('\n'),
+          });
+        };
+        for (const wl of windowLines) {
+          if (unitLines.length > 0 && unitChars + wl.line.length + 1 > UNIT_CHAR_LIMIT) {
+            flushUnit();
+            unitLines = [];
+            unitChars = header.length;
+            unitDlgIds = new Set();
+          }
+          unitLines.push(wl);
+          unitChars += wl.line.length + 1;
+          if (wl.isDialogue) unitDlgIds.add(wl.blockId);
+        }
+        flushUnit();
       }
     }
 
@@ -1240,6 +1297,8 @@ export async function generateDialogueAudit({
           dialogue_scenes_audited: 0,
           dialogue_blocks_eligible: 0,
           dialogue_blocks_audited: 0,
+          dialogue_chars_eligible: 0,
+          dialogue_chars_audited: 0,
           batches_total: 0,
           batches_succeeded: 0,
           failed_batches: 0,
@@ -1251,6 +1310,8 @@ export async function generateDialogueAudit({
         model: llmStatus.model,
       };
     }
+
+    const totalDialogueScenes = new Set(allSceneWindows.map(w => w.sceneId)).size;
 
     // Group into bounded character-budget batches so long screenplays achieve full coverage.
     const BATCH_CHAR_BUDGET = 8500;
@@ -1282,7 +1343,7 @@ export async function generateDialogueAudit({
     ].join('\n');
 
     const ALLOWED_TYPES = new Set(['extended_dialogue', 'delivery_clarification', 'speaker_attribution', 'repeated_dialogue', 'structural_dialogue']);
-    const DIALOGUE_BLOCK_TYPES = new Set(['dialogue', 'dual', 'parenthetical', 'character']);
+    const STRICT_DIALOGUE_TYPES = new Set(['extended_dialogue', 'delivery_clarification', 'repeated_dialogue', 'speaker_attribution']);
     const MIN_CONFIDENCE = 0.55;
 
     const validatedFindings = [];
@@ -1291,8 +1352,8 @@ export async function generateDialogueAudit({
     const summaries = [];
     let batchesSucceeded = 0;
     let failedBatches = 0;
-    let dialogueScenesAudited = 0;
-    let dialogueBlocksAudited = 0;
+    const auditedSceneIds = new Set();
+    const auditedBlockIds = new Set();
     let lastProvider = llmStatus.provider;
     let lastModel = llmStatus.model;
     let lastFailureReason = null;
@@ -1314,8 +1375,10 @@ export async function generateDialogueAudit({
       batchesSucceeded += 1;
       lastProvider = llmRes.provider || lastProvider;
       lastModel = llmRes.model || lastModel;
-      dialogueScenesAudited += batch.length;
-      dialogueBlocksAudited += batch.reduce((acc, s) => acc + s.dialogueBlocks, 0);
+      for (const sw of batch) {
+        auditedSceneIds.add(sw.sceneId);
+        for (const bid of sw.dlgBlockIds) auditedBlockIds.add(bid);
+      }
       if (llmRes.parsed.answer_summary) summaries.push(String(llmRes.parsed.answer_summary).trim());
 
       const rawFindings = Array.isArray(llmRes.parsed.findings) ? llmRes.parsed.findings : [];
@@ -1328,11 +1391,25 @@ export async function generateDialogueAudit({
         const bid = String(f?.block_id || '');
         const blk = blockLookup.get(bid);
         if (!blk || blk.scene_id !== sid) { rejectedFindings.push({ reason: 'unknown_block_id', scene_id: sid, block_id: bid }); continue; }
-        // Validate issue semantics against actual block type
-        if (fType !== 'structural_dialogue' && !DIALOGUE_BLOCK_TYPES.has(blk.type)) {
+
+        // Strict issue-to-block compatibility
+        if (STRICT_DIALOGUE_TYPES.has(fType) && blk.type !== 'dialogue' && blk.type !== 'dual') {
           rejectedFindings.push({ reason: 'incompatible_block_type', scene_id: sid, block_id: bid, block_type: blk.type, type: fType });
           continue;
         }
+
+        // Strict speaker attribution check against actual preceding character cue
+        if (fType === 'speaker_attribution') {
+          if (!blk.character || !blk.character_base) {
+            rejectedFindings.push({ reason: 'unresolved_speaker_cue', scene_id: sid, block_id: bid });
+            continue;
+          }
+          if (f?.character && normalizeCueBase(f.character) !== blk.character_base) {
+            rejectedFindings.push({ reason: 'mismatched_speaker_attribution', scene_id: sid, block_id: bid, expected: blk.character, received: String(f.character) });
+            continue;
+          }
+        }
+
         const quote = String(f?.quote || '').trim();
         if (!quote || !blk.text.includes(quote)) { rejectedFindings.push({ reason: 'non_verbatim_quote', scene_id: sid, block_id: bid, quote: quote.slice(0, 80) }); continue; }
         const reason = String(f?.reason || '').trim();
@@ -1355,7 +1432,7 @@ export async function generateDialogueAudit({
           scene_id: sid,
           scene_number: sceneMeta.sceneNumber,
           block_id: bid,
-          character: String(blk.character || f?.character || '').trim() || null,
+          character: blk.character || null,
           quote,
           reason,
           suggestion,
@@ -1363,6 +1440,14 @@ export async function generateDialogueAudit({
           status: 'needs_review',
         });
       }
+    }
+
+    const dialogueScenesAudited = auditedSceneIds.size;
+    const dialogueBlocksAudited = auditedBlockIds.size;
+    let dialogueCharsAudited = 0;
+    for (const bid of auditedBlockIds) {
+      const rec = blockLookup.get(bid);
+      if (rec) dialogueCharsAudited += rec.text.length;
     }
 
     if (batchesSucceeded === 0) {
@@ -1374,10 +1459,12 @@ export async function generateDialogueAudit({
         rejected_findings: rejectedFindings,
         coverage: {
           scenes_total: screenplay.scenes.length,
-          dialogue_scenes_total: allSceneWindows.length,
+          dialogue_scenes_total: totalDialogueScenes,
           dialogue_scenes_audited: 0,
           dialogue_blocks_eligible: dialogueBlocksEligible,
           dialogue_blocks_audited: 0,
+          dialogue_chars_eligible: dialogueCharsEligible,
+          dialogue_chars_audited: 0,
           batches_total: batches.length,
           batches_succeeded: 0,
           failed_batches: failedBatches,
@@ -1387,13 +1474,15 @@ export async function generateDialogueAudit({
       };
     }
 
-    const complete = failedBatches === 0 && dialogueBlocksAudited === dialogueBlocksEligible;
+    const complete = failedBatches === 0 && dialogueBlocksAudited === dialogueBlocksEligible && dialogueCharsAudited === dialogueCharsEligible;
     const coverage = {
       scenes_total: screenplay.scenes.length,
-      dialogue_scenes_total: allSceneWindows.length,
+      dialogue_scenes_total: totalDialogueScenes,
       dialogue_scenes_audited: dialogueScenesAudited,
       dialogue_blocks_eligible: dialogueBlocksEligible,
       dialogue_blocks_audited: dialogueBlocksAudited,
+      dialogue_chars_eligible: dialogueCharsEligible,
+      dialogue_chars_audited: dialogueCharsAudited,
       batches_total: batches.length,
       batches_succeeded: batchesSucceeded,
       failed_batches: failedBatches,
@@ -1405,7 +1494,7 @@ export async function generateDialogueAudit({
       module: 'dialogue_audit',
       answer_summary: complete
         ? (summaries[0] || 'Contextual dialogue review completed across the full screenplay.')
-        : `Partial dialogue audit completed (${dialogueScenesAudited}/${allSceneWindows.length} dialogue scenes, ${dialogueBlocksAudited}/${dialogueBlocksEligible} dialogue blocks).`,
+        : `Partial dialogue audit completed (${dialogueScenesAudited}/${totalDialogueScenes} dialogue scenes, ${dialogueBlocksAudited}/${dialogueBlocksEligible} dialogue blocks).`,
       findings: validatedFindings,
       rejected_findings: rejectedFindings,
       coverage,
@@ -1469,34 +1558,49 @@ export async function generateModuleSolution({
   }
 
   return runWithInFlightDedup(cacheId, async () => {
-    // 1. Resolve target scene/block strictly from current screenplay (never blindly take first 10 scenes!).
+    // 1. Resolve target scene/block strictly as a coherent relationship pair (reject conflicting refs!).
     let resolvedScene = null;
     let resolvedBlockId = null;
+    let explicitTargetRejected = false;
 
     if (targetSceneId || targetSceneNumber != null || targetBlockId) {
+      let bySceneId = null;
+      let bySceneNum = null;
+      let byBlockId = null;
+
       for (let i = 0; i < screenplay.scenes.length; i++) {
         const sc = screenplay.scenes[i];
         const scId = sc.id || `scene_${sc.number || i + 1}`;
         const scNum = Number(sc.number || i + 1);
         const blocks = Array.isArray(sc.blocks) ? sc.blocks : [];
+        if (targetSceneId && scId === targetSceneId) bySceneId = { scene: sc, sceneId: scId, sceneNumber: scNum };
+        if (targetSceneNumber != null && scNum === Number(targetSceneNumber)) bySceneNum = { scene: sc, sceneId: scId, sceneNumber: scNum };
         if (targetBlockId) {
           const matchBlk = blocks.find(b => b?.id === targetBlockId);
-          if (matchBlk) {
-            resolvedScene = { scene: sc, sceneId: scId, sceneNumber: scNum };
-            resolvedBlockId = matchBlk.id;
-            break;
-          }
+          if (matchBlk) byBlockId = { scene: sc, sceneId: scId, sceneNumber: scNum, blockId: matchBlk.id };
         }
-        if ((targetSceneId && scId === targetSceneId) || (targetSceneNumber != null && scNum === Number(targetSceneNumber))) {
-          resolvedScene = { scene: sc, sceneId: scId, sceneNumber: scNum };
-          break;
-        }
+      }
+
+      // Reject conflicting scene ID / scene number / block ID combinations!
+      const hasConflict =
+        (targetSceneId && targetSceneNumber != null && bySceneId && bySceneNum && bySceneId.sceneId !== bySceneNum.sceneId) ||
+        (targetSceneId && targetBlockId && (!bySceneId || !byBlockId || byBlockId.sceneId !== bySceneId.sceneId)) ||
+        (targetSceneNumber != null && targetBlockId && (!bySceneNum || !byBlockId || byBlockId.sceneId !== bySceneNum.sceneId)) ||
+        (targetSceneId && !bySceneId) ||
+        (targetSceneNumber != null && !bySceneNum) ||
+        (targetBlockId && !byBlockId);
+
+      if (hasConflict) {
+        explicitTargetRejected = true;
+      } else {
+        resolvedScene = byBlockId ? { scene: byBlockId.scene, sceneId: byBlockId.sceneId, sceneNumber: byBlockId.sceneNumber } : (bySceneId || bySceneNum);
+        resolvedBlockId = byBlockId ? byBlockId.blockId : null;
       }
     }
 
-    // 2. Fallback: RAG retrieval across ALL scenes of the screenplay using limitation/quote text.
+    // 2. Fallback: RAG retrieval across ALL scenes (skip if caller explicitly passed conflicting invalid refs).
     let retrievedContextChunks = [];
-    if (!resolvedScene) {
+    if (!resolvedScene && !explicitTargetRejected) {
       const searchQuery = [evidenceQuote, limitationText].filter(Boolean).join(' ').trim();
       if (searchQuery) {
         try {
@@ -1519,8 +1623,14 @@ export async function generateModuleSolution({
             const idx = screenplay.scenes.findIndex((s, i) => (s.id || `scene_${s.number || i + 1}`) === top.scene_id);
             if (idx >= 0) {
               const sc = screenplay.scenes[idx];
+              const validBlkId = Array.isArray(top.block_ids)
+                ? top.block_ids.find(bid => {
+                    const rec = canonical.blocksById?.get(bid);
+                    return rec && rec.scene_id === top.scene_id;
+                  }) || null
+                : null;
               resolvedScene = { scene: sc, sceneId: top.scene_id, sceneNumber: Number(sc.number || idx + 1) };
-              resolvedBlockId = Array.isArray(top.block_ids) && top.block_ids.length > 0 ? top.block_ids[0] : null;
+              resolvedBlockId = validBlkId;
             }
           }
         } catch (_) {}
@@ -1556,23 +1666,38 @@ export async function generateModuleSolution({
       return { available: false, reason: llmRes.reason || 'llm_failed', text: formatSafeLlmErrorMessage(llmRes.reason) };
     }
 
-    // Validate returned scene/block references against canonical screenplay (never trust unverified refs).
+    // Validate returned scene/block references as a RELATED PAIR belonging to the current screenplay!
     const validSceneIds = new Set((canonical.chunks || []).map(c => c.scene_id));
-    const retSceneId = llmRes.parsed.scene_id && validSceneIds.has(String(llmRes.parsed.scene_id))
-      ? String(llmRes.parsed.scene_id)
-      : (resolvedScene ? resolvedScene.sceneId : null);
-    const retBlockId = llmRes.parsed.block_id && canonical.blocksById?.has(String(llmRes.parsed.block_id))
-      ? String(llmRes.parsed.block_id)
-      : resolvedBlockId;
+    let retSceneId = null;
+    let retBlockId = null;
+    let retSceneNumber = null;
+
+    if (!explicitTargetRejected) {
+      const candidateSceneId = llmRes.parsed.scene_id && validSceneIds.has(String(llmRes.parsed.scene_id))
+        ? String(llmRes.parsed.scene_id)
+        : (resolvedScene ? resolvedScene.sceneId : null);
+      const candidateBlockId = llmRes.parsed.block_id ? String(llmRes.parsed.block_id) : resolvedBlockId;
+      if (candidateSceneId) {
+        retSceneId = candidateSceneId;
+        const idx = screenplay.scenes.findIndex((s, i) => (s.id || `scene_${s.number || i + 1}`) === retSceneId);
+        retSceneNumber = idx >= 0 ? Number(screenplay.scenes[idx].number || idx + 1) : (resolvedScene?.sceneNumber || null);
+        if (candidateBlockId) {
+          const blkRec = canonical.blocksById?.get(candidateBlockId);
+          if (blkRec && blkRec.scene_id === retSceneId) {
+            retBlockId = candidateBlockId;
+          }
+        }
+      }
+    }
 
     const payload = {
       available: true,
       module: moduleKey,
       limitation_id: limId,
       solution: String(llmRes.parsed.solution).trim(),
-      target_resolved: Boolean(resolvedScene || retrievedContextChunks.length > 0),
+      target_resolved: Boolean(retSceneId && !explicitTargetRejected),
       scene_id: retSceneId,
-      scene_number: resolvedScene ? resolvedScene.sceneNumber : null,
+      scene_number: retSceneNumber,
       block_id: retBlockId,
       canonical_content_sha256: canonicalSha,
       provider: llmRes.provider,
