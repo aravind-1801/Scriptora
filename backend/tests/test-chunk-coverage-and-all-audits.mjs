@@ -294,12 +294,14 @@ await test('5. Enter Analysis runner dispatches all 5 AI audits via dedicated en
   assert.equal(out.continuity.status, 'ready');
   assert.deepEqual(Object.keys(getAllAutoAiModuleStatuses({ ownerId: 'u5', scriptId: 'scr_5', clientRevisionHash: 'sp-rev-5' })).sort(), ['cinema', 'continuity', 'emotion', 'theme']);
 
-  // Verify intelligenceContext triggers ALL_AI_AUDIT_MODULES and individualAnalysis does NOT call fetchDialogueAudit
+  // Verify intelligenceContext triggers ALL_AI_AUDIT_MODULES and individualAnalysis has ZERO direct AI bypass calls
   const ctxSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceContext.js'), 'utf8');
   assert.ok(ctxSrc.includes('ALL_AI_AUDIT_MODULES'));
   const iaSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');
-  assert.ok(iaSrc.includes('fetchContinuityAudit'));
+  assert.ok(!iaSrc.includes('api.fetchContinuityAudit'), 'individualAnalysis must NOT bypass coordinator with api.fetchContinuityAudit');
+  assert.ok(!iaSrc.includes('api.fetchModuleInsight'), 'individualAnalysis must NOT bypass coordinator with api.fetchModuleInsight');
   assert.ok(!iaSrc.includes('api.fetchDialogueAudit'), 'individualAnalysis must NOT trigger a separate Dialogue AI request');
+  assert.ok(iaSrc.includes('startAutoAiModuleAnalysis('), 'individualAnalysis must route AI work through central coordinator');
 });
 
 await test('6. isModuleComplete fails closed on missing metadata, missing dimensions, failed chunks, and synthesis failure', () => {
@@ -568,6 +570,34 @@ await test('14. Server summary cache cannot bypass isModuleComplete, and Dialogu
   assert.equal(withIssue.dialogueEvidence[1].blockId, 'd2');
   assert.ok(withIssue.dialogueEvidence[1].text.includes('before we leave tomorrow morning!'));
   assert.ok(withIssue.scores.dialogue < 100, `Dialogue with genuine findings must score < 100, got ${withIssue.scores.dialogue}`);
+});
+
+await test('15. Global externalProviderScheduler strictly enforces maxActive === 1 across concurrent calls', async () => {
+  const { scheduleExternalProviderCall, getSchedulerMetrics, __resetSchedulerMetricsForTests } = await import('../app/services/rag/externalProviderScheduler.js');
+  __resetSchedulerMetricsForTests();
+  const order = [];
+  await Promise.all([
+    scheduleExternalProviderCall(async () => {
+      order.push('start:llm1');
+      await new Promise(r => setTimeout(r, 20));
+      order.push('end:llm1');
+    }),
+    scheduleExternalProviderCall(async () => {
+      order.push('start:emb1');
+      await new Promise(r => setTimeout(r, 15));
+      order.push('end:emb1');
+    }),
+    scheduleExternalProviderCall(async () => {
+      order.push('start:fallback1');
+      await new Promise(r => setTimeout(r, 10));
+      order.push('end:fallback1');
+    }),
+  ]);
+  const metrics = getSchedulerMetrics();
+  assert.equal(metrics.maxActiveObserved, 1, `Expected strict maxActive === 1, got ${metrics.maxActiveObserved}`);
+  assert.equal(metrics.activeCount, 0);
+  assert.equal(metrics.totalScheduled, 3);
+  assert.deepEqual(order, ['start:llm1', 'end:llm1', 'start:emb1', 'end:emb1', 'start:fallback1', 'end:fallback1']);
 });
 
 console.log(`\nALL ${passed} CHUNK COVERAGE & ALL-5-AUDITS TESTS PASSED.`);

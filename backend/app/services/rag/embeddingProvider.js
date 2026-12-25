@@ -12,6 +12,7 @@
  */
 import crypto from 'node:crypto';
 import { normalizeForSearch } from './screenplayChunker.js';
+import { scheduleExternalProviderCall } from './externalProviderScheduler.js';
 
 const EMBED_DEFAULTS = Object.freeze({
   gemini: {
@@ -271,12 +272,12 @@ export async function embedTexts(
       let lastErr = null;
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
         try {
-          const resp = await fetchImpl(endpoint, {
+          const resp = await scheduleExternalProviderCall(() => fetchImpl(endpoint, {
             method: 'POST',
             headers,
             body: JSON.stringify(payload),
             signal: AbortSignal.timeout(Math.max(1000, timeoutMs)),
-          });
+          }));
           if (resp.status === 401 || resp.status === 403) {
             throw new Error(`EMBEDDING_AUTH_ERROR_${resp.status}`);
           }

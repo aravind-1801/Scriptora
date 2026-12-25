@@ -14,7 +14,7 @@ import { sendAiChatMessage } from '../services/aiChatClient.js';
 import { ensureUnifiedAiConsent, getAccountAiConsent, revokeAccountAiConsent, getRagConsent, revokeRagConsent } from '../services/intelligenceRagClient.js';
 import { computeImportToolbarState } from '../utils/importToolbarState.js';
 import { readCachedAiInsight, writeCachedAiInsight, readCachedSolution, writeCachedSolution, getActiveOwnerScope } from '../utils/aiInsightCache.js';
-import { getAutoAiModuleStatus, isModuleComplete } from '../utils/autoAiAnalysisRunner.js';
+import { getAutoAiModuleStatus, isModuleComplete, startAutoAiModuleAnalysis, getPipelineProgress } from '../utils/autoAiAnalysisRunner.js';
 import { getProductionCategoryStyle, formatSceneListLabel, formatSceneCountLabel } from '../utils/productionCategoryStyles.js';
 import { attachFormattingChecklistNavigation } from '../utils/formattingChecklistNav.js';
 import { readProductionConstraints, writeProductionConstraints, sanitizePositiveInt } from '../utils/productionConstraints.js';
@@ -1614,6 +1614,17 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     const openBreakdownBtn = document.getElementById('btn-conditional-open-breakdown');
     if (openBreakdownBtn) {
       openBreakdownBtn.classList.toggle('hidden', selectedIds.length === 0);
+      if (selectedIds.length > 0 && scriptId) {
+        const encoded = encodeURIComponent(selectedIds.join(','));
+        openBreakdownBtn.setAttribute('href', `/production/breakdown?scriptId=${encodeURIComponent(scriptId)}&selectedEvidence=${encoded}`);
+        openBreakdownBtn.onclick = () => {
+          try {
+            if (typeof sessionStorage !== 'undefined') {
+              sessionStorage.setItem(`scriptora_preselected_evidence:${scriptId}`, JSON.stringify(selectedIds));
+            }
+          } catch (_) {}
+        };
+      }
     }
   }
 
@@ -2020,28 +2031,30 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
               return;
             }
 
-            const res = await api.fetchModuleInsight(expectedScriptId, expectedType);
-            // Ignore stale response if user navigated to another screenplay or module
+            // Route exclusively through the central pipeline coordinator (no direct bypass call!)
+            await startAutoAiModuleAnalysis({
+              store,
+              scriptId: expectedScriptId,
+              script,
+              clientRevisionHash: clientRevHash,
+              modules: [expectedType],
+              token,
+            });
             const liveOut = document.getElementById('module-insight-output');
             if (!liveOut || !isStillActiveView()) return;
 
-            if (res?.available && res?.answer) {
-              const saved = writeCachedAiInsight({
-                ownerId,
-                scriptId: expectedScriptId,
-                moduleKey: expectedType,
-                clientRevisionHash: clientRevHash,
-                result: res,
-              }) || res;
+            const updatedState = getAutoAiModuleStatus({ ownerId, scriptId: expectedScriptId, clientRevisionHash: clientRevHash, moduleKey: expectedType });
+            const saved = updatedState?.result || null;
+            if (updatedState?.status === 'ready' && saved && isModuleComplete(expectedType, saved)) {
               liveOut.textContent = formatModuleInsightText(saved);
-              if (saved.score != null) paintModuleScore(saved.score);
+              if (saved.score != null) paintModuleScore(Math.min(96, Math.round(saved.score)));
               else if (scoreLabelEl && scoreValEl?.textContent === '—') scoreLabelEl.textContent = 'Not evaluated';
               renderFindingsList(buildAiModuleFindings(expectedType, saved, 'ready'));
             } else {
-              liveOut.textContent = res?.text || 'AI analysis is currently unavailable. Please try again later.';
+              liveOut.textContent = saved?.text || 'AI analysis is currently unavailable. Please try again later.';
               if (scoreLabelEl && scoreValEl?.textContent === '—') scoreLabelEl.textContent = 'Unavailable';
-              const failState = res?.source === 'consent_required' ? 'consent_required' : 'unavailable';
-              renderFindingsList(buildAiModuleFindings(expectedType, res, failState));
+              const failState = saved?.source === 'consent_required' ? 'consent_required' : 'unavailable';
+              renderFindingsList(buildAiModuleFindings(expectedType, saved, failState));
             }
           } catch (err) {
             if (!isStillActiveView()) return;
@@ -2126,16 +2139,26 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
               token: getAuthTokenSafe(),
             });
             if (!consent.granted) return;
-            const res = await api.fetchContinuityAudit(expectedScriptId);
+            // Route Continuity exclusively through the central pipeline coordinator (no direct bypass call!)
+            await startAutoAiModuleAnalysis({
+              store,
+              scriptId: expectedScriptId,
+              script,
+              clientRevisionHash: clientRevHash,
+              modules: ['continuity'],
+              token: getAuthTokenSafe(),
+            });
             if (store.state.selectedScriptId && store.state.selectedScriptId !== expectedScriptId) return;
-            if (res?.available) {
-              writeCachedAiInsight({
-                ownerId,
-                scriptId: expectedScriptId,
-                moduleKey: 'continuity',
-                clientRevisionHash: clientRevHash,
-                result: { ...res, answer: res.summary || 'Continuity audit completed.' },
-              });
+            const updatedCont = getAutoAiModuleStatus({ ownerId, scriptId: expectedScriptId, clientRevisionHash: clientRevHash, moduleKey: 'continuity' });
+            const res = updatedCont?.status === 'ready' && isModuleComplete('continuity', updatedCont?.result) ? updatedCont.result : null;
+            if (res && typeof res.score === 'number' && Number.isFinite(res.score)) {
+              const sv = document.getElementById('analysis-main-score-value');
+              const sl = document.getElementById('analysis-main-score-label');
+              if (sv) {
+                sv.textContent = String(Math.min(96, Math.round(res.score)));
+                sv.className = 'font-heading font-extrabold text-3xl sm:text-4xl text-blue-600 tracking-tight';
+              }
+              if (sl) sl.textContent = '/ 100';
             }
             const detOnly = buildVectorFindings('continuity', analysis, extractionNow, currentSceneData, currentCharData, screenplay);
             renderFindingsList(mergeContinuityFindings(detOnly, res));

@@ -6,6 +6,7 @@
  * Never exposes API credentials to the frontend. Never sends screenplay text
  * without explicit user AI consent.
  */
+import { scheduleExternalProviderCall } from './externalProviderScheduler.js';
 
 const PROVIDER_DEFAULTS = Object.freeze({
   groq: {
@@ -197,7 +198,7 @@ export async function generateGroundedCompletion({
   let lastReason = 'provider_request_failed';
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
-      const resp = await fetchImpl(endpoint, {
+      const resp = await scheduleExternalProviderCall(() => fetchImpl(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -205,7 +206,7 @@ export async function generateGroundedCompletion({
         },
         body,
         signal: AbortSignal.timeout(Math.max(1000, timeoutMs)),
-      });
+      }));
 
       if (resp.status === 401 || resp.status === 403) {
         const errCode = `provider_auth_error_${resp.status}`;

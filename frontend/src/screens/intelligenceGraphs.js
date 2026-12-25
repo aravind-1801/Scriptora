@@ -5,6 +5,7 @@ import * as api from '../services/api.js';
 import { resolveScreenplaySync, resolveAnalysisSync } from '../utils/intelligenceClient.js';
 import { isLocalMode } from '../services/dataMode.js';
 import { readCachedAiInsight, readServerAiSummary, hydrateServerAiCacheSummary, getActiveOwnerScope } from '../utils/aiInsightCache.js';
+import { getAutoAiModuleStatus, isModuleComplete, getPipelineProgress } from '../utils/autoAiAnalysisRunner.js';
 import { renderRadarChartSvg } from '../utils/radarChart.js';
 
 function aiBreakdownToAxes(cached, spec) {
@@ -47,25 +48,32 @@ export function renderIntelligenceGraphsScreen(scriptIdParam = null) {
   const serverSummary = hasContent ? readServerAiSummary({ ownerId, scriptId, clientRevisionHash: clientHash }) : null;
   const resolveModCache = (modKey) => {
     const localFull = hasContent ? readCachedAiInsight({ ownerId, scriptId, moduleKey: modKey, clientRevisionHash: clientHash }) : null;
-    if (localFull) return localFull;
-    if (serverSummary && serverSummary[modKey]?.available) return serverSummary[modKey];
+    if (localFull && isModuleComplete(modKey, localFull)) return localFull;
+    // Never accept summary-only server records without full manifest validation
+    if (serverSummary && serverSummary[modKey] && isModuleComplete(modKey, serverSummary[modKey])) return serverSummary[modKey];
     return null;
   };
   const emotionCache = resolveModCache('emotion');
   const themeCache = resolveModCache('theme');
   const cinemaCache = resolveModCache('cinema');
+  const contLive = hasContent
+    ? getAutoAiModuleStatus({ ownerId, scriptId, clientRevisionHash: clientHash, moduleKey: 'continuity' })
+    : null;
+  const contValidatedScore = contLive?.status === 'ready' && isModuleComplete('continuity', contLive?.result) && typeof contLive?.result?.score === 'number'
+    ? Math.min(96, Math.round(contLive.result.score))
+    : null;
 
   const overallAxes = [
     { label: 'Pacing', value: hasContent ? (scores.pacing ?? null) : null },
     { label: 'Dialogue', value: hasContent ? (scores.dialogue ?? null) : null },
     { label: 'Formatting', value: hasContent ? (scores.formatting ?? null) : null },
-    { label: 'Continuity', value: hasContent ? (scores.continuity ?? null) : null },
+    { label: 'Continuity', value: contValidatedScore },
     { label: 'Production', value: hasContent ? (scores.production ?? null) : null },
     { label: 'Character Presence', value: hasContent ? (scores.characterArc ?? null) : null },
     { label: 'Segment Balance', value: hasContent ? (scores.storyStructure ?? null) : null },
-    { label: 'Emotion', value: emotionCache?.score ?? null },
-    { label: 'Theme', value: themeCache?.score ?? null },
-    { label: 'Cinema', value: cinemaCache?.score ?? null },
+    { label: 'Emotion', value: typeof emotionCache?.score === 'number' ? Math.min(96, Math.round(emotionCache.score)) : null },
+    { label: 'Theme', value: typeof themeCache?.score === 'number' ? Math.min(96, Math.round(themeCache.score)) : null },
+    { label: 'Cinema', value: typeof cinemaCache?.score === 'number' ? Math.min(96, Math.round(cinemaCache.score)) : null },
   ];
 
   const availableOverallCount = overallAxes.filter(a => typeof a.value === 'number' && Number.isFinite(a.value)).length;

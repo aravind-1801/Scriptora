@@ -1592,7 +1592,7 @@ export async function generateModuleInsight({
   // Bounded concurrency (max 2), revision-aware cache, in-flight deduplication, strict scene/block/quote validation.
   let recoveredSolutionsCount = 0;
   if (missingCorrectable.length > 0 && consentGranted) {
-    const FALLBACK_CONCURRENCY = 2;
+    const FALLBACK_CONCURRENCY = 1;
     const runFallbackForItem = async (item, itemIdx) => {
       // Never blindly grab resolvedEvidence[itemIdx] for unrelated limitations; prefer limitation's own canonical refs
       const ownSceneId = Array.isArray(item.scene_ids) && item.scene_ids[0] ? String(item.scene_ids[0]) : null;
