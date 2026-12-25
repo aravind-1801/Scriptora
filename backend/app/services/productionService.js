@@ -1271,5 +1271,151 @@ export function autoExtractProductionBreakdown(scriptId, { apply = false, screen
   };
 }
 
+// =========================================================================
+// DURABLE PRODUCTION CONSTRAINTS & EXTRACTED-EVIDENCE SOFT DELETIONS
+// =========================================================================
+const MAX_SHOOT_DAYS = 3650;
+const MAX_BUDGET_INR = 100000000000;
+
+function sanitizeConstraints(raw = {}) {
+  const rawDays = raw?.shootDays;
+  const rawBudget = raw?.budgetInr;
+  const days = (rawDays !== null && rawDays !== undefined && String(rawDays).trim() !== '')
+    ? Number.parseInt(String(rawDays).replace(/[^0-9]/g, ''), 10)
+    : null;
+  const budget = (rawBudget !== null && rawBudget !== undefined && String(rawBudget).trim() !== '')
+    ? Number.parseInt(String(rawBudget).replace(/[^0-9]/g, ''), 10)
+    : null;
+  const validDays = (days !== null && Number.isSafeInteger(days) && days > 0 && days <= MAX_SHOOT_DAYS) ? days : null;
+  const validBudget = (budget !== null && Number.isSafeInteger(budget) && budget >= 0 && budget <= MAX_BUDGET_INR) ? budget : null;
+  return { shootDays: validDays, budgetInr: validBudget };
+}
+
+export function getProductionConstraints(scriptId, revisionHash = null) {
+  const script = db.scripts.find(s => s.id === scriptId);
+  if (!script) return { configured: false, constraints: null };
+  const map = script.productionConstraintsByRevision && typeof script.productionConstraintsByRevision === 'object'
+    ? script.productionConstraintsByRevision
+    : {};
+  const key = revisionHash ? String(revisionHash) : 'latest';
+  const rec = map[key] || null;
+  if (!rec) return { configured: false, revisionHash: key, constraints: null };
+  return {
+    configured: rec.shootDays !== null && rec.budgetInr !== null,
+    revisionHash: key,
+    constraints: { ...rec },
+  };
+}
+
+export function saveProductionConstraints(scriptId, payload = {}, { userId = null } = {}) {
+  const script = db.scripts.find(s => s.id === scriptId);
+  if (!script) throw Object.assign(new Error('Screenplay not found.'), { status: 404 });
+  const revKey = String(payload?.revisionHash || 'latest').trim() || 'latest';
+  const { shootDays, budgetInr } = sanitizeConstraints(payload);
+  if (shootDays === null || budgetInr === null) {
+    throw Object.assign(new Error('Valid Shoot Days (positive integer) and Budget (₹0 or higher) are required.'), { status: 400 });
+  }
+  if (!script.productionConstraintsByRevision || typeof script.productionConstraintsByRevision !== 'object') {
+    script.productionConstraintsByRevision = {};
+  }
+  const existing = script.productionConstraintsByRevision[revKey] || null;
+  if (payload?.expectedUpdatedAt && existing?.updatedAt && existing.updatedAt !== payload.expectedUpdatedAt) {
+    throw Object.assign(new Error('Production constraints were updated in another session. Please refresh.'), { status: 409, current: existing });
+  }
+  const nowIso = new Date().toISOString();
+  const fingerprint = `${shootDays}:${budgetInr}`;
+  const isApplied = Boolean(payload?.markApplied);
+  const record = {
+    scriptId,
+    ownerId: script.ownerId || userId || null,
+    revisionHash: revKey,
+    shootDays,
+    budgetInr,
+    constraintsFingerprint: fingerprint,
+    lastAppliedFingerprint: isApplied ? fingerprint : (existing?.lastAppliedFingerprint || null),
+    appliedAt: isApplied ? nowIso : (existing?.appliedAt || null),
+    status: isApplied ? 'APPLIED' : 'SAVED',
+    createdAt: existing?.createdAt || nowIso,
+    updatedAt: nowIso,
+  };
+  script.productionConstraintsByRevision[revKey] = record;
+  persistScriptState(scriptId);
+  return { configured: true, revisionHash: revKey, constraints: { ...record } };
+}
+
+export function getDeletedProductionEvidence(scriptId, revisionHash = null) {
+  const bin = Array.isArray(db.productionRecycleBin) ? db.productionRecycleBin : [];
+  const items = bin.filter(entry =>
+    entry.scriptId === scriptId &&
+    entry.moduleType === 'extracted_evidence' &&
+    (!revisionHash || !entry.revisionHash || entry.revisionHash === String(revisionHash))
+  );
+  return {
+    deletedIds: items.map(it => it.entityId),
+    items,
+  };
+}
+
+export function deleteProductionEvidence(scriptId, evidenceIds = [], { revisionHash = null, userId = null, userName = null, elementsById = {} } = {}) {
+  const script = db.scripts.find(s => s.id === scriptId);
+  if (!script) throw Object.assign(new Error('Screenplay not found.'), { status: 404 });
+  if (!Array.isArray(db.productionRecycleBin)) db.productionRecycleBin = [];
+  const revKey = revisionHash ? String(revisionHash) : null;
+  const nowIso = new Date().toISOString();
+  const deletedIds = [];
+  let alreadyDeletedCount = 0;
+  let rejectedCount = 0;
+
+  for (const rawId of (Array.isArray(evidenceIds) ? evidenceIds : [])) {
+    const evId = String(rawId || '').trim();
+    if (!evId || evId.length > 200) {
+      rejectedCount += 1;
+      continue;
+    }
+    const exists = db.productionRecycleBin.some(entry =>
+      entry.scriptId === scriptId &&
+      entry.moduleType === 'extracted_evidence' &&
+      entry.entityId === evId &&
+      (!revKey || !entry.revisionHash || entry.revisionHash === revKey)
+    );
+    if (exists) {
+      alreadyDeletedCount += 1;
+      continue;
+    }
+    const meta = elementsById && elementsById[evId] ? elementsById[evId] : null;
+    db.productionRecycleBin.push({
+      id: `bin-ev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      scriptId,
+      ownerId: script.ownerId || userId || null,
+      moduleType: 'extracted_evidence',
+      entityId: evId,
+      revisionHash: revKey,
+      deletedBy: userName || userId || 'User',
+      deletedAt: nowIso,
+      payload: {
+        id: evId,
+        evidenceId: evId,
+        name: meta?.name || evId,
+        category: meta?.category || 'Extracted Element',
+        sceneNumber: meta?.sceneNumber || null,
+        sourceSnippet: meta?.sourceSnippet || '',
+        revisionHash: revKey,
+      },
+    });
+    deletedIds.push(evId);
+  }
+
+  if (deletedIds.length > 0) {
+    persistScriptState(scriptId);
+  }
+  return {
+    deletedCount: deletedIds.length,
+    alreadyDeletedCount,
+    rejectedCount,
+    deletedIds,
+  };
+}
+
+
 
 

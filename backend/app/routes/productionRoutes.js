@@ -366,6 +366,65 @@ export async function handleProductionRoutes({ req, res, url, pathname, method }
     return true;
   }
 
+  // Durable Production Constraints (Shoot Days & Budget INR)
+  const prodConstraintsMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/constraints$/);
+  if (prodConstraintsMatch && method === 'GET') {
+    const scriptId = prodConstraintsMatch[1];
+    const user = await getAuthUser(req, true);
+    const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+    if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
+    const rev = url.searchParams.get('revisionHash') || null;
+    sendJson(res, 200, productionService.getProductionConstraints(scriptId, rev));
+    return true;
+  }
+  if (prodConstraintsMatch && method === 'PUT') {
+    const scriptId = prodConstraintsMatch[1];
+    const user = await getAuthUser(req, true);
+    const access = authService.checkScriptAccess(user, scriptId, 'Editor');
+    if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
+    const body = await readBody(req);
+    try {
+      const saved = productionService.saveProductionConstraints(scriptId, body, { userId: user.id });
+      sendJson(res, 200, saved);
+    } catch (err) {
+      sendJson(res, err.status || 400, { error: err.message, current: err.current || null });
+    }
+    return true;
+  }
+
+  // Durable Production Extracted-Element Soft Deletions (Recycle Bin backed)
+  const prodDeletedEvidenceMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/evidence-deletions$/);
+  if (prodDeletedEvidenceMatch && method === 'GET') {
+    const scriptId = prodDeletedEvidenceMatch[1];
+    const user = await getAuthUser(req, true);
+    const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+    if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
+    const rev = url.searchParams.get('revisionHash') || null;
+    sendJson(res, 200, productionService.getDeletedProductionEvidence(scriptId, rev));
+    return true;
+  }
+
+  const prodDeleteEvidenceMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/breakdown\/delete-evidence$/);
+  if (prodDeleteEvidenceMatch && method === 'POST') {
+    const scriptId = prodDeleteEvidenceMatch[1];
+    const user = await getAuthUser(req, true);
+    const access = authService.checkScriptAccess(user, scriptId, 'Editor');
+    if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
+    const body = await readBody(req);
+    if (!Array.isArray(body?.evidenceIds)) {
+      sendJson(res, 400, { error: 'evidenceIds array is required.' });
+      return true;
+    }
+    const result = productionService.deleteProductionEvidence(scriptId, body.evidenceIds, {
+      revisionHash: body?.revisionHash || null,
+      userId: user.id,
+      userName: user.name || user.email || user.id,
+      elementsById: body?.elementsById || {},
+    });
+    sendJson(res, 200, result);
+    return true;
+  }
+
   const prodBreakdownItemMatch = pathname.match(/^\/production\/([a-zA-Z0-9_-]+)\/breakdown\/([a-zA-Z0-9_-]+)$/);
   if (prodBreakdownItemMatch && method === 'PUT') {
     const body = await readBody(req);

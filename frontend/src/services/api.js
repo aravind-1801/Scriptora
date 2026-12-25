@@ -3102,6 +3102,34 @@ export async function fetchModuleSolution(scriptId, { module, limitationId, limi
   return { available: false, reason: 'unexpected_response', text: 'Could not generate a grounded solution right now.' };
 }
 
+export async function fetchProductionConstraints(scriptId, revisionHash = null) {
+  if (!scriptId || isLocalMode()) return { configured: false, constraints: null, local_only: true };
+  const qs = revisionHash ? `?revisionHash=${encodeURIComponent(revisionHash)}` : '';
+  return request(`/production/${scriptId}/constraints${qs}`, { method: 'GET' });
+}
+
+export async function saveProductionConstraintsRemote(scriptId, payload) {
+  if (!scriptId || isLocalMode()) return { saved: false, local_only: true };
+  return request(`/production/${scriptId}/constraints`, {
+    method: 'PUT',
+    body: JSON.stringify(payload || {}),
+  });
+}
+
+export async function fetchDeletedProductionEvidence(scriptId, revisionHash = null) {
+  if (!scriptId || isLocalMode()) return { deletedIds: [], items: [], local_only: true };
+  const qs = revisionHash ? `?revisionHash=${encodeURIComponent(revisionHash)}` : '';
+  return request(`/production/${scriptId}/evidence-deletions${qs}`, { method: 'GET' });
+}
+
+export async function deleteProductionEvidenceRemote(scriptId, evidenceIds, { revisionHash = null, elementsById = {} } = {}) {
+  if (!scriptId || isLocalMode()) return { deletedCount: 0, local_only: true };
+  return request(`/production/${scriptId}/breakdown/delete-evidence`, {
+    method: 'POST',
+    body: JSON.stringify({ evidenceIds, revisionHash, elementsById }),
+  });
+}
+
 export async function fetchAiCacheSummary(scriptId) {
   if (!scriptId || isLocalMode()) return null;
   try {

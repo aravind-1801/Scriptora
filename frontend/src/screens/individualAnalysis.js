@@ -1875,49 +1875,68 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     syncAnalyzeAgainVisibility();
 
     if (analyzeAgainBtn) {
-      analyzeAgainBtn.onclick = () => {
+      analyzeAgainBtn.onclick = async () => {
         const cleanDays = sanitizePositiveInt(daysInput?.value, MAX_SHOOT_DAYS);
         const cleanBudget = sanitizeBudgetInr(budgetInput?.value, MAX_BUDGET_INR);
         if (cleanDays === null || cleanBudget === null) {
           showToast('Enter valid Shoot Days (positive whole number) and Budget (₹0 or higher).', 'warning');
           return;
         }
-        writeProductionConstraints({
-          ownerId: ownerIdProd,
-          scriptId,
-          revisionHash: revHashProd,
-          shootDays: cleanDays,
-          budgetInr: cleanBudget,
-        });
-        lastApplied = { shootDays: cleanDays, budgetInr: cleanBudget };
-        const updatedAnalysis = resolveAnalysisSync(script, screenplay);
-        const updatedFindings = buildVectorFindings('production', updatedAnalysis, extractionNow, currentSceneData, currentCharData, screenplay);
-        renderFindingsList(updatedFindings);
-
-        const nextSnap = assembleAtomicScoreSnapshot({
-          ownerId: ownerIdProd,
-          scriptId,
-          clientRevisionHash: revHashProd,
-          analysis: updatedAnalysis,
-          constraints: lastApplied,
-        });
-        if (nextSnap.ready) {
-          publishAtomicSnapshot(nextSnap);
-          const scoreEl = document.getElementById('analysis-main-score-value');
-          const labelEl = document.getElementById('analysis-main-score-label');
-          if (scoreEl && typeof nextSnap.scores?.production === 'number') {
-            scoreEl.textContent = String(nextSnap.scores.production);
-            scoreEl.className = 'font-heading font-extrabold text-3xl sm:text-4xl text-blue-600 tracking-tight';
-            if (labelEl) labelEl.textContent = '/ 100';
+        analyzeAgainBtn.disabled = true;
+        try {
+          if (!isLocalMode()) {
+            const remoteRes = await api.saveProductionConstraintsRemote(scriptId, {
+              revisionHash: revHashProd,
+              shootDays: cleanDays,
+              budgetInr: cleanBudget,
+              markApplied: true,
+            });
+            if (!remoteRes || !remoteRes.configured) {
+              throw new Error(remoteRes?.error || 'Could not persist Production constraints to server.');
+            }
           }
+          writeProductionConstraints({
+            ownerId: ownerIdProd,
+            scriptId,
+            revisionHash: revHashProd,
+            shootDays: cleanDays,
+            budgetInr: cleanBudget,
+          });
+          lastApplied = { shootDays: cleanDays, budgetInr: cleanBudget };
+          const updatedAnalysis = resolveAnalysisSync(script, screenplay);
+          const updatedFindings = buildVectorFindings('production', updatedAnalysis, extractionNow, currentSceneData, currentCharData, screenplay);
+          renderFindingsList(updatedFindings);
+
+          const nextSnap = assembleAtomicScoreSnapshot({
+            ownerId: ownerIdProd,
+            scriptId,
+            clientRevisionHash: revHashProd,
+            analysis: updatedAnalysis,
+            constraints: lastApplied,
+          });
+          if (nextSnap.ready) {
+            publishAtomicSnapshot(nextSnap);
+            const scoreEl = document.getElementById('analysis-main-score-value');
+            const labelEl = document.getElementById('analysis-main-score-label');
+            if (scoreEl && typeof nextSnap.scores?.production === 'number') {
+              scoreEl.textContent = String(nextSnap.scores.production);
+              scoreEl.className = 'font-heading font-extrabold text-3xl sm:text-4xl text-blue-600 tracking-tight';
+              if (labelEl) labelEl.textContent = '/ 100';
+            }
+          }
+          syncAnalyzeAgainVisibility();
+          showToast('Production analysis updated.');
+        } catch (err) {
+          // Keep previous applied constraints, previous snapshot, and Analyze Again visible!
+          showToast(err?.message || 'Could not save Production constraints.', 'error');
+        } finally {
+          analyzeAgainBtn.disabled = false;
         }
-        syncAnalyzeAgainVisibility();
-        showToast('Production analysis updated.');
       };
     }
 
     if (deleteBtn) {
-      deleteBtn.onclick = () => {
+      deleteBtn.onclick = async () => {
         const selectedIds = [...document.querySelectorAll('.finding-import-cb')]
           .filter(cb => cb.checked)
           .map(cb => cb.getAttribute('data-evidence-id') || '')
@@ -1927,22 +1946,44 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
           ? window.confirm(`Delete ${selectedIds.length} selected extracted element(s)? Your screenplay text will not be modified.`)
           : true;
         if (!ok) return;
-        let deleted = new Set();
+        deleteBtn.disabled = true;
         try {
-          if (typeof localStorage !== 'undefined') {
-            const raw = localStorage.getItem(delKey);
-            if (raw) deleted = new Set(JSON.parse(raw));
+          if (!isLocalMode()) {
+            const elementsById = {};
+            for (const it of (extractionNow?.items || [])) {
+              if (selectedIds.includes(it.id)) {
+                elementsById[it.id] = { name: it.name, category: it.category, sceneNumber: it.sceneNumber, sourceSnippet: it.sourceSnippet };
+              }
+            }
+            const delRes = await api.deleteProductionEvidenceRemote(scriptId, selectedIds, {
+              revisionHash: revHashProd,
+              elementsById,
+            });
+            if (!delRes || typeof delRes.deletedCount !== 'number') {
+              throw new Error('Could not persist deletion on server.');
+            }
           }
-        } catch (_) {}
-        for (const id of selectedIds) deleted.add(id);
-        try {
-          if (typeof localStorage !== 'undefined') {
-            localStorage.setItem(delKey, JSON.stringify([...deleted]));
-          }
-        } catch (_) {}
-        const updatedFindings = buildVectorFindings('production', resolveAnalysisSync(script, screenplay), extractionNow, currentSceneData, currentCharData, screenplay);
-        renderFindingsList(updatedFindings);
-        showToast(`Deleted ${selectedIds.length} extracted element(s).`);
+          let deleted = new Set();
+          try {
+            if (typeof localStorage !== 'undefined') {
+              const raw = localStorage.getItem(delKey);
+              if (raw) deleted = new Set(JSON.parse(raw));
+            }
+          } catch (_) {}
+          for (const id of selectedIds) deleted.add(id);
+          try {
+            if (typeof localStorage !== 'undefined') {
+              localStorage.setItem(delKey, JSON.stringify([...deleted]));
+            }
+          } catch (_) {}
+          const updatedFindings = buildVectorFindings('production', resolveAnalysisSync(script, screenplay), extractionNow, currentSceneData, currentCharData, screenplay);
+          renderFindingsList(updatedFindings);
+          showToast(`Deleted ${selectedIds.length} extracted element(s) to Recycle Bin.`);
+        } catch (err) {
+          showToast(err?.message || 'Could not delete selected element(s).', 'error');
+        } finally {
+          deleteBtn.disabled = false;
+        }
       };
     }
   }
