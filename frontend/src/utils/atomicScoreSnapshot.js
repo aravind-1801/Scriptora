@@ -15,6 +15,38 @@ import { readProductionConstraints } from './productionConstraints.js';
 
 const AI_REQUIRED_MODULES = Object.freeze(['emotion', 'theme', 'continuity', 'cinema']);
 const MAX_QUALITY_SCORE = 96;
+const publishedSnapshots = new Map(); // `${ownerId}:${scriptId}:${clientRevisionHash}:${constraintsKey}` -> snapshot
+
+function snapshotScopeKey(ownerId, scriptId, clientRevisionHash, constraintsKey) {
+  return `${String(ownerId || 'local')}:${String(scriptId || '')}:${String(clientRevisionHash || '')}:${String(constraintsKey || 'none:none')}`;
+}
+
+export function getPublishedSnapshot({ ownerId = 'local', scriptId, clientRevisionHash, constraintsKey = null }) {
+  if (!scriptId || !clientRevisionHash) return null;
+  if (constraintsKey) {
+    return publishedSnapshots.get(snapshotScopeKey(ownerId, scriptId, clientRevisionHash, constraintsKey)) || null;
+  }
+  const prefix = `${String(ownerId || 'local')}:${String(scriptId)}:${String(clientRevisionHash)}:`;
+  let latest = null;
+  for (const [k, snap] of publishedSnapshots.entries()) {
+    if (k.startsWith(prefix) && (!latest || (snap.publishedAt || 0) >= (latest.publishedAt || 0))) {
+      latest = snap;
+    }
+  }
+  return latest;
+}
+
+export function publishAtomicSnapshot(snapshot) {
+  if (!snapshot || snapshot.ready !== true || !snapshot.scriptId || !snapshot.clientRevisionHash) return null;
+  const key = snapshotScopeKey(snapshot.ownerId, snapshot.scriptId, snapshot.clientRevisionHash, snapshot.constraintsKey);
+  publishedSnapshots.set(key, snapshot);
+  emitAtomicSnapshot(snapshot);
+  return snapshot;
+}
+
+export function clearPublishedSnapshotsForTest() {
+  publishedSnapshots.clear();
+}
 
 function clampQualityScore(val) {
   if (typeof val !== 'number' || !Number.isFinite(val)) return null;
@@ -68,16 +100,24 @@ export function assembleAtomicScoreSnapshot({
   }
 
   const aiResults = {};
+  let continuityDimScores = null;
   for (const mod of AI_REQUIRED_MODULES) {
     const st = getAutoAiModuleStatus({ ownerId, scriptId, clientRevisionHash, moduleKey: mod });
     if (st?.status !== 'ready' || !st.result || !isModuleComplete(mod, st.result)) {
       return { ready: false, reason: `incomplete_${mod}`, scores: null, overall: null, applicableCount: 0, totalMetrics: 10 };
     }
-    const sc = clampQualityScore(st.result.score);
-    if (sc === null) {
-      return { ready: false, reason: `invalid_score_${mod}`, scores: null, overall: null, applicableCount: 0, totalMetrics: 10 };
+    if (mod === 'continuity') {
+      // Authoritative 96-point 4-dimension rubric — NEVER trust raw LLM score!
+      const contCalc = computeContinuityScore96(Array.isArray(st.result.findings) ? st.result.findings : []);
+      aiResults.continuity = contCalc.total;
+      continuityDimScores = contCalc.dimScores;
+    } else {
+      const sc = clampQualityScore(st.result.score);
+      if (sc === null) {
+        return { ready: false, reason: `invalid_score_${mod}`, scores: null, overall: null, applicableCount: 0, totalMetrics: 10 };
+      }
+      aiResults[mod] = sc;
     }
-    aiResults[mod] = sc;
   }
 
   const detScores = analysis.scores || {};
@@ -87,12 +127,18 @@ export function assembleAtomicScoreSnapshot({
     resolvedConstraints?.budgetInr !== null && resolvedConstraints?.budgetInr !== undefined
   );
 
+  // If user configured both Production inputs, Production calculation MUST succeed (never silently fall back to 9/9!)
+  const prodScore = hasBothProdInputs ? clampQualityScore(detScores.production) : null;
+  if (hasBothProdInputs && prodScore === null) {
+    return { ready: false, reason: 'incomplete_production', scores: null, overall: null, applicableCount: 0, totalMetrics: 10 };
+  }
+
   const scores = {
     pacing: clampQualityScore(detScores.pacing),
     dialogue: clampQualityScore(detScores.dialogue),
     formatting: clampQualityScore(detScores.formatting),
     continuity: aiResults.continuity,
-    production: hasBothProdInputs ? clampQualityScore(detScores.production) : null,
+    production: prodScore,
     characterArc: clampQualityScore(detScores.characterArc),
     storyStructure: clampQualityScore(detScores.storyStructure),
     emotion: aiResults.emotion,
@@ -122,9 +168,11 @@ export function assembleAtomicScoreSnapshot({
     clientRevisionHash: String(clientRevisionHash),
     constraintsKey: buildConstraintsKey(resolvedConstraints),
     scores,
+    continuityDimScores,
     overall,
     applicableCount: included.length,
     totalMetrics: useTen ? 10 : 9,
+    rubricVersion: '7.0.0',
     publishedAt: Date.now(),
   };
 }

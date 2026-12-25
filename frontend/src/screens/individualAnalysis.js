@@ -14,7 +14,7 @@ import { sendAiChatMessage } from '../services/aiChatClient.js';
 import { ensureUnifiedAiConsent, getAccountAiConsent, revokeAccountAiConsent, getRagConsent, revokeRagConsent } from '../services/intelligenceRagClient.js';
 import { computeImportToolbarState } from '../utils/importToolbarState.js';
 import { readCachedAiInsight, writeCachedAiInsight, readCachedSolution, writeCachedSolution, getActiveOwnerScope } from '../utils/aiInsightCache.js';
-import { getAutoAiModuleStatus, isModuleComplete, startAutoAiModuleAnalysis, getPipelineProgress } from '../utils/autoAiAnalysisRunner.js';
+import { getAutoAiModuleStatus, isModuleComplete, startAutoAiModuleAnalysis, getPipelineProgress, ALL_AI_AUDIT_MODULES } from '../utils/autoAiAnalysisRunner.js';
 import { getProductionCategoryStyle, formatSceneListLabel, formatSceneCountLabel } from '../utils/productionCategoryStyles.js';
 import { attachFormattingChecklistNavigation } from '../utils/formattingChecklistNav.js';
 import { readProductionConstraints, writeProductionConstraints, sanitizePositiveInt, sanitizeBudgetInr, MAX_SHOOT_DAYS, MAX_BUDGET_INR } from '../utils/productionConstraints.js';
@@ -2065,9 +2065,13 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
   const isAiModule = ['emotion', 'theme', 'cinema'].includes(type);
 
   const paintModuleScore = (val) => {
-    const num = Number(val);
-    if (!Number.isFinite(num)) return;
-    const rounded = Math.max(0, Math.min(100, Math.round(num)));
+    // Atomic publication gate: never paint an individual AI score before the full snapshot is ready!
+    const ownerIdSnap = getActiveOwnerScope(store);
+    const revHashSnap = analysis?.contentSha256 || 'default';
+    const snapNow = assembleAtomicScoreSnapshot({ ownerId: ownerIdSnap, scriptId, clientRevisionHash: revHashSnap, analysis });
+    if (!snapNow.ready) return;
+    const rounded = snapNow.scores?.[type] ?? (Number.isFinite(Number(val)) ? Math.min(96, Math.max(0, Math.round(Number(val)))) : null);
+    if (rounded === null) return;
     if (scoreValEl) {
       scoreValEl.textContent = String(rounded);
       scoreValEl.classList.remove('text-slate-400');

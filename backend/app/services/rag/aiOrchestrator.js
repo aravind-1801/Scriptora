@@ -2769,10 +2769,22 @@ export async function generateContinuityAudit({
       });
     }
 
-    const errCnt = validatedFindings.filter(f => f.severity === 'ERROR').length;
-    const warnCnt = validatedFindings.filter(f => f.severity === 'WARNING').length;
-    const infoCnt = validatedFindings.filter(f => f.severity === 'INFO').length;
-    const rawScore = Math.max(0, Math.min(100, 100 - errCnt * 18 - warnCnt * 10 - infoCnt * 3));
+    // Authoritative 4-dimension severity-weighted Continuity rubric:
+    // 4 dimensions × 24 pts max = 96/100 max.
+    // Unique finding deductions per dimension: ERROR -8, WARNING -4, INFO -1 (floor 0).
+    const contDims = ['character', 'location', 'time', 'story_action'];
+    const dimScores = Object.fromEntries(contDims.map(d => [d, 24]));
+    const seenContKeys = new Set();
+    for (const f of validatedFindings) {
+      const uid = f.id || `${f.category || 'story_action'}:${f.severity || 'INFO'}:${f.explanation || ''}`;
+      if (seenContKeys.has(uid)) continue;
+      seenContKeys.add(uid);
+      const cat = contDims.includes(f.category) ? f.category : 'story_action';
+      const sev = String(f.severity || 'INFO').toUpperCase();
+      const pen = sev === 'ERROR' ? 8 : (sev === 'WARNING' ? 4 : 1);
+      dimScores[cat] = Math.max(0, dimScores[cat] - pen);
+    }
+    const rawScore = contDims.reduce((sum, d) => sum + dimScores[d], 0);
     const score = Math.round(rawScore);
     const isCritical = rawScore < 40;
 

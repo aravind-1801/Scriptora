@@ -144,7 +144,7 @@ export function renderIntelligenceGraphsScreen(scriptIdParam = null) {
         { key: 'tension_release', label: 'Tension Release' },
         { key: 'transitions', label: 'Transitions' },
       ]),
-      desc: 'Written-screenplay component scores returned by Emotion AI analysis. Open Emotion to generate if unavailable.',
+      desc: 'Written-screenplay component scores produced automatically by Emotion AI analysis.',
     },
     {
       key: 'theme',
@@ -158,7 +158,7 @@ export function renderIntelligenceGraphsScreen(scriptIdParam = null) {
         { key: 'conflict', label: 'Conflict' },
         { key: 'resolution', label: 'Resolution' },
       ]),
-      desc: 'Written-screenplay component scores returned by Theme AI analysis. Open Theme to generate if unavailable.',
+      desc: 'Written-screenplay component scores produced automatically by Theme AI analysis.',
     },
     {
       key: 'cinema',
@@ -172,7 +172,7 @@ export function renderIntelligenceGraphsScreen(scriptIdParam = null) {
         { key: 'imagery', label: 'Imagery' },
         { key: 'cinematic_opportunities', label: 'Cinematic Beats' },
       ]),
-      desc: 'Written-screenplay component scores returned by Cinema AI analysis. Open Cinema to generate if unavailable.',
+      desc: 'Written-screenplay component scores produced automatically by Cinema AI analysis.',
     },
   ];
 

@@ -370,7 +370,7 @@ await test('5. generateContinuityAudit processes all 4 dimensions, validates mul
       assert.equal(res.findings.length, 1);
       assert.equal(res.rejected_findings.length, 1);
       assert.deepEqual(res.findings[0].scene_numbers, [1, 2]);
-      assert.equal(res.score, 90); // 100 - 10 warning
+      assert.equal(res.score, 92); // 4×24 = 96 rubric: 96 - 4 warning = 92
       assert.equal(res.processing_manifest.coverage_percentage, 100);
       assert.equal(res.processing_manifest.total_expected_scenes, 2);
     } finally {
