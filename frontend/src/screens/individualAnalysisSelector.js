@@ -4,6 +4,7 @@ import { store } from '../state/store.js';
 import * as api from '../services/api.js';
 import { isLocalMode } from '../services/dataMode.js';
 import { resolveScreenplaySync, resolveAnalysisSync, resolveProductionExtractionSync } from '../utils/intelligenceClient.js';
+import { readCachedAiScore as readPersistentAiScore, getActiveOwnerScope } from '../utils/aiInsightCache.js';
 
 export function renderIndividualAnalysisSelectorScreen() {
   const scripts = store.state.scripts || [];
@@ -40,16 +41,10 @@ export function renderIndividualAnalysisSelectorScreen() {
   const hasContent = (analysis?.summary?.wordCount || 0) > 0;
   const extraction = resolveProductionExtractionSync(screenplay, scriptId);
 
+  const ownerId = getActiveOwnerScope(store);
   const readCachedAiScore = (moduleKey) => {
-    try {
-      const hash = analysis?.contentSha256 || 'default';
-      const raw = sessionStorage.getItem(`scriptora_mod_insight:${scriptId}:${moduleKey}:${hash}`);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      return typeof parsed?.score === 'number' && Number.isFinite(parsed.score) ? parsed.score : null;
-    } catch {
-      return null;
-    }
+    const clientRevHash = analysis?.contentSha256 || 'default';
+    return readPersistentAiScore({ ownerId, scriptId, moduleKey, clientRevisionHash: clientRevHash });
   };
   const localWorkspace = isLocalMode();
   const tiles = [

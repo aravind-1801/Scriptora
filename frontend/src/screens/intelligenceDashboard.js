@@ -8,6 +8,7 @@ import { resolveScreenplaySync, resolveAnalysisSync } from '../utils/intelligenc
 import { sendAiChatMessage, getCanonicalAuthToken } from '../services/aiChatClient.js';
 import { ensureUnifiedAiConsent } from '../services/intelligenceRagClient.js';
 import { isLocalMode } from '../services/dataMode.js';
+import { readCachedAiScore as readPersistentAiScore, getActiveOwnerScope } from '../utils/aiInsightCache.js';
 
 function formatVectorBadge(statusObj) {
   if (!statusObj || statusObj.supported === false) {
@@ -60,21 +61,10 @@ export function renderIntelligenceDashboardScreen() {
   const overallDisplay = hasContent && scores.overall !== null && scores.overall !== undefined ? scores.overall : (hasContent ? '—' : 0);
   const evalCount = analysis?.scoreCoverage?.evaluatedCount ?? 0;
 
+  const ownerId = getActiveOwnerScope(store);
   const readCachedAiScore = (moduleKey) => {
-    try {
-      const hash = analysis?.contentSha256 || 'default';
-      if (!hash) return null;
-      const raw = sessionStorage.getItem(`scriptora_mod_insight:${scriptId}:${moduleKey}:${hash}`);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed || parsed.available !== true) return null;
-      if (parsed.content_sha256 && analysis?.contentSha256 && parsed.content_sha256 !== analysis.contentSha256) return null;
-      const num = parsed.score;
-      if (typeof num !== 'number' || !Number.isFinite(num) || num < 0 || num > 100) return null;
-      return Math.round(num);
-    } catch {
-      return null;
-    }
+    const clientRevHash = analysis?.contentSha256 || 'default';
+    return readPersistentAiScore({ ownerId, scriptId, moduleKey, clientRevisionHash: clientRevHash });
   };
 
   const categories = [
@@ -248,13 +238,6 @@ export function renderIntelligenceDashboardScreen() {
             }).join('')}
           </div>
 
-          <a href="/intelligence/analysis" class="pt-2 pb-1 border-t border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-600 hover:text-slate-900 transition-colors no-underline">
-            <div class="flex items-center gap-1.5 min-w-0">
-              <span class="material-symbols-outlined text-[16px] text-blue-600 shrink-0">insights</span>
-              <span class="font-medium truncate">${hasContent ? `Inspect all ${summary.lintFindingsCount || 0} lint &amp; telemetry breakdowns` : 'Inspect individual telemetry views'}</span>
-            </div>
-            <span class="material-symbols-outlined text-[16px] text-slate-400 shrink-0">chevron_right</span>
-          </a>
         </div>
 
         <!-- 4. Primary & Secondary CTA Buttons -->
@@ -262,6 +245,10 @@ export function renderIntelligenceDashboardScreen() {
           <a href="/intelligence/analysis" class="w-full py-3 bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white font-medium rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 shadow-xs transition-all no-underline" id="btn-analyse-individual">
             <span class="material-symbols-outlined text-[19px]">insights</span>
             <span>Explore Individual Vectors</span>
+          </a>
+          <a href="/intelligence/graphs?scriptId=${encodeURIComponent(script.id)}" class="w-full py-2.5 bg-white border border-blue-200 hover:bg-blue-50 text-blue-700 font-medium rounded-xl text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors no-underline" id="btn-explore-web-graphs">
+            <span class="material-symbols-outlined text-[18px] text-blue-600">radar</span>
+            <span>Explore Web Graphs</span>
           </a>
           <a href="/editor/${script.id}" class="w-full py-2.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 font-medium rounded-xl text-xs sm:text-sm flex items-center justify-center gap-1.5 transition-colors no-underline">
             <span class="material-symbols-outlined text-[16px] text-slate-500">edit_document</span>

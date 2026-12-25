@@ -15,6 +15,7 @@ const ROUTE_LOADERS = {
   intelSelect: () => import('./screens/intelligenceSelector.js'),
   intelContext: () => import('./screens/intelligenceContext.js'),
   intelDash: () => import('./screens/intelligenceDashboard.js'),
+  intelGraphs: () => import('./screens/intelligenceGraphs.js'),
   indSelect: () => import('./screens/individualAnalysisSelector.js'),
   indAnalysis: () => import('./screens/individualAnalysis.js'),
   profile: () => import('./screens/profile.js'),
@@ -150,6 +151,9 @@ class Router {
     if (norm.startsWith('/intelligence/analysis/')) {
       return '/intelligence/analysis';
     }
+    if (norm === '/intelligence/graphs') {
+      return '/intelligence/dashboard';
+    }
     if (norm === '/intelligence/analysis' || norm === '/intelligence/analysis/select') {
       return '/intelligence/dashboard';
     }
@@ -185,6 +189,7 @@ class Router {
     if (norm === '/intelligence') return 'Intelligence';
     if (norm === '/intelligence/context') return 'Context';
     if (norm === '/intelligence/dashboard') return 'Analysis';
+    if (norm === '/intelligence/graphs') return 'Web Graphs';
     if (norm.startsWith('/intelligence/analysis')) return 'Vectors';
     if (norm === '/profile') return 'Profile';
     if (norm === '/privacy') return 'Privacy Policy';
@@ -640,6 +645,18 @@ class Router {
         mod.renderIntelligenceDashboardScreen(),
         () => mod.attachIntelligenceDashboardEvents(this.navigate.bind(this)),
         { activeTab: 'intelligence', sectionTitle: 'Intelligence', subtitle: 'Script Analysis' }
+      );
+      return;
+    }
+
+    if (path === '/intelligence/graphs') {
+      const scriptParam = query.get('scriptId');
+      const mod = await loadLazy('intelGraphs', 'intelligence', 'Intelligence');
+      if (!mod) return;
+      this.render(
+        mod.renderIntelligenceGraphsScreen(scriptParam),
+        () => mod.attachIntelligenceGraphsEvents(this.navigate.bind(this)),
+        { activeTab: 'intelligence', sectionTitle: 'Intelligence', subtitle: 'Web Graphs' }
       );
       return;
     }

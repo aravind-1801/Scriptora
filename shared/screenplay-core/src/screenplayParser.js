@@ -713,15 +713,33 @@ export function lintScreenplay(text, parseResult, fmt = 'fountain', rules = P2_R
   const findings = [];
   const normFmt = String(fmt || '').trim().toLowerCase();
 
-  const emit = (ruleId, message, lineNumber = null) => {
+  // Build line -> element metadata map so every lint finding (including LINT_LONG_LINE) carries exact element_type & scene_number
+  const lineToElem = new Map();
+  let runningSceneNum = 0;
+  for (const elem of (parseResult?.elements || [])) {
+    if (elem.type === 'Scene Heading') runningSceneNum += 1;
+    const scNum = runningSceneNum > 0 ? runningSceneNum : null;
+    const lines = Array.isArray(elem.line_numbers) ? elem.line_numbers : [];
+    for (const ln of lines) {
+      if (ln != null && !lineToElem.has(ln)) {
+        lineToElem.set(ln, { element_type: elem.type || null, source_text: String(elem.text || '').slice(0, 160), scene_number: scNum });
+      }
+    }
+  }
+
+  const emit = (ruleId, message, lineNumber = null, extra = {}) => {
     const meta = ruleLookup[ruleId] || {};
+    const inferred = lineNumber != null ? (lineToElem.get(lineNumber) || {}) : {};
     findings.push({
       rule_id: ruleId,
       severity: meta.severity || 'INFO',
       category: meta.category || 'Formatting',
       message,
       suggestion: meta.suggestion || '',
-      line_number: lineNumber
+      line_number: lineNumber,
+      element_type: extra.element_type ?? inferred.element_type ?? null,
+      source_text: extra.source_text ?? inferred.source_text ?? null,
+      scene_number: extra.scene_number ?? inferred.scene_number ?? null
     });
   };
 
@@ -733,11 +751,17 @@ export function lintScreenplay(text, parseResult, fmt = 'fountain', rules = P2_R
   const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const physicalLines = normalized.split('\n');
 
-  // 1. Line length > 120 chars
+  // 1. Line length > 120 chars (tag with real parsed element_type so Action vs Dialogue never misclassifies)
   if (normFmt === 'fountain') {
     physicalLines.forEach((rawLine, i) => {
       if (rawLine.trim() && rawLine.length > 120) {
-        emit('LINT_LONG_LINE', `Line ${i + 1} length (${rawLine.length}) exceeds 120 characters.`, i + 1);
+        const lineNo = i + 1;
+        const elemMeta = lineToElem.get(lineNo) || {};
+        emit('LINT_LONG_LINE', `Line ${lineNo} length (${rawLine.length}) exceeds 120 characters.`, lineNo, {
+          element_type: elemMeta.element_type || null,
+          source_text: rawLine.trim().slice(0, 160),
+          scene_number: elemMeta.scene_number || null
+        });
       }
     });
   } else {
@@ -745,7 +769,10 @@ export function lintScreenplay(text, parseResult, fmt = 'fountain', rules = P2_R
       const elemText = elem.text || '';
       if (elemText && elemText.length > 120) {
         const lineNo = Array.isArray(elem.line_numbers) ? elem.line_numbers[0] : null;
-        emit('LINT_LONG_LINE', `Element length (${elemText.length}) exceeds 120 characters.`, lineNo);
+        emit('LINT_LONG_LINE', `Element length (${elemText.length}) exceeds 120 characters.`, lineNo, {
+          element_type: elem.type || null,
+          source_text: elemText.trim().slice(0, 160)
+        });
       }
     }
   }
@@ -778,17 +805,21 @@ export function lintScreenplay(text, parseResult, fmt = 'fountain', rules = P2_R
   const todPatterns = todKeywords.map(kw => new RegExp(`(?:-\\s*|,\\s*|\\b)${escapeRegExp(kw)}\\b`));
   const allowedExts = new Set(rules.character_cue.allowed_extensions.map(e => e.toUpperCase()));
 
+  let lintSceneNum = 0;
   for (const elem of (parseResult?.elements || [])) {
     const elemType = elem.type;
     const elemText = elem.text || '';
     const lineNo = Array.isArray(elem.line_numbers) ? elem.line_numbers[0] : null;
+    if (elemType === 'Scene Heading') lintSceneNum += 1;
+    const curSceneNum = lintSceneNum > 0 ? lintSceneNum : null;
+    const metaExtra = { element_type: elemType || null, source_text: elemText.trim().slice(0, 160), scene_number: curSceneNum };
 
     if (elemType === 'Scene Heading' && normFmt === 'fountain') {
       for (const prefix of shPrefixes) {
         if (elemText.toUpperCase().startsWith(prefix.toUpperCase())) {
           const actualPrefix = elemText.slice(0, prefix.length);
           if (hasLower(actualPrefix)) {
-            emit('LINT_SH_LOWER', `Lowercase scene heading prefix '${actualPrefix}'.`, lineNo);
+            emit('LINT_SH_LOWER', `Lowercase scene heading prefix '${actualPrefix}'.`, lineNo, metaExtra);
           }
           break;
         }
@@ -797,7 +828,7 @@ export function lintScreenplay(text, parseResult, fmt = 'fountain', rules = P2_R
       const upperText = elemText.toUpperCase();
       const hasTod = todPatterns.some(re => re.test(upperText));
       if (!hasTod && !elemText.includes('-')) {
-        emit('LINT_SH_NO_TOD', "Scene heading lacks a standard time-of-day separator ('- DAY', '- NIGHT', etc.).", lineNo);
+        emit('LINT_SH_NO_TOD', "Scene heading lacks a standard time-of-day separator ('- DAY', '- NIGHT', etc.).", lineNo, metaExtra);
       }
     }
 
@@ -806,7 +837,7 @@ export function lintScreenplay(text, parseResult, fmt = 'fountain', rules = P2_R
       let extMatch;
       while ((extMatch = EXT_RE.exec(elemText)) !== null) {
         if (!allowedExts.has(extMatch[1].toUpperCase())) {
-          emit('LINT_CHR_EXT', `Non-standard character extension '${extMatch[1]}'.`, lineNo);
+          emit('LINT_CHR_EXT', `Non-standard character extension '${extMatch[1]}'.`, lineNo, metaExtra);
         }
       }
     }
@@ -827,7 +858,8 @@ export function lintScreenplay(text, parseResult, fmt = 'fountain', rules = P2_R
         emit(
           'LINT_CHR_ORPHAN',
           `Uppercase cue-shaped line '${stripped}' lacks an adjacent dialogue line; parsed as Action.`,
-          lineNo
+          lineNo,
+          { ...metaExtra, element_type: 'Character' }
         );
       }
     }

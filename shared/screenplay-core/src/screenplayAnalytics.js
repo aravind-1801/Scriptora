@@ -255,6 +255,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
   const characterStats = new Map(); // name -> { name, dialogueBlocks, dialogueWords, scenesPresent: Set, firstScene, lastScene }
   const sceneWordCounts = [];
   const continuityIssues = [];
+  const dialogueIssues = [];
 
   let totalBlocks = 0;
   let totalDialogueBlocks = 0;
@@ -343,6 +344,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     const sceneChars = new Set();
     let activeSpeaker = null;
     let lastSpeakerInExchange = null;
+    let prevBlockType = null;
 
     for (const block of blocks) {
       const bType = block?.type || 'action';
@@ -390,6 +392,74 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
         } else {
           totalDialogueExchanges++;
         }
+
+        // Actionable dialogue issue: extended speech > 35 words
+        if (w > 35) {
+          const hasParenthetical = prevBlockType === 'parenthetical';
+          const blockId = block?.id || `${sceneId}_dlg_${sceneDialogueBlocks}`;
+          dialogueIssues.push({
+            id: `dlg_long:${sceneId}:${blockId}`,
+            type: 'extended_dialogue',
+            severity: w >= 60 ? 'WARNING' : 'INFO',
+            sceneNumber,
+            sceneId,
+            blockId,
+            character: activeSpeaker || 'UNKNOWN',
+            wordCount: w,
+            quote: content.slice(0, 220),
+            title: `Extended Dialogue — Scene ${sceneNumber}`,
+            reason: `${activeSpeaker || 'Speaker'}'s dialogue block contains ${w} words (above the 35-word review threshold), which may feel dense to perform or sustain.`,
+            suggestion: 'Review whether the speech can be tightened or broken with an action beat without losing its emotional intention.',
+            source: 'deterministic',
+          });
+          // Contextual delivery clarification only when a long speech lacks a parenthetical and has shift cues
+          if (!hasParenthetical && /[?!]|\.\.\.|—|\b(but|wait|stop|no|please|sorry|never)\b/i.test(content)) {
+            dialogueIssues.push({
+              id: `dlg_delivery:${sceneId}:${blockId}`,
+              type: 'delivery_clarification',
+              severity: 'INFO',
+              sceneNumber,
+              sceneId,
+              blockId,
+              character: activeSpeaker || 'UNKNOWN',
+              wordCount: w,
+              quote: content.slice(0, 220),
+              title: `Delivery Clarification — Scene ${sceneNumber}`,
+              reason: `This extended line (${w} words) contains an emotional or tonal shift without an explicit parenthetical direction.`,
+              suggestion: 'Consider adding a concise parenthetical only if the intended delivery cannot be understood from the surrounding action and dialogue.',
+              source: 'deterministic',
+            });
+          }
+        }
+
+        // Detect repeated 4+ word phrases occurring 3+ times inside a single speech
+        const dlgTokens = content.toLowerCase().replace(/[^a-z0-9\s']/g, ' ').split(/\s+/).filter(Boolean);
+        if (dlgTokens.length >= 12) {
+          const ngramCounts = new Map();
+          for (let ti = 0; ti <= dlgTokens.length - 4; ti++) {
+            const ng = `${dlgTokens[ti]} ${dlgTokens[ti + 1]} ${dlgTokens[ti + 2]} ${dlgTokens[ti + 3]}`;
+            ngramCounts.set(ng, (ngramCounts.get(ng) || 0) + 1);
+          }
+          const repeated = [...ngramCounts.entries()].find(([, cnt]) => cnt >= 3);
+          if (repeated) {
+            const blockId = block?.id || `${sceneId}_dlg_${sceneDialogueBlocks}`;
+            dialogueIssues.push({
+              id: `dlg_repeat:${sceneId}:${blockId}`,
+              type: 'repeated_phrase',
+              severity: 'INFO',
+              sceneNumber,
+              sceneId,
+              blockId,
+              character: activeSpeaker || 'UNKNOWN',
+              wordCount: w,
+              quote: content.slice(0, 220),
+              title: `Repeated Phrase — Scene ${sceneNumber}`,
+              reason: `The phrase "${repeated[0]}" appears ${repeated[1]} times in this speech.`,
+              suggestion: 'Confirm whether this repetition is intentional rhythm or can be trimmed for tighter dialogue.',
+              source: 'deterministic',
+            });
+          }
+        }
       } else if (bType === 'parenthetical') {
         totalParentheticalBlocks++;
         totalOtherWords += w;
@@ -408,6 +478,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       } else {
         totalOtherWords += w;
       }
+      prevBlockType = bType;
     }
 
     const dToA = sceneActionWords > 0
@@ -492,9 +563,68 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
   // Run P2 Linter on canonical Fountain serialization
   const fountainText = screenplayToFountainText(screenplay);
   const p2Parsed = lintResult?.parseResult || parseScreenplay(fountainText, 'fountain');
-  const p2LintFindings = lintResult?.findings || lintScreenplay(fountainText, p2Parsed, 'fountain');
+  const rawP2Findings = lintResult?.findings || lintScreenplay(fountainText, p2Parsed, 'fountain');
+
+  // Enrich findings with actual scene_id, scene_number, and block_id by matching source_text against real blocks
+  const p2LintFindings = rawP2Findings.map((f, fIdx) => {
+    let scNum = f.scene_number ? Number(f.scene_number) : null;
+    let scId = scNum ? (scenesRaw[scNum - 1]?.id || `scene-${scNum}`) : null;
+    let blkId = f.block_id || null;
+    const excerpt = String(f.source_text || '').trim();
+
+    if (excerpt && !blkId) {
+      const needle = excerpt.slice(0, 60).toLowerCase();
+      for (let si = 0; si < scenesRaw.length; si++) {
+        const sc = scenesRaw[si];
+        const blocks = Array.isArray(sc?.blocks) ? sc.blocks : [];
+        const matchedBlk = blocks.find(b => String(b?.content || '').trim().toLowerCase().includes(needle));
+        if (matchedBlk) {
+          scNum = Number(sc?.number || si + 1);
+          scId = sc?.id || `scene-${scNum}`;
+          blkId = matchedBlk?.id || null;
+          break;
+        }
+        const slug = String(sc?.slugline || '').trim().toLowerCase();
+        if (slug && slug.includes(needle)) {
+          scNum = Number(sc?.number || si + 1);
+          scId = sc?.id || `scene-${scNum}`;
+          break;
+        }
+      }
+    }
+    return {
+      ...f,
+      id: f.id || `fmt:${f.rule_id || 'RULE'}:${scNum || 0}:${f.line_number || fIdx}`,
+      scene_number: scNum,
+      scene_id: scId,
+      block_id: blkId
+    };
+  });
+
+  // Also propagate orphan character cues into actionable dialogue issues
+  for (const lf of p2LintFindings) {
+    if (lf.rule_id === 'LINT_CHR_ORPHAN' && lf.scene_number) {
+      dialogueIssues.push({
+        id: `dlg_orphan:${lf.scene_id || lf.scene_number}:${lf.line_number || 0}`,
+        type: 'orphan_cue',
+        severity: 'WARNING',
+        sceneNumber: lf.scene_number,
+        sceneId: lf.scene_id || `scene-${lf.scene_number}`,
+        blockId: lf.block_id || null,
+        character: null,
+        wordCount: 0,
+        quote: String(lf.source_text || '').slice(0, 160),
+        title: `Orphan Character Cue — Scene ${lf.scene_number}`,
+        reason: lf.message,
+        suggestion: lf.suggestion || 'Add dialogue directly beneath the character cue or convert the line to Action.',
+        source: 'deterministic',
+      });
+    }
+  }
+
   const errorLintCount = p2LintFindings.filter(f => f.severity === 'ERROR').length;
   const warningLintCount = p2LintFindings.filter(f => f.severity === 'WARNING').length;
+  const infoLintCount = p2LintFindings.filter(f => f.severity === 'INFO').length;
   const conformanceRate = p2Parsed.elements.length > 0
     ? Number(Math.max(0, 1 - (errorLintCount * 2 + warningLintCount) / p2Parsed.elements.length).toFixed(4))
     : 1;
@@ -749,11 +879,31 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
   };
 
   // 6 explicit writer-friendly formatting checks: 'Correct' | 'Needs attention' | 'Not checked'
-  const headingFindings = p2LintFindings.filter(f => /SCENE|SLUG|HEADING|INT|EXT/i.test(`${f.rule_id || ''} ${f.message || ''}`));
-  const charFindings = p2LintFindings.filter(f => /CHAR|CUE|SPEAKER/i.test(`${f.rule_id || ''} ${f.message || ''}`));
-  const dialogueFindings = p2LintFindings.filter(f => /DIALOG|PAREN/i.test(`${f.rule_id || ''} ${f.message || ''}`));
-  const actionFindings = p2LintFindings.filter(f => /ACTION|LINE_LENGTH|PARAGRAPH/i.test(`${f.rule_id || ''} ${f.message || ''}`));
-  const pageLayoutFindings = p2LintFindings.filter(f => /PAGE|MARGIN|BLANK|XML|MALFORMED/i.test(`${f.rule_id || ''} ${f.message || ''}`));
+  // Authoritative rule-id + parsed element_type mapping (INFO, WARNING, ERROR all prevent a false 'Correct' status)
+  const headingFindings = p2LintFindings.filter(f =>
+    f.rule_id === 'LINT_SH_LOWER' ||
+    f.rule_id === 'LINT_SH_NO_TOD' ||
+    f.element_type === 'Scene Heading'
+  );
+  const charFindings = p2LintFindings.filter(f =>
+    f.rule_id === 'LINT_CHR_EXT' ||
+    f.rule_id === 'LINT_CHR_ORPHAN' ||
+    f.element_type === 'Character'
+  );
+  const dialogueFindings = p2LintFindings.filter(f =>
+    (f.rule_id === 'LINT_LONG_LINE' && f.element_type === 'Dialogue') ||
+    f.element_type === 'Dialogue' ||
+    f.element_type === 'Parenthetical'
+  );
+  const actionFindings = p2LintFindings.filter(f =>
+    (f.rule_id === 'LINT_LONG_LINE' && f.element_type === 'Action') ||
+    (f.element_type === 'Action' && f.rule_id !== 'LINT_CHR_ORPHAN')
+  );
+  const pageLayoutFindings = p2LintFindings.filter(f =>
+    f.rule_id === 'LINT_FDX_XML' ||
+    f.rule_id === 'LINT_FDX_CUSTOM' ||
+    /PAGE|MARGIN|XML|MALFORMED/i.test(`${f.rule_id || ''} ${f.category || ''}`)
+  );
   const inconsistentFindings = continuityIssues.filter(i => i.code === 'CHARACTER_NAME_VARIANT' || i.code === 'UNSPECIFIED_INT_EXT');
 
   const formattingChecks = [
@@ -762,40 +912,42 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       label: 'Scene Headings',
       status: (standardHeadings + nonStandardHeadings) === 0
         ? 'Not checked'
-        : (nonStandardHeadings > 0 || headingFindings.some(f => f.severity === 'ERROR' || f.severity === 'WARNING') ? 'Needs attention' : 'Correct'),
+        : (nonStandardHeadings > 0 || headingFindings.length > 0 ? 'Needs attention' : 'Correct'),
       detail: (standardHeadings + nonStandardHeadings) === 0
         ? 'No scene headings found to check.'
-        : (nonStandardHeadings > 0 ? `${nonStandardHeadings} heading(s) missing INT./EXT.` : `${standardHeadings} heading(s) follow standard format.`)
+        : (headingFindings.length > 0
+            ? `${headingFindings.length} scene heading note(s) to review.`
+            : (nonStandardHeadings > 0 ? `${nonStandardHeadings} heading(s) missing INT./EXT.` : `${standardHeadings} heading(s) follow standard format.`))
     },
     {
       id: 'character_names',
       label: 'Character Names',
-      status: characterStats.size === 0
+      status: characterStats.size === 0 && charFindings.length === 0
         ? 'Not checked'
-        : (charFindings.some(f => f.severity === 'ERROR' || f.severity === 'WARNING') ? 'Needs attention' : 'Correct'),
-      detail: characterStats.size === 0
+        : (charFindings.length > 0 ? 'Needs attention' : 'Correct'),
+      detail: characterStats.size === 0 && charFindings.length === 0
         ? 'No character cues found to check.'
-        : (charFindings.length > 0 ? `${charFindings.length} character cue note(s).` : `${characterStats.size} character name(s) formatted cleanly.`)
+        : (charFindings.length > 0 ? `${charFindings.length} character cue note(s) to review.` : `${characterStats.size} character name(s) formatted cleanly.`)
     },
     {
       id: 'dialogue',
       label: 'Dialogue',
-      status: totalDialogueBlocks === 0
+      status: totalDialogueBlocks === 0 && dialogueFindings.length === 0
         ? 'Not checked'
-        : (dialogueFindings.some(f => f.severity === 'ERROR' || f.severity === 'WARNING') ? 'Needs attention' : 'Correct'),
-      detail: totalDialogueBlocks === 0
+        : (dialogueFindings.length > 0 ? 'Needs attention' : 'Correct'),
+      detail: totalDialogueBlocks === 0 && dialogueFindings.length === 0
         ? 'No dialogue blocks found to check.'
-        : (dialogueFindings.length > 0 ? `${dialogueFindings.length} dialogue formatting note(s).` : `${totalDialogueBlocks} dialogue block(s) look clean.`)
+        : (dialogueFindings.length > 0 ? `${dialogueFindings.length} dialogue formatting note(s) to review.` : `${totalDialogueBlocks} dialogue block(s) look clean.`)
     },
     {
       id: 'action_lines',
       label: 'Action Lines',
-      status: totalActionBlocks === 0
+      status: totalActionBlocks === 0 && actionFindings.length === 0
         ? 'Not checked'
-        : (actionFindings.some(f => f.severity === 'ERROR' || f.severity === 'WARNING') ? 'Needs attention' : 'Correct'),
-      detail: totalActionBlocks === 0
+        : (actionFindings.length > 0 ? 'Needs attention' : 'Correct'),
+      detail: totalActionBlocks === 0 && actionFindings.length === 0
         ? 'No action lines found to check.'
-        : (actionFindings.length > 0 ? `${actionFindings.length} long or dense action line(s) flagged.` : `${totalActionBlocks} action block(s) read cleanly.`)
+        : (actionFindings.length > 0 ? `${actionFindings.length} action line note(s) to review.` : `${totalActionBlocks} action block(s) read cleanly.`)
     },
     {
       id: 'inconsistent_elements',
@@ -812,12 +964,96 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       label: 'Page Layout',
       status: pageLayoutFindings.length > 0
         ? 'Needs attention'
-        : (p2Parsed.elements.length > 0 ? 'Not checked' : 'Not checked'),
+        : 'Not checked',
       detail: pageLayoutFindings.length > 0
         ? `${pageLayoutFindings.length} layout/structure issue(s) found.`
         : 'Full PDF pagination layout is verified during export.'
     }
   ];
+
+  // Transparent component radar profiles (separate from headline scores — zero changes to scalar scoring formulas)
+  const makeComp = (key, label, value, rawValue = null, unit = '0-100', source = 'deterministic', method = '') => ({
+    key,
+    label,
+    value: (typeof value === 'number' && Number.isFinite(value)) ? Math.max(0, Math.min(100, Math.round(value))) : null,
+    raw_value: rawValue,
+    unit,
+    source,
+    method,
+    available: typeof value === 'number' && Number.isFinite(value)
+  });
+
+  const leadProgRadar = characterPresenceProgression[0]?.quartileScenes || [0, 0, 0, 0];
+  const expectedQRadar = Math.min(4, totalScenes);
+  const spreadPtsRadar = expectedQRadar > 0 ? Math.round((leadProgRadar.filter(c => c > 0).length / Math.max(1, expectedQRadar)) * 45) : 0;
+  const shareBalancePtsRadar = speakingCharCount >= 2
+    ? (topSpeakerShare <= 55 ? 35 : (topSpeakerShare <= 75 ? 28 : (topSpeakerShare <= 90 ? 20 : 12)))
+    : 22;
+  const presenceConsPtsRadar = Math.min(10, characterDialogueDistribution.slice(0, 4).reduce((acc, c) => acc + (c.sceneCount >= 2 ? 5 : 2), 0));
+
+  const qWSharesRadar = quartileWords.map(w => w / Math.max(1, totalWords));
+  const qSSharesRadar = quartileSceneCounts.map(s => s / Math.max(1, totalScenes));
+  const wordDevRadar = qWSharesRadar.reduce((sum, p) => sum + Math.abs(p - 0.25), 0) / 1.5;
+  const sceneDevRadar = qSSharesRadar.reduce((sum, p) => sum + Math.abs(p - 0.25), 0) / 1.5;
+  const qAlign = (qIdx) => {
+    const wa = Math.max(0, 1 - Math.abs(qWSharesRadar[qIdx] - 0.25) / 0.25);
+    const sa = Math.max(0, 1 - Math.abs(qSSharesRadar[qIdx] - 0.25) / 0.25);
+    return (wa * 0.65 + sa * 0.35) * 100;
+  };
+
+  const contCatScore = (catKey) => {
+    if (totalScenes < 2) return null;
+    const catIssues = continuityIssues.filter(i => (i.category || 'story_action') === catKey);
+    const wCnt = catIssues.filter(i => i.severity === 'WARNING').length;
+    const iCnt = catIssues.filter(i => i.severity === 'INFO').length;
+    return Math.max(0, 100 - wCnt * 10 - iCnt * 3);
+  };
+
+  const radarProfiles = {
+    pacing: hasMinScenesForPacing ? [
+      makeComp('scene_rhythm', 'Scene Rhythm', (pacingRhythmPts / 45) * 100, cv, 'CV', 'deterministic', 'pacingRhythmPts / 45 × 100'),
+      makeComp('da_balance', 'Dialogue/Action', (pacingBalancePts / 35) * 100, Math.round(dRatio * 100), '%', 'deterministic', 'pacingBalancePts / 35 × 100'),
+      makeComp('run_stability', 'Run Stability', ((18 - runPenalty) / 18) * 100, consecutiveLongSceneRuns.length + consecutiveShortSceneRuns.length, 'runs', 'deterministic', '(18 - runPenalty) / 18 × 100'),
+    ] : [],
+    dialogue: hasDialogueEvidence ? [
+      makeComp('conciseness', 'Conciseness', (concisenessPts / 45) * 100, avgW, 'w/block', 'deterministic', 'concisenessPts / 45 × 100'),
+      makeComp('speaker_balance', 'Speaker Balance', (balancePts / 35) * 100, topSpeakerShare, '%', 'deterministic', 'balancePts / 35 × 100'),
+      makeComp('dialogue_density', 'Dialogue Density', dialogueDensity * 100, dialogueDensity, 'ratio', 'measured', 'Measured dialogueDensity × 100'),
+    ] : [],
+    formatting: formattingChecks.map(c => makeComp(
+      c.id,
+      c.label,
+      c.status === 'Correct' ? 100 : (c.status === 'Needs attention' ? 0 : null),
+      c.status,
+      'status',
+      'deterministic',
+      'Derived from P2 formatting check status'
+    )),
+    continuity: [
+      makeComp('character', 'Character', contCatScore('character'), continuityIssues.filter(i => i.category === 'character').length, 'flags', 'deterministic', 'max(0, 100 - warn×10 - info×3)'),
+      makeComp('location', 'Location', contCatScore('location'), continuityIssues.filter(i => i.category === 'location').length, 'flags', 'deterministic', 'max(0, 100 - warn×10 - info×3)'),
+      makeComp('time', 'Time', contCatScore('time'), continuityIssues.filter(i => i.category === 'time').length, 'flags', 'deterministic', 'max(0, 100 - warn×10 - info×3)'),
+      makeComp('story_action', 'Story & Action', contCatScore('story_action'), continuityIssues.filter(i => (i.category || 'story_action') === 'story_action').length, 'flags', 'deterministic', 'max(0, 100 - warn×10 - info×3)'),
+    ],
+    production: totalScenes > 0 ? [
+      makeComp('heading_coverage', 'Heading Coverage', headingCoverage * 100, `${standardHeadings}/${totalScenes}`, 'ratio', 'deterministic', 'standardHeadings / totalScenes × 100'),
+      makeComp('location_clarity', 'Location Clarity', locClarityRatio * 100, Math.round(locClarityRatio * 100), '%', 'deterministic', 'clearLocations / totalScenes × 100'),
+      makeComp('cast_density', 'Cast Presence', speakingCharCount > 0 ? Math.min(100, (speakingCharCount / Math.max(1, totalScenes)) * 50 + 50) : 0, speakingCharCount, 'cast', 'measured', 'Measured speaking cast ratio indicator'),
+    ] : [],
+    characterArc: (speakingCharCount >= 1 && totalScenes >= 1) ? [
+      makeComp('lead_spread', 'Lead Spread', (spreadPtsRadar / 45) * 100, leadProgRadar.filter(c => c > 0).length, 'quarters', 'deterministic', 'spreadPts / 45 × 100'),
+      makeComp('share_balance', 'Share Balance', (shareBalancePtsRadar / 35) * 100, topSpeakerShare, '%', 'deterministic', 'shareBalancePts / 35 × 100'),
+      makeComp('presence_consistency', 'Consistency', (presenceConsPtsRadar / 10) * 100, presenceConsPtsRadar, 'pts', 'deterministic', 'presenceConsistencyPts / 10 × 100'),
+    ] : [],
+    storyStructure: (totalScenes >= 2 && totalWords > 0) ? [
+      makeComp('word_balance', 'Word Balance', Math.max(0, 1 - wordDevRadar) * 100, Math.round((1 - wordDevRadar) * 100), '%', 'deterministic', '1 - wordDeviation'),
+      makeComp('scene_balance', 'Scene Balance', Math.max(0, 1 - sceneDevRadar) * 100, Math.round((1 - sceneDevRadar) * 100), '%', 'deterministic', '1 - sceneDeviation'),
+      makeComp('q1_align', 'Q1 Alignment', qAlign(0), quartileWords[0], 'words', 'deterministic', 'Q1 share alignment vs 25%'),
+      makeComp('q2_align', 'Q2 Alignment', qAlign(1), quartileWords[1], 'words', 'deterministic', 'Q2 share alignment vs 25%'),
+      makeComp('q3_align', 'Q3 Alignment', qAlign(2), quartileWords[2], 'words', 'deterministic', 'Q3 share alignment vs 25%'),
+      makeComp('q4_align', 'Q4 Alignment', qAlign(3), quartileWords[3], 'words', 'deterministic', 'Q4 share alignment vs 25%'),
+    ] : [],
+  };
 
   const characterAppearancesByScene = sceneWordCountProgression.map(sc => ({
     sceneNumber: sc.sceneNumber,
@@ -963,10 +1199,12 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       conformanceRate,
       errorCount: errorLintCount,
       warningCount: warningLintCount,
-      infoCount: p2LintFindings.filter(f => f.severity === 'INFO').length,
+      infoCount: infoLintCount,
       findings: p2LintFindings,
       checks: formattingChecks
     },
+    dialogueIssues,
+    radarProfiles,
     continuity: {
       issuesCount: continuityIssues.length,
       warningsCount: continuityIssues.filter(i => i.severity === 'WARNING').length,
@@ -1081,6 +1319,8 @@ function buildEmptyAnalysisResponse({ script, screenplay, context, contentSha256
         { id: 'page_layout', label: 'Page Layout', status: 'Not checked', detail: 'No scenes yet.' }
       ]
     },
+    dialogueIssues: [],
+    radarProfiles: { pacing: [], dialogue: [], formatting: [], continuity: [], production: [], characterArc: [], storyStructure: [] },
     continuity: { issuesCount: 0, warningsCount: 0, issues: [] },
     advanced: computeAdvancedIntelligence({ scenes: [] })
   };

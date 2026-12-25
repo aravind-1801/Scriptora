@@ -169,7 +169,7 @@ await test('A.ui: individualAnalysis separates answer from Tracked Evidence, han
   assert(ia.includes("panel.getAttribute('data-module-key') !== expectedType"), 'Must guard against stale async response from another module');
   assert(ia.includes("state === 'loading'") && ia.includes("Collecting screenplay references"), 'Must show meaningful loading state in findings');
   assert(ia.includes("state === 'consent_required'") && ia.includes("state === 'local_mode'"), 'Must handle consent_required and local_mode states');
-  assert(ia.includes('Filtered Citations') && ia.includes('AI Source'), 'Must render rejected citations and provenance separately');
+  assert(ia.includes('Verified Scenes:') && ia.includes('Limitations'), 'Must render compact combined Limitations card and single source footer');
 });
 
 // B. Intelligence Overview
@@ -177,10 +177,11 @@ await test('B.overview: dashboard binds Character Presence, Segment Balance, cur
   const dash = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceDashboard.js'), 'utf8');
   assert(dash.includes('scores.characterArc ?? null'), 'Character Presence must read scores.characterArc');
   assert(dash.includes('scores.storyStructure ?? null'), 'Segment Balance must read scores.storyStructure');
-  assert(dash.includes('scriptora_mod_insight:${scriptId}:${moduleKey}:${hash}'), 'Must use identical sessionStorage cache key convention');
-  assert(dash.includes('parsed.available !== true'), 'Must reject unavailable cache entries');
-  assert(dash.includes('num < 0 || num > 100'), 'Must reject out-of-range AI scores');
-  assert(dash.includes('parsed.content_sha256 !== analysis.contentSha256'), 'Must reject stale content hash');
+  assert(dash.includes('readPersistentAiScore('), 'Must read scores from shared persistent aiInsightCache');
+  const cacheSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/utils/aiInsightCache.js'), 'utf8');
+  assert(cacheSrc.includes('parsed.available !== true'), 'Must reject unavailable cache entries');
+  assert(cacheSrc.includes('num < 0 || num > 100'), 'Must reject out-of-range AI scores');
+  assert(cacheSrc.includes('parsed.client_revision_hash'), 'Must validate client_revision_hash (never comparing FNV to SHA-256)');
   assert(dash.includes("m.isAiModule ? '<span class=\"material-symbols-outlined text-[14px] text-blue-600 shrink-0\" title=\"AI-Assisted Analysis\""), 'auto_awesome must render only on AI rows');
   const detMatches = [...dash.matchAll(/name: '(?:Character Presence|Segment Balance)'.*isAiModule: (true|false)/g)];
   assert.equal(detMatches.length, 2);

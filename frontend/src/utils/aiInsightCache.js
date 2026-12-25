@@ -1,0 +1,140 @@
+/**
+ * SCRIPTORA — Persistent Revision-Keyed AI Insight & Solution Cache.
+ *
+ * Explicitly separates:
+ * - `client_revision_hash`: frontend deterministic screenplay fingerprint (FNV-1a `sp-...`)
+ * - `canonical_content_sha256`: backend canonical screenplay SHA-256
+ *
+ * These two algorithms are NEVER compared against each other.
+ * Entries are scoped by user/owner + script + module + client_revision_hash
+ * and persisted in localStorage so results survive navigation and browser reloads.
+ */
+
+const CACHE_SCHEMA_VERSION = '2.0.0';
+const INSIGHT_PREFIX = 'scriptora_ai_insight_v2';
+const SOLUTION_PREFIX = 'scriptora_ai_solution_v2';
+
+function getStorage() {
+  try {
+    if (typeof localStorage !== 'undefined') return localStorage;
+  } catch (_) {}
+  try {
+    if (typeof sessionStorage !== 'undefined') return sessionStorage;
+  } catch (_) {}
+  return null;
+}
+
+export function buildInsightCacheKey({ ownerId = 'anon', scriptId, moduleKey, clientRevisionHash }) {
+  const uid = String(ownerId || 'anon').trim() || 'anon';
+  const sid = String(scriptId || '').trim();
+  const mod = String(moduleKey || '').trim();
+  const rev = String(clientRevisionHash || 'default').trim();
+  return `${INSIGHT_PREFIX}:${uid}:${sid}:${mod}:${rev}`;
+}
+
+export function buildSolutionCacheKey({ ownerId = 'anon', scriptId, moduleKey, clientRevisionHash, limitationId }) {
+  const uid = String(ownerId || 'anon').trim() || 'anon';
+  const sid = String(scriptId || '').trim();
+  const mod = String(moduleKey || '').trim();
+  const rev = String(clientRevisionHash || 'default').trim();
+  const lid = String(limitationId || 'general').trim();
+  return `${SOLUTION_PREFIX}:${uid}:${sid}:${mod}:${rev}:${lid}`;
+}
+
+export function writeCachedAiInsight({ ownerId = 'anon', scriptId, moduleKey, clientRevisionHash, result }) {
+  const storage = getStorage();
+  if (!storage || !scriptId || !moduleKey || !clientRevisionHash || !result || result.available !== true) return null;
+  const record = {
+    schema_version: CACHE_SCHEMA_VERSION,
+    owner_id: String(ownerId || 'anon'),
+    script_id: String(scriptId),
+    module_key: String(moduleKey),
+    client_revision_hash: String(clientRevisionHash),
+    canonical_content_sha256: result.content_sha256 || result.canonical_content_sha256 || null,
+    answer: String(result.answer || '').trim(),
+    score: (typeof result.score === 'number' && Number.isFinite(result.score) && result.score >= 0 && result.score <= 100)
+      ? Math.round(result.score)
+      : null,
+    score_breakdown: result.score_breakdown && typeof result.score_breakdown === 'object' ? result.score_breakdown : {},
+    evidence: Array.isArray(result.evidence) ? result.evidence : [],
+    evidence_source: result.evidence_source || 'none',
+    limitations: Array.isArray(result.limitations) ? result.limitations : [],
+    rejected_citations: Array.isArray(result.rejected_citations) ? result.rejected_citations : [],
+    provider: result.provider || null,
+    model: result.model || null,
+    available: true,
+    generated_at: new Date().toISOString(),
+  };
+  try {
+    storage.setItem(buildInsightCacheKey({ ownerId, scriptId, moduleKey, clientRevisionHash }), JSON.stringify(record));
+  } catch (_) {}
+  return record;
+}
+
+export function readCachedAiInsight({ ownerId = 'anon', scriptId, moduleKey, clientRevisionHash }) {
+  const storage = getStorage();
+  if (!storage || !scriptId || !moduleKey || !clientRevisionHash) return null;
+  const key = buildInsightCacheKey({ ownerId, scriptId, moduleKey, clientRevisionHash });
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (parsed.schema_version !== CACHE_SCHEMA_VERSION) return null;
+    if (parsed.available !== true || !parsed.answer) return null;
+    if (String(parsed.owner_id || '') !== String(ownerId || 'anon')) return null;
+    if (String(parsed.script_id || '') !== String(scriptId)) return null;
+    if (String(parsed.module_key || '') !== String(moduleKey)) return null;
+    if (String(parsed.client_revision_hash || '') !== String(clientRevisionHash)) return null;
+    return parsed;
+  } catch (_) {
+    return null;
+  }
+}
+
+export function readCachedAiScore({ ownerId = 'anon', scriptId, moduleKey, clientRevisionHash }) {
+  const rec = readCachedAiInsight({ ownerId, scriptId, moduleKey, clientRevisionHash });
+  if (!rec) return null;
+  const num = rec.score;
+  if (typeof num !== 'number' || !Number.isFinite(num) || num < 0 || num > 100) return null;
+  return Math.round(num);
+}
+
+export function writeCachedSolution({ ownerId = 'anon', scriptId, moduleKey, clientRevisionHash, limitationId, solution }) {
+  const storage = getStorage();
+  if (!storage || !scriptId || !moduleKey || !clientRevisionHash || !solution) return null;
+  const record = {
+    schema_version: CACHE_SCHEMA_VERSION,
+    owner_id: String(ownerId || 'anon'),
+    script_id: String(scriptId),
+    module_key: String(moduleKey),
+    client_revision_hash: String(clientRevisionHash),
+    limitation_id: String(limitationId || 'general'),
+    solution,
+    generated_at: new Date().toISOString(),
+  };
+  try {
+    storage.setItem(buildSolutionCacheKey({ ownerId, scriptId, moduleKey, clientRevisionHash, limitationId }), JSON.stringify(record));
+  } catch (_) {}
+  return record;
+}
+
+export function readCachedSolution({ ownerId = 'anon', scriptId, moduleKey, clientRevisionHash, limitationId }) {
+  const storage = getStorage();
+  if (!storage || !scriptId || !moduleKey || !clientRevisionHash) return null;
+  try {
+    const raw = storage.getItem(buildSolutionCacheKey({ ownerId, scriptId, moduleKey, clientRevisionHash, limitationId }));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || parsed.schema_version !== CACHE_SCHEMA_VERSION) return null;
+    if (String(parsed.owner_id || '') !== String(ownerId || 'anon')) return null;
+    if (String(parsed.client_revision_hash || '') !== String(clientRevisionHash)) return null;
+    return parsed.solution || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+export function getActiveOwnerScope(store) {
+  return store?.state?.user?.id || store?.state?.user?.uid || store?.state?.user?.email || 'local';
+}

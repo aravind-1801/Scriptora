@@ -149,7 +149,7 @@ await test('4. attachIndividualAnalysisEvents declares availableChars, auto-load
   const fnBody = ia.slice(ia.indexOf('export function attachIndividualAnalysisEvents'));
   assert(fnBody.includes('const availableChars = getAvailableCharacters(screenplay, analysis);'), 'availableChars MUST be declared inside attachIndividualAnalysisEvents');
   assert(fnBody.includes('ensureUnifiedAiConsent('), 'Must verify unified account-level consent before sending screenplay content');
-  assert(fnBody.includes('scriptora_mod_insight:'), 'Must cache AI module insights by content hash in sessionStorage');
+  assert(fnBody.includes('readCachedAiInsight(') && fnBody.includes('writeCachedAiInsight('), 'Must use persistent revision-keyed AI insight cache');
   assert(fnBody.includes('__scriptoraModuleInsightInFlight'), 'Must guard against duplicate concurrent AI requests');
   assert(!ia.includes('btn-revoke-module-consent'), 'Revoke Consent button must be removed from analysis modules');
   assert(!ia.includes('btn-run-module-insight'), 'Manual Analyze with AI button must be removed in favor of auto-load');
