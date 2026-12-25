@@ -119,18 +119,15 @@ await test('3. intelligenceDashboard cleans up heading, metadata, and sparkle ic
   );
 });
 
-// 4. Simplified Limitations card — never hides Suggested Solutions box for correctable items, honest placeholder
+// 4. Simplified Limitations card — single heading, numbered list, distinct blue Suggested Solutions box, clean no-limitations state
 await test('4. individualAnalysis renders single Limitations heading, numbered list, combined Suggested Solutions box, and honest copy', () => {
   assert.ok(individualSrc.includes('function renderFindingCardHtml('), 'Shared renderFindingCardHtml helper must exist');
-  assert.ok(individualSrc.includes('const showSolutionsBox = items.length > 0;'), 'Suggested Solutions box must stay visible whenever items exist');
+  assert.ok(individualSrc.includes('const showSolutionsBox = solutionEntries.length > 0;'), 'Suggested Solutions box renders only when validated solutions exist');
   assert.ok(individualSrc.includes('Suggested Solutions'), 'Combined Suggested Solutions heading must be rendered');
   assert.ok(!individualSrc.includes('No writing suggestion required for this item.'), 'Misleading placeholder must be removed');
-  assert.ok(
-    individualSrc.includes('A grounded suggestion could not be validated for this item from the current screenplay context.'),
-    'Honest fallback text must be used when a correctable suggestion cannot be validated',
-  );
+  assert.ok(individualSrc.includes('No significant limitations identified.'), 'Clean zero-limitations copy must be present');
   assert.ok(individualSrc.includes('<ol class="list-decimal list-inside flex flex-col gap-1.5'), 'Limitations <ol> list');
-  assert.ok(individualSrc.includes('<ol class="list-decimal list-inside flex flex-col gap-2'), 'Suggested Solutions <ol> list');
+  assert.ok(individualSrc.includes('<ol class="list-none flex flex-col gap-2'), 'Suggested Solutions numbered list');
   assert.ok(individualSrc.includes('solById.get(item.limitation_id)'), 'Matches solutions primarily by limitation_id');
   assert.ok(cacheSrc.includes('limitation_items:'), 'aiInsightCache persists limitation_items');
 });
@@ -177,6 +174,7 @@ await test('5. generateModuleInsight automatically recovers missing correctable 
       callLog.push({ isSolutionCoach, userText });
 
       if (isSolutionCoach) {
+        const isScene2Beat = userText.includes('Scene 2');
         return {
           ok: true,
           status: 200,
@@ -184,7 +182,9 @@ await test('5. generateModuleInsight automatically recovers missing correctable 
             choices: [{
               message: {
                 content: JSON.stringify({
-                  solution: 'Insert a brief physical hesitation beat before the line.',
+                  solution: isScene2Beat
+                    ? 'Add a subtle pause before Arjun replies so the emotional subtext lands in Scene 2.'
+                    : 'Pair the opening dialogue line with a visual reaction beat before Kavya speaks.',
                   scene_id: 'scene_1',
                   block_id: 'blk_1_3',
                 }),
@@ -271,14 +271,16 @@ await test('5. generateModuleInsight automatically recovers missing correctable 
       });
 
       assert.equal(res.available, true);
-      assert.equal(res.limitation_items.length, 4, 'All 4 limitations must be preserved');
+      // 3 genuine writing limitations stay; technical note (4th) is strictly separated into technical_diagnostics!
+      assert.equal(res.limitation_items.length, 3, 'Only genuine screenplay limitations must remain');
       assert.deepEqual(
         res.limitation_items.map(i => i.limitation_id),
-        ['lim_1', 'lim_2', 'lim_3', 'lim_4'],
+        ['lim_1', 'lim_2', 'lim_3'],
       );
+      assert.ok(res.technical_diagnostics.some(d => /filtered/i.test(d)), 'Technical note must go to technical_diagnostics');
       assert.equal(res.solutions_recovered_count, 2, 'Both missing correctable limitations (lim_2, lim_3) must be recovered via fallback');
       const coachCalls = callLog.filter(c => c.isSolutionCoach);
-      assert.equal(coachCalls.length, 2, 'Fallback must invoke provider ONLY for lim_2 and lim_3 (not lim_1 or technical lim_4)');
+      assert.equal(coachCalls.length, 2, 'Fallback must invoke provider ONLY for lim_2 and lim_3 (not lim_1 or technical diagnostic)');
 
       // Verify both fallback requests received exact scene_1, scene number 1, and block_id=blk_1_3
       for (const cc of coachCalls) {
@@ -287,10 +289,10 @@ await test('5. generateModuleInsight automatically recovers missing correctable 
         assert.ok(cc.userText.includes('[block_id=blk_1_3'), 'Fallback prompt must include exact targeted block blk_1_3');
       }
 
-      // Verify exact numbering order 1..4 in solutions
+      // Verify exact numbering order 1..3 in solutions (no technical note entry!)
       assert.deepEqual(
         res.solutions.map(s => s.limitation_id),
-        ['lim_1', 'lim_2', 'lim_3', 'lim_4'],
+        ['lim_1', 'lim_2', 'lim_3'],
       );
 
       assert.equal(res.solutions[0].limitation, res.limitation_items[0].text, 'lim_1 adopts canonical text');
@@ -304,8 +306,7 @@ await test('5. generateModuleInsight automatically recovers missing correctable 
       assert.equal(res.solutions[2].scene_number, 1);
       assert.deepEqual(res.solutions[2].block_ids, ['blk_1_3']);
       assert.equal(res.solutions[2].source_quote, 'We waited too long to open that envelope.');
-      assert.equal(res.solutions[3].is_technical, true);
-      assert.ok(!res.solutions[3].suggestion, 'Technical lim_4 must never receive fabricated script edit');
+      assert.ok(!res.solutions.some(s => s.is_technical === true), 'Technical diagnostics must never appear in solutions');
       assert.ok(!res.solutions.some(s => s.limitation_id === 'lim_999'), 'Invalid lim_999 rejected');
       assert.ok(res.rejected_solutions.some(r => r.limitation_id === 'lim_999'));
     } finally {

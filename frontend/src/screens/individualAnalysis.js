@@ -379,7 +379,15 @@ function buildAiModuleFindings(moduleKey, result = null, state = 'ready') {
   }
 
   const findings = [];
-  // Build authoritative limitation_items using stable limitation_id (lim_1, lim_2, ...)
+  // Defensively strip any technical diagnostics, citation/retrieval notices, or placeholder strings
+  const isTechnicalOrDiagnosticText = (txt) => /unverified citation|filtered (?:\d+ )?(?:unverified|citation)|verification note|backend (?:verification|review)|no verifiable screenplay quotation|retrieved screenplay passage|fallback references|coverage note|citation validation|rag retrieval|embedding|provider error/i.test(String(txt || ''));
+  const isPlaceholderLimitation = (txt) => {
+    const clean = String(txt || '').trim().replace(/[.!]+$/g, '').replace(/\s+/g, ' ').toLowerCase();
+    if (!clean || clean.length < 12) return true;
+    return /^(concise screenplay limitation|specific screenplay weakness|some (emotional|thematic|cinematic) limitations? exist|theme development could improve|cinematic opportunities are limited|no (significant )?limitations?( identified)?|n\/a|none)$/i.test(clean);
+  };
+  const isMetaSolution = (txt) => /^(review the referenced scenes directly in the editor|check the citations?|review the retrieved passages?|technical coverage\/verification note|no writing suggestion required)/i.test(String(txt || '').trim());
+
   const normLimExact = (txt) => String(txt || '').trim().replace(/\s+/g, ' ').toLowerCase();
   const rawItems = Array.isArray(result.limitation_items) && result.limitation_items.length > 0
     ? result.limitation_items
@@ -388,8 +396,9 @@ function buildAiModuleFindings(moduleKey, result = null, state = 'ready') {
   const limSeen = new Set();
   const canonicalItems = [];
   for (const raw of rawItems) {
-    const clean = String(raw?.text || '').trim();
-    if (!clean) continue;
+    if (raw?.is_technical === true) continue;
+    const clean = String(raw?.description || raw?.text || '').trim();
+    if (!clean || isTechnicalOrDiagnosticText(clean) || isPlaceholderLimitation(clean)) continue;
     const key = normLimExact(clean);
     if (limSeen.has(key)) continue;
     limSeen.add(key);
@@ -404,24 +413,32 @@ function buildAiModuleFindings(moduleKey, result = null, state = 'ready') {
   const solById = new Map();
   const solByNorm = new Map();
   for (const s of rawSolutions) {
-    if (!s) continue;
+    if (!s || s.is_technical === true) continue;
+    const solText = String(s.description || s.suggestion || '').trim();
+    if (!solText || isMetaSolution(solText) || isTechnicalOrDiagnosticText(solText)) continue;
     if (s.limitation_id) solById.set(String(s.limitation_id), s);
     if (s.limitation) solByNorm.set(normLimExact(s.limitation), s);
   }
 
+  const seenSolutionTexts = new Set();
   const itemsWithSolutions = canonicalItems.map(item => {
     const match = solById.get(item.limitation_id) || solByNorm.get(normLimExact(item.text)) || null;
-    const isTechnical = Boolean(match?.is_technical) || /unverified citation|filtered|backend verification|no verifiable screenplay quotation|retrieved screenplay passage|fallback references|coverage note/i.test(item.text);
-    const suggestionText = isTechnical
-      ? 'Review the referenced scenes directly in the Editor; this is a technical coverage/verification note rather than a script defect.'
-      : String(match?.suggestion || '').trim();
+    let suggestionText = String(match?.description || match?.suggestion || '').trim();
+    if (suggestionText) {
+      const sKey = normLimExact(suggestionText);
+      if (seenSolutionTexts.has(sKey) || isMetaSolution(suggestionText)) {
+        suggestionText = '';
+      } else {
+        seenSolutionTexts.add(sKey);
+      }
+    }
     return {
       limitation_id: item.limitation_id,
       text: item.text,
-      isTechnical,
-      sceneNumber: !isTechnical && match?.scene_number ? Number(match.scene_number) : null,
+      isTechnical: false,
+      sceneNumber: match?.scene_number ? Number(match.scene_number) : null,
       suggestion: suggestionText,
-      revisedText: !isTechnical ? String(match?.revised_text || '').trim() : '',
+      revisedText: suggestionText ? String(match?.proposed_revision || match?.revised_text || '').trim() : '',
     };
   });
 
@@ -429,12 +446,19 @@ function buildAiModuleFindings(moduleKey, result = null, state = 'ready') {
     ? `Source: ${String(result.provider).charAt(0).toUpperCase()}${String(result.provider).slice(1)}`
     : 'Source: AI';
 
+  const verificationNotice = result.verification_notice
+    ? String(result.verification_notice).trim()
+    : ((Array.isArray(result.rejected_citations) && result.rejected_citations.length > 0) || result.evidence_source === 'retrieved_fallback' || result.evidence_source === 'canonical_fallback'
+        ? 'Some analysis references could not be verified. This result may be incomplete.'
+        : '');
+
   findings.push({
     scene: '',
     tag: '',
     title: 'Limitations',
-    desc: itemsWithSolutions.length === 0 ? 'No notable screenplay limitations were reported for this revision.' : '',
+    desc: itemsWithSolutions.length === 0 ? 'No significant limitations identified.' : '',
     footer: providerLabel,
+    verificationNotice,
     isSimplifiedLimitationsCard: true,
     limitationItems: itemsWithSolutions,
     targetScene: null,
@@ -447,13 +471,21 @@ function buildAiModuleFindings(moduleKey, result = null, state = 'ready') {
 function renderFindingCardHtml(f, idx) {
   if (f.isSimplifiedLimitationsCard) {
     const items = Array.isArray(f.limitationItems) ? f.limitationItems : [];
-    const showSolutionsBox = items.length > 0;
+    const solutionEntries = items
+      .map((it, i) => ({ num: i + 1, suggestion: it.suggestion, revisedText: it.revisedText }))
+      .filter(e => Boolean(e.suggestion));
+    const showSolutionsBox = solutionEntries.length > 0;
     return `
+      ${f.verificationNotice ? `
+      <div class="rounded-lg px-3 py-2 bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-center gap-1.5" data-verification-notice="true">
+        <span class="material-symbols-outlined text-[14px] text-slate-400 shrink-0">info</span>
+        <span>${escapeHtml(f.verificationNotice)}</span>
+      </div>` : ''}
       <div class="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs flex flex-col gap-3">
         <div class="flex flex-col gap-2">
           <h3 class="text-sm font-bold text-slate-900">Limitations</h3>
           ${items.length === 0
-            ? `<p class="text-xs text-slate-600 leading-relaxed">${escapeHtml(f.desc || 'No notable screenplay limitations were reported for this revision.')}</p>`
+            ? `<p class="text-xs text-slate-600 leading-relaxed">${escapeHtml(f.desc || 'No significant limitations identified.')}</p>`
             : `<ol class="list-decimal list-inside flex flex-col gap-1.5 text-xs text-slate-700 leading-relaxed">
                 ${items.map(it => `<li class="pl-0.5">${escapeHtml(it.text)}</li>`).join('')}
               </ol>`}
@@ -461,13 +493,8 @@ function renderFindingCardHtml(f, idx) {
         ${showSolutionsBox ? `
         <div class="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200/80 flex flex-col gap-2">
           <h4 class="text-xs font-bold text-blue-900 tracking-tight">Suggested Solutions</h4>
-          <ol class="list-decimal list-inside flex flex-col gap-2 text-xs text-slate-700 leading-relaxed">
-            ${items.map(it => {
-              const body = it.isTechnical
-                ? (it.suggestion || 'Technical coverage/verification note — no screenplay edit is required.')
-                : (it.suggestion || 'A grounded suggestion could not be validated for this item from the current screenplay context.');
-              return `<li class="pl-0.5">${escapeHtml(body)}${it.revisedText ? `<span class="block text-[11px] text-slate-600 italic border-l-2 border-blue-300 pl-2 mt-1">"${escapeHtml(it.revisedText)}"</span>` : ''}</li>`;
-            }).join('')}
+          <ol class="list-none flex flex-col gap-2 text-xs text-slate-700 leading-relaxed">
+            ${solutionEntries.map(e => `<li class="pl-0.5"><span class="font-semibold text-blue-900 mr-1">${e.num}.</span>${escapeHtml(e.suggestion)}${e.revisedText ? `<span class="block text-[11px] text-slate-600 italic border-l-2 border-blue-300 pl-2 mt-1">"${escapeHtml(e.revisedText)}"</span>` : ''}</li>`).join('')}
           </ol>
         </div>` : ''}
         ${f.footer ? `<p class="text-[11px] text-slate-400 pt-2 border-t border-slate-100">${escapeHtml(f.footer)}</p>` : ''}

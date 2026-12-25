@@ -10,9 +10,9 @@
  * and persisted in localStorage so results survive navigation and browser reloads.
  */
 
-const CACHE_SCHEMA_VERSION = '2.0.0';
-const INSIGHT_PREFIX = 'scriptora_ai_insight_v2';
-const SOLUTION_PREFIX = 'scriptora_ai_solution_v2';
+const CACHE_SCHEMA_VERSION = '3.0.0';
+const INSIGHT_PREFIX = 'scriptora_ai_insight_v3';
+const SOLUTION_PREFIX = 'scriptora_ai_solution_v3';
 
 function getStorage() {
   try {
@@ -61,6 +61,8 @@ export function writeCachedAiInsight({ ownerId = 'anon', scriptId, moduleKey, cl
     limitations: Array.isArray(result.limitations) ? result.limitations : [],
     limitation_items: Array.isArray(result.limitation_items) ? result.limitation_items : [],
     solutions: Array.isArray(result.solutions) ? result.solutions : [],
+    technical_diagnostics: Array.isArray(result.technical_diagnostics) ? result.technical_diagnostics : [],
+    verification_notice: result.verification_notice || null,
     rejected_citations: Array.isArray(result.rejected_citations) ? result.rejected_citations : [],
     provider: result.provider || null,
     model: result.model || null,

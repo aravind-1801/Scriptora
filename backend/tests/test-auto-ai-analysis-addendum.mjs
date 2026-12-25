@@ -311,13 +311,12 @@ await test('3. Backend strictly validates solution scene_id, block_ids, exact so
       saveShardFn: mockSaveShard,
     });
     assert.equal(res.available, true);
-    assert.equal(res.solutions.length, 2, 'Only valid grounded solution + technical note should survive');
+    assert.equal(res.solutions.length, 1, 'Only valid grounded screenplay solution should survive (technical diagnostics never enter solutions)');
     assert.equal(res.solutions[0].scene_id, 's1');
     assert.deepEqual(res.solutions[0].block_ids, ['b1']);
     assert.equal(res.solutions[0].source_quote, 'A candle flickers softly on the desk.');
-    assert.equal(res.solutions[1].is_technical, true);
-    assert.equal(res.solutions[1].suggestion, '');
-    assert.equal(res.rejected_solutions.length, 2);
+    assert.ok(res.technical_diagnostics.some(d => d.includes('Filtered 1 unverified citation')));
+    assert.equal(res.rejected_solutions.length, 3, 'Bad quote, bad block ID, and technical diagnostic solution must all be rejected');
     assert.equal(shardWrites, 1);
 
     // E2EE MUST NOT write plaintext to cloud shard

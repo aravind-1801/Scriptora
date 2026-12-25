@@ -47,11 +47,26 @@ export function validateRagResponse(rawResponse, canonical) {
     });
   }
 
-  const limitations = Array.isArray(rawResponse?.limitations)
-    ? rawResponse.limitations.map(x => String(x))
+  const isDiagnosticText = (t) => /unverified citation|filtered (?:\d+ )?(?:unverified|citation)|verification note|backend (?:verification|review)|no verifiable screenplay quotation|retrieved screenplay passage|fallback references|embedding|rag retrieval|citation validation/i.test(String(t || ''));
+  const rawLimitations = Array.isArray(rawResponse?.limitations)
+    ? rawResponse.limitations.map(x => (typeof x === 'object' && x !== null ? String(x.description || x.text || '') : String(x)))
     : [];
+  const limitations = [];
+  const technicalDiagnostics = Array.isArray(rawResponse?.technical_diagnostics)
+    ? rawResponse.technical_diagnostics.map(x => String(x))
+    : [];
+
+  for (const item of rawLimitations) {
+    const clean = item.trim();
+    if (!clean) continue;
+    if (isDiagnosticText(clean)) {
+      technicalDiagnostics.push(clean);
+    } else {
+      limitations.push(clean);
+    }
+  }
   if (rejectedCitations.length > 0) {
-    limitations.push(`Filtered ${rejectedCitations.length} unverified citation(s) that did not match the canonical screenplay.`);
+    technicalDiagnostics.push(`Filtered ${rejectedCitations.length} unverified citation(s) that did not match the canonical screenplay.`);
   }
 
   return {
@@ -60,5 +75,6 @@ export function validateRagResponse(rawResponse, canonical) {
     evidence: validatedEvidence,
     rejected_citations: rejectedCitations,
     limitations,
+    technical_diagnostics: technicalDiagnostics,
   };
 }

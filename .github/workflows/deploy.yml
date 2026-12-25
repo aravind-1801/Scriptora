@@ -58,6 +58,9 @@ jobs:
       - name: Run final UI and formatting checklist link tests
         run: node backend/tests/test-final-ui-and-checklist-links.mjs
 
+      - name: Run AI limitations and diagnostics tests
+        run: node backend/tests/test-ai-limitations-and-diagnostics.mjs
+
       - name: Verify build output
         run: |
           test -f frontend/dist/index.html

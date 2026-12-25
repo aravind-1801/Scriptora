@@ -107,7 +107,8 @@ for (const mod of ['emotion', 'theme', 'cinema']) {
         assert.equal(res.evidence[0].quote, 'Rain taps softly against the glass window.');
         assert.equal(res.rejected_citations.length, 2);
         assert(res.limitations.some(l => l.includes('Written draft only')));
-        assert(res.limitations.some(l => l.includes('Filtered 2 unverified citation')));
+        assert(!res.limitations.some(l => l.includes('Filtered 2 unverified citation')), 'Technical diagnostics must not appear in writer-facing limitations');
+        assert(res.technical_diagnostics.some(d => d.includes('Filtered 2 unverified citation')));
         assert(typeof res.content_sha256 === 'string' && res.content_sha256.length >= 16);
       } finally {
         db.scripts = db.scripts.filter(s => s.id !== sid);
@@ -154,7 +155,9 @@ await test('A.fallback: missing model citations fall back ONLY to verified retri
       assert(res.evidence.length >= 1);
       assert(res.evidence[0].source_label === 'RETRIEVED_FALLBACK' || res.evidence[0].source_label === 'CANONICAL_FALLBACK');
       assert(res.rejected_citations.length === 1);
-      assert(res.limitations.some(l => l.includes('fallback')));
+      assert(!res.limitations.some(l => l.includes('fallback')), 'Fallback diagnostics must not appear in writer-facing limitations');
+      assert(res.technical_diagnostics.some(d => d.includes('fallback')));
+      assert.equal(res.verification_notice, 'Some analysis references could not be verified. This result may be incomplete.');
     } finally {
       db.scripts = db.scripts.filter(s => s.id !== sid);
       delete db.screenplays[sid];
