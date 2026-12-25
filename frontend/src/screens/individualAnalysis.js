@@ -19,6 +19,7 @@ import { getProductionCategoryStyle, formatSceneListLabel, formatSceneCountLabel
 import { attachFormattingChecklistNavigation } from '../utils/formattingChecklistNav.js';
 import { readProductionConstraints, writeProductionConstraints, sanitizePositiveInt, sanitizeBudgetInr, MAX_SHOOT_DAYS, MAX_BUDGET_INR } from '../utils/productionConstraints.js';
 import { assembleAtomicScoreSnapshot, emitAtomicSnapshot, publishAtomicSnapshot, subscribeAtomicSnapshot } from '../utils/atomicScoreSnapshot.js';
+import { awaitActiveLegacyMigration } from '../utils/productionLegacyMigration.js';
 export { computeImportToolbarState };
 
 function renderQuarterBarsHtml(qBars = [0, 0, 0, 0]) {
@@ -1845,7 +1846,17 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     const delKey = `scriptora_prod_deleted_v1:${ownerIdProd}:${scriptId}:${revHashProd}`;
 
     const initialSaved = readProductionConstraints({ ownerId: ownerIdProd, scriptId, revisionHash: revHashProd });
-    let lastApplied = { shootDays: initialSaved.shootDays, budgetInr: initialSaved.budgetInr };
+    let lastApplied = { shootDays: null, budgetInr: null };
+    let daysDirty = false;
+    let budgetDirty = false;
+    const mountToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    window.__scriptoraProdMountToken = mountToken;
+    const isStillActiveProdMount = () => {
+      if (window.__scriptoraProdMountToken !== mountToken) return false;
+      if (store.state.selectedScriptId && store.state.selectedScriptId !== scriptId) return false;
+      if (getActiveOwnerScope(store) !== ownerIdProd) return false;
+      return Boolean(document.getElementById('prod-constraints-box'));
+    };
 
     const syncAnalyzeAgainVisibility = () => {
       if (!analyzeAgainBtn) return;
@@ -1859,6 +1870,8 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     const sanitizeField = (el, isBudget) => {
       if (!el) return;
       el.oninput = () => {
+        if (isBudget) budgetDirty = true;
+        else daysDirty = true;
         const digitsOnly = String(el.value || '').replace(/[^0-9]/g, '');
         if (isBudget) {
           const cleanVal = sanitizeBudgetInr(digitsOnly, MAX_BUDGET_INR);
@@ -1873,6 +1886,65 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     sanitizeField(daysInput, false);
     sanitizeField(budgetInput, true);
     syncAnalyzeAgainVisibility();
+
+    // Automatic non-blocking server hydration on Production mount (joins any active legacy migration first)
+    if (!isLocalMode() && revHashProd && revHashProd !== 'default') {
+      (async () => {
+        try {
+          await awaitActiveLegacyMigration(ownerIdProd);
+          if (!isStillActiveProdMount()) return;
+          const [constraintsRes, deletedRes] = await Promise.allSettled([
+            api.fetchProductionConstraints(scriptId, revHashProd),
+            api.fetchDeletedProductionEvidence(scriptId, revHashProd),
+          ]);
+          if (!isStillActiveProdMount()) return;
+
+          if (constraintsRes.status === 'fulfilled' && constraintsRes.value?.configured && constraintsRes.value?.constraints) {
+            const c = constraintsRes.value.constraints;
+            const srvDays = sanitizePositiveInt(c.shootDays, MAX_SHOOT_DAYS);
+            const srvBudget = sanitizeBudgetInr(c.budgetInr, MAX_BUDGET_INR);
+            if (srvDays !== null && srvBudget !== null) {
+              writeProductionConstraints({
+                ownerId: ownerIdProd,
+                scriptId,
+                revisionHash: revHashProd,
+                shootDays: srvDays,
+                budgetInr: srvBudget,
+              });
+              if (!daysDirty && daysInput) daysInput.value = String(srvDays);
+              if (!budgetDirty && budgetInput) budgetInput.value = String(srvBudget);
+              // Honor SAVED vs APPLIED strictly via lastAppliedFingerprint
+              const expectedFp = `${srvDays}:${srvBudget}`;
+              if (c.status === 'APPLIED' && c.lastAppliedFingerprint === expectedFp) {
+                lastApplied = { shootDays: srvDays, budgetInr: srvBudget };
+              } else if (typeof c.lastAppliedFingerprint === 'string' && c.lastAppliedFingerprint.includes(':')) {
+                const [ad, ab] = c.lastAppliedFingerprint.split(':');
+                lastApplied = {
+                  shootDays: sanitizePositiveInt(ad, MAX_SHOOT_DAYS),
+                  budgetInr: sanitizeBudgetInr(ab, MAX_BUDGET_INR),
+                };
+              } else {
+                lastApplied = { shootDays: null, budgetInr: null };
+              }
+              syncAnalyzeAgainVisibility();
+            }
+          }
+
+          if (deletedRes.status === 'fulfilled' && Array.isArray(deletedRes.value?.deletedIds)) {
+            const serverDeletedIds = [...new Set(deletedRes.value.deletedIds.map(x => String(x || '').trim()).filter(Boolean))];
+            try {
+              if (typeof localStorage !== 'undefined') {
+                localStorage.setItem(delKey, JSON.stringify(serverDeletedIds));
+              }
+            } catch (_) {}
+            const refreshedFindings = buildVectorFindings('production', resolveAnalysisSync(script, screenplay), extractionNow, currentSceneData, currentCharData, screenplay);
+            renderFindingsList(refreshedFindings);
+          }
+        } catch (_) {
+          // Preserve existing local fallback values and findings without crashing
+        }
+      })();
+    }
 
     if (analyzeAgainBtn) {
       analyzeAgainBtn.onclick = async () => {

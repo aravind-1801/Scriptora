@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
-import { migrateLegacyProductionDataForUser, clearMigrationWorkersForTest } from '../../frontend/src/utils/productionLegacyMigration.js';
+import { migrateLegacyProductionDataForUser, awaitActiveLegacyMigration, clearMigrationWorkersForTest } from '../../frontend/src/utils/productionLegacyMigration.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '../..');
 
 function createMockStorage(initial = {}) {
   const map = new Map(Object.entries(initial));
@@ -113,6 +118,43 @@ await test('4. Migrates only missing deleted evidence IDs idempotently and handl
   assert.equal(r2.unresolved, 0);
   assert.equal(r2.migratedDeletions, 2);
   assert.deepEqual(postedBatches, [['ev_2', 'ev_3']]);
+});
+
+await test('5. awaitActiveLegacyMigration joins in-flight migration & Production mount hydrates both remote GETs safely', async () => {
+  const storage = createMockStorage({
+    'scriptora_prod_constraints_v2:u_join:s1:r1': JSON.stringify({ shootDays: 3, budgetInr: 4000 }),
+  });
+  let migrationFinished = false;
+  let putCount = 0;
+  const apiImpl = {
+    fetchProductionConstraints: async () => ({ configured: false, constraints: null }),
+    saveProductionConstraintsRemote: async () => {
+      putCount += 1;
+      await new Promise(r => setTimeout(r, 30));
+      migrationFinished = true;
+      return { configured: true, constraints: { shootDays: 3, budgetInr: 4000, status: 'SAVED' } };
+    },
+    fetchDeletedProductionEvidence: async () => ({ deletedIds: [] }),
+    deleteProductionEvidenceRemote: async () => ({ deletedCount: 0 }),
+  };
+
+  const p1 = migrateLegacyProductionDataForUser({ ownerId: 'u_join', scripts: [{ id: 's1' }], storage, localMode: false, apiImpl });
+  const p2 = migrateLegacyProductionDataForUser({ ownerId: 'u_join', scripts: [{ id: 's1' }], storage, localMode: false, apiImpl });
+  assert.equal(p1, p2, 'Duplicate call for same owner must return the exact same in-flight promise');
+  await awaitActiveLegacyMigration('u_join');
+  assert.equal(migrationFinished, true, 'awaitActiveLegacyMigration must wait until migration finishes');
+  assert.equal(putCount, 1, 'Must never spawn duplicate migration uploads');
+
+  // Verify Production mount hydration wiring in individualAnalysis.js
+  const ia = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');
+  assert.ok(ia.includes('await awaitActiveLegacyMigration(ownerIdProd)'), 'Mount hydration must await active legacy migration');
+  assert.ok(ia.includes('Promise.allSettled(['), 'Mount hydration must fetch constraints and deletions independently');
+  assert.ok(ia.includes('api.fetchProductionConstraints(scriptId, revHashProd)'), 'Must call fetchProductionConstraints with exact scriptId + revHash');
+  assert.ok(ia.includes('api.fetchDeletedProductionEvidence(scriptId, revHashProd)'), 'Must call fetchDeletedProductionEvidence with exact scriptId + revHash');
+  assert.ok(ia.includes('!daysDirty && daysInput') && ia.includes('!budgetDirty && budgetInput'), 'Must never overwrite dirty user edits');
+  assert.ok(ia.includes("c.status === 'APPLIED' && c.lastAppliedFingerprint === expectedFp"), 'Must strictly distinguish SAVED from APPLIED');
+  assert.ok(ia.includes('localStorage.setItem(delKey, JSON.stringify(serverDeletedIds))'), 'Must replace local deletion cache with authoritative server IDs');
+  assert.ok(ia.includes('window.__scriptoraProdMountToken'), 'Must guard against stale mount/script/account responses');
 });
 
 console.log(`\nALL ${passed} LEGACY PRODUCTION MIGRATION TESTS PASSED.`);

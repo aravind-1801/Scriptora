@@ -24,6 +24,15 @@ const DELETED_PREFIX = 'scriptora_prod_deleted_v1:';
 const MARKER_PREFIX = 'scriptora_production_legacy_migration_v1:';
 
 const inFlightWorkers = new Set(); // `${ownerId}:${recordKey}`
+const ownerMigrationPromises = new Map(); // ownerId -> Promise
+
+export async function awaitActiveLegacyMigration(ownerId) {
+  const uid = String(ownerId || '').trim();
+  const pending = uid ? ownerMigrationPromises.get(uid) : null;
+  if (pending) {
+    try { await pending; } catch (_) {}
+  }
+}
 
 function readMarker(storage, ownerId) {
   try {
@@ -68,7 +77,7 @@ function listStorageKeys(storage) {
   return keys;
 }
 
-export async function migrateLegacyProductionDataForUser({
+export function migrateLegacyProductionDataForUser({
   ownerId,
   scripts = [],
   storage = (typeof localStorage !== 'undefined' ? localStorage : null),
@@ -77,9 +86,12 @@ export async function migrateLegacyProductionDataForUser({
 } = {}) {
   const uid = String(ownerId || '').trim();
   if (!uid || uid === 'local' || uid === 'anon' || localMode || !storage) {
-    return { skipped: true, reason: 'not_eligible_cloud_user', migratedConstraints: 0, migratedDeletions: 0, unresolved: 0 };
+    return Promise.resolve({ skipped: true, reason: 'not_eligible_cloud_user', migratedConstraints: 0, migratedDeletions: 0, unresolved: 0 });
   }
+  const existingPromise = ownerMigrationPromises.get(uid);
+  if (existingPromise) return existingPromise;
 
+  const promise = (async () => {
   const accessibleScriptIds = new Set((Array.isArray(scripts) ? scripts : []).map(s => s?.id).filter(Boolean));
   const marker = readMarker(storage, uid);
   const keys = listStorageKeys(storage);
@@ -240,8 +252,14 @@ export async function migrateLegacyProductionDataForUser({
     unresolved,
     markerKey: `${MARKER_PREFIX}${uid}`,
   };
+  })().finally(() => {
+    ownerMigrationPromises.delete(uid);
+  });
+  ownerMigrationPromises.set(uid, promise);
+  return promise;
 }
 
 export function clearMigrationWorkersForTest() {
   inFlightWorkers.clear();
+  ownerMigrationPromises.clear();
 }
