@@ -494,7 +494,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
             blockId,
             character: activeSpeaker || 'UNKNOWN',
             wordCount: w,
-            quote: content.slice(0, 220),
+            quote: content,
             title: `Extended Dialogue — Scene ${sceneNumber}`,
             reason: `${activeSpeaker || 'Speaker'}'s dialogue block contains ${w} words (above the 35-word review threshold), which may feel dense to perform or sustain.`,
             suggestion: 'Review whether the speech can be tightened or broken with an action beat without losing its emotional intention.',
@@ -511,7 +511,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
               blockId,
               character: activeSpeaker || 'UNKNOWN',
               wordCount: w,
-              quote: content.slice(0, 220),
+              quote: content,
               title: `Delivery Clarification — Scene ${sceneNumber}`,
               reason: `This extended line (${w} words) contains an emotional or tonal shift without an explicit parenthetical direction.`,
               suggestion: 'Consider adding a concise parenthetical only if the intended delivery cannot be understood from the surrounding action and dialogue.',
@@ -540,7 +540,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
               blockId,
               character: activeSpeaker || 'UNKNOWN',
               wordCount: w,
-              quote: content.slice(0, 220),
+              quote: content,
               title: `Repeated Phrase — Scene ${sceneNumber}`,
               reason: `The phrase "${repeated[0]}" appears ${repeated[1]} times in this speech.`,
               suggestion: 'Confirm whether this repetition is intentional rhythm or can be trimmed for tighter dialogue.',
@@ -1161,15 +1161,33 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       ].filter(Boolean).join('\n'),
     });
   }
-  const formattingTrackedFindings = [...p2LintFindings, ...inconsistentFormattingFindings];
+  const rawFmtTracked = [...p2LintFindings, ...inconsistentFormattingFindings];
+  const seenFmtIds = new Set();
+  const formattingTrackedFindings = rawFmtTracked.filter(f => {
+    const key = f.id || `${f.rule_id}:${f.scene_number}:${f.line_number}:${f.message}`;
+    if (seenFmtIds.has(key)) return false;
+    seenFmtIds.add(key);
+    return true;
+  });
+  const fmtUniqueErrors = formattingTrackedFindings.filter(f => f.severity === 'ERROR').length;
+  const fmtUniqueWarnings = formattingTrackedFindings.filter(f => f.severity === 'WARNING').length;
+  const fmtUniqueInfos = formattingTrackedFindings.filter(f => f.severity === 'INFO' || f.severity === 'NOTE').length;
+  const fmtRowStatus = (items, hasBaseEvidence, extraAlert = false) => {
+    if (!hasBaseEvidence && items.length === 0) return 'Not checked';
+    const hasHard = extraAlert || items.some(f => f.severity === 'ERROR' || f.severity === 'WARNING');
+    if (hasHard) return 'Needs attention';
+    if (items.length > 0) return 'Notes to review';
+    return 'Correct';
+  };
+  const authoritativeFormattingScore = (totalScenes > 0 && p2Parsed.elements.length > 0)
+    ? Math.max(0, 96 - (12 * fmtUniqueErrors) - (6 * fmtUniqueWarnings))
+    : null;
 
   const formattingChecks = [
     {
       id: 'scene_headings',
       label: 'Scene Headings',
-      status: (standardHeadings + nonStandardHeadings) === 0
-        ? 'Not checked'
-        : (nonStandardHeadings > 0 || headingFindings.length > 0 ? 'Needs attention' : 'Correct'),
+      status: fmtRowStatus(headingFindings, (standardHeadings + nonStandardHeadings) > 0, nonStandardHeadings > 0),
       detail: (standardHeadings + nonStandardHeadings) === 0
         ? 'No scene headings found to check.'
         : (headingFindings.length > 0
@@ -1179,9 +1197,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     {
       id: 'character_names',
       label: 'Character Names',
-      status: characterStats.size === 0 && charFindings.length === 0
-        ? 'Not checked'
-        : (charFindings.length > 0 ? 'Needs attention' : 'Correct'),
+      status: fmtRowStatus(charFindings, characterStats.size > 0),
       detail: characterStats.size === 0 && charFindings.length === 0
         ? 'No character cues found to check.'
         : (charFindings.length > 0 ? `${charFindings.length} character cue note(s) to review.` : `${characterStats.size} character name(s) formatted cleanly.`)
@@ -1189,9 +1205,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     {
       id: 'dialogue',
       label: 'Dialogue',
-      status: totalDialogueBlocks === 0 && dialogueFindings.length === 0
-        ? 'Not checked'
-        : (dialogueFindings.length > 0 ? 'Needs attention' : 'Correct'),
+      status: fmtRowStatus(dialogueFindings, totalDialogueBlocks > 0),
       detail: totalDialogueBlocks === 0 && dialogueFindings.length === 0
         ? 'No dialogue blocks found to check.'
         : (dialogueFindings.length > 0 ? `${dialogueFindings.length} dialogue formatting note(s) to review.` : `${totalDialogueBlocks} dialogue block(s) look clean.`)
@@ -1199,9 +1213,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     {
       id: 'action_lines',
       label: 'Action Lines',
-      status: totalActionBlocks === 0 && actionFindings.length === 0
-        ? 'Not checked'
-        : (actionFindings.length > 0 ? 'Needs attention' : 'Correct'),
+      status: fmtRowStatus(actionFindings, totalActionBlocks > 0),
       detail: totalActionBlocks === 0 && actionFindings.length === 0
         ? 'No action lines found to check.'
         : (actionFindings.length > 0 ? `${actionFindings.length} action line note(s) to review.` : `${totalActionBlocks} action block(s) read cleanly.`)
@@ -1209,9 +1221,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     {
       id: 'inconsistent_elements',
       label: 'Inconsistent Elements',
-      status: totalScenes === 0
-        ? 'Not checked'
-        : (inconsistentFindings.length > 0 ? 'Needs attention' : 'Correct'),
+      status: fmtRowStatus(inconsistentFindings, totalScenes > 0),
       detail: totalScenes === 0
         ? 'Add scenes to check element consistency.'
         : (inconsistentFindings.length > 0 ? `${inconsistentFindings.length} inconsistency flag(s) to review.` : 'No spelling or prefix mismatches detected.')
@@ -1220,7 +1230,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       id: 'page_layout',
       label: 'Page Layout',
       status: pageLayoutFindings.length > 0
-        ? 'Needs attention'
+        ? fmtRowStatus(pageLayoutFindings, true)
         : 'Not checked',
       applicability: pageLayoutFindings.length > 0 ? 'APPLICABLE' : 'EXPORT_ONLY',
       applicability_reason: pageLayoutFindings.length > 0
@@ -1448,7 +1458,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       storyStructure: structureBalanceScore, // Descriptive positional quarters only
       theme: null, // LLM-assisted interpretation only (no trained ML scorer)
       cinema: null, // LLM-assisted interpretation only (no trained ML scorer)
-      formatting: formattingScore,
+      formatting: authoritativeFormattingScore,
       production: productionReadinessScore
     },
     scoreCoverage: {
@@ -1546,9 +1556,9 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       elementCount: p2Parsed.elements.length,
       dualDialogueDetected: p2Parsed.dual_dialogue_detected,
       conformanceRate,
-      errorCount: errorLintCount,
-      warningCount: warningLintCount,
-      infoCount: infoLintCount,
+      errorCount: fmtUniqueErrors,
+      warningCount: fmtUniqueWarnings,
+      infoCount: fmtUniqueInfos,
       findings: formattingTrackedFindings,
       checks: formattingChecks
     },

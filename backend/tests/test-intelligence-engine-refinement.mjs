@@ -64,10 +64,10 @@ await test('K1: INFO findings prevent false Correct status, map long Action vs D
   const out = analyzeScreenplayDeterministic(sp, { script: { id: 'fmt-test' } });
   const checksById = Object.fromEntries(out.formatting.checks.map(c => [c.id, c]));
 
-  assert.equal(checksById.scene_headings.status, 'Needs attention', 'LINT_SH_NO_TOD (INFO) must NOT report Correct');
-  assert.equal(checksById.character_names.status, 'Needs attention', 'LINT_CHR_EXT (INFO) must NOT report Correct');
-  assert.equal(checksById.action_lines.status, 'Needs attention', 'Long Action line must flag Action Lines');
-  assert.equal(checksById.dialogue.status, 'Needs attention', 'Long Dialogue line must flag Dialogue');
+  assert.equal(checksById.scene_headings.status, 'Notes to review', 'LINT_SH_NO_TOD (INFO) must report Notes to review (not Needs attention or Correct)');
+  assert.equal(checksById.character_names.status, 'Notes to review', 'LINT_CHR_EXT (INFO) must report Notes to review (not Needs attention or Correct)');
+  assert.equal(checksById.action_lines.status, 'Notes to review', 'Long Action line INFO must report Notes to review');
+  assert.equal(checksById.dialogue.status, 'Notes to review', 'Long Dialogue line INFO must report Notes to review');
   assert.equal(checksById.page_layout.status, 'Not checked', 'Page Layout remains Not checked');
   assert(out.formatting.infoCount >= 4, 'infoCount must reflect INFO findings');
 
@@ -82,9 +82,9 @@ await test('K1: INFO findings prevent false Correct status, map long Action vs D
   const outFixed = analyzeScreenplayDeterministic(spFixed, { script: { id: 'fmt-test' } });
   const checksFixed = Object.fromEntries(outFixed.formatting.checks.map(c => [c.id, c]));
   assert.equal(checksFixed.scene_headings.status, 'Correct', 'Fixing Scene 1 heading turns Scene Headings Correct');
-  assert.equal(checksFixed.character_names.status, 'Needs attention', 'Unfixed LINT_CHR_EXT must remain');
-  assert.equal(checksFixed.action_lines.status, 'Needs attention', 'Unfixed long action line must remain');
-  assert.equal(checksFixed.dialogue.status, 'Needs attention', 'Unfixed long dialogue line must remain');
+  assert.equal(checksFixed.character_names.status, 'Notes to review', 'Unfixed LINT_CHR_EXT (INFO) must remain Notes to review');
+  assert.equal(checksFixed.action_lines.status, 'Notes to review', 'Unfixed long action line (INFO) must remain Notes to review');
+  assert.equal(checksFixed.dialogue.status, 'Notes to review', 'Unfixed long dialogue line (INFO) must remain Notes to review');
 });
 
 // K2 — Pacing Findings

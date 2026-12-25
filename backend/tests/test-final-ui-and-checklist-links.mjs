@@ -467,11 +467,12 @@ await test('7. Formatting check_id maps all 6 categories including deduplicated 
   const incIds = incFindings.map(f => f.id);
   assert.equal(new Set(incIds).size, incIds.length, 'Inconsistent finding IDs must be unique (no duplicates)');
 
-  // Verify frontend ensures linkedCheckIds guard is active
+  // Verify frontend ensures linkedCheckIds guard is active for Needs attention & Notes to review rows
   assert.ok(
-    individualSrc.includes('c.status === \'Needs attention\' && linkedCheckIds.has(c.id)'),
-    'Only Needs attention rows with matching tracked findings may advertise navigation',
+    individualSrc.includes("(c.status === 'Needs attention' || c.status === 'Notes to review') && linkedCheckIds.has(c.id)"),
+    'Only Needs attention / Notes to review rows with matching tracked findings may advertise navigation',
   );
+  assert.ok(!individualSrc.includes('>south</span>'), 'Decorative downward arrow must be removed from Formatting Checklist rows');
 });
 
 // 8. Real DOM click & keyboard navigation using attachFormattingChecklistNavigation()

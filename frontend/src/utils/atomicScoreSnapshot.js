@@ -22,6 +22,28 @@ function clampQualityScore(val) {
   return Math.min(MAX_QUALITY_SCORE, Math.round(val));
 }
 
+/**
+ * Authoritative Continuity 4-dimension severity-weighted rubric:
+ * 4 dimensions × 24 pts max = 96/100 max.
+ * Unique finding deductions per dimension: ERROR -8, WARNING -4, INFO -1 (floor 0).
+ */
+export function computeContinuityScore96(findings = []) {
+  const dims = ['character', 'location', 'time', 'story_action'];
+  const dimScores = Object.fromEntries(dims.map(d => [d, 24]));
+  const seen = new Set();
+  for (const f of (Array.isArray(findings) ? findings : [])) {
+    const uid = f.id || `${f.category || 'story_action'}:${f.severity || 'INFO'}:${f.explanation || f.message || ''}`;
+    if (seen.has(uid)) continue;
+    seen.add(uid);
+    const cat = dims.includes(f.category) ? f.category : 'story_action';
+    const sev = String(f.severity || 'INFO').toUpperCase();
+    const pen = sev === 'ERROR' ? 8 : (sev === 'WARNING' ? 4 : 1);
+    dimScores[cat] = Math.max(0, dimScores[cat] - pen);
+  }
+  const total = dims.reduce((sum, d) => sum + dimScores[d], 0);
+  return { total, dimScores };
+}
+
 export function buildConstraintsKey(constraints) {
   const d = constraints?.shootDays;
   const b = constraints?.budgetInr;

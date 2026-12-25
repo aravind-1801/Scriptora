@@ -244,9 +244,11 @@ await test('D.productionInputs: horizontally aligned blue Production inputs in b
   assert(block.includes('items-end'), 'Both inputs on Production screen must align horizontally on baseline');
   assert(block.includes('id="prod-shoot-days-input"'), 'Shoot Days input must appear on Production screen');
   assert(block.includes('id="prod-budget-inr-input"'), 'Budget INR input must appear on Production screen');
-  assert(block.includes('id="btn-conditional-open-breakdown"'), 'Open Breakdown button must have conditional ID');
-  assert(block.includes('class="hidden '), 'Open Breakdown button must start hidden until tracked evidence is selected');
-  assert(block.includes('/production/breakdown?scriptId=${encodeURIComponent(scriptId)}'), 'Open Breakdown link destination must remain intact');
+  assert(block.includes('id="btn-prod-analyze-again"'), 'Analyze Again button must replace Open Breakdown inside blue box');
+  assert(!block.includes('btn-conditional-open-breakdown'), 'Open Breakdown button must be removed from Production box');
+  assert(ia.includes('id="btn-delete-selected-production"'), 'Delete button must appear in tracked-evidence toolbar');
+  assert(ia.includes("title: 'Production Suggestions'"), 'Production Suggestions must be the first tracked card');
+  assert(!ia.includes('(extraction?.items || []).slice(0, 30)'), 'Arbitrary 30-item truncation must be removed');
 });
 
 console.log(`\nALL ${passed} INTELLIGENCE EVIDENCE & OVERVIEW TESTS PASSED`);
