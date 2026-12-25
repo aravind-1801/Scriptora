@@ -73,10 +73,23 @@ export function getAutoAiModuleStatus({ ownerId, scriptId, clientRevisionHash, m
   const mem = moduleStatusMap.get(key);
   if (mem) return mem;
   const cached = readCachedAiInsight({ ownerId, scriptId, moduleKey, clientRevisionHash });
-  if (cached) {
+  if (cached && isModuleComplete(moduleKey, cached)) {
     return { status: 'ready', result: cached, error: null };
   }
   return { status: 'idle', result: null, error: null };
+}
+
+function setsEqualExact(expected, processed) {
+  if (!Array.isArray(expected) || !Array.isArray(processed)) return false;
+  if (expected.length === 0) return false;
+  const expSet = new Set(expected);
+  const procSet = new Set(processed);
+  if (expSet.size !== expected.length || procSet.size !== processed.length) return false; // reject duplicates!
+  if (expSet.size !== procSet.size) return false;
+  for (const id of expSet) {
+    if (!procSet.has(id)) return false;
+  }
+  return true;
 }
 
 export function isModuleComplete(moduleKey, res) {
@@ -90,8 +103,15 @@ export function isModuleComplete(moduleKey, res) {
     if (Number(cov.dialogue_blocks_audited) !== Number(cov.dialogue_blocks_eligible)) return false;
     if (cov.dialogue_chars_eligible == null || cov.dialogue_chars_audited == null) return false;
     if (Number(cov.dialogue_chars_audited) !== Number(cov.dialogue_chars_eligible)) return false;
+    if (Array.isArray(cov.eligible_block_ids) && Array.isArray(cov.audited_block_ids)) {
+      if (!setsEqualExact(cov.eligible_block_ids, cov.audited_block_ids)) return false;
+    }
     return true;
   }
+  const hasValidSynthesis = (pm) => {
+    if (pm.synthesis_status === 'NOT_APPLICABLE') return true;
+    return pm.synthesis_completed === true;
+  };
   if (moduleKey === 'continuity') {
     const requiredDims = ['character', 'location', 'time', 'story_action'];
     if (!Array.isArray(res.dimensions_evaluated)) return false;
@@ -101,26 +121,32 @@ export function isModuleComplete(moduleKey, res) {
     if (!pm || typeof pm !== 'object') return false;
     if (pm.final_status !== 'COMPLETED') return false;
     if (!Array.isArray(pm.failed_chunk_ids) || pm.failed_chunk_ids.length > 0) return false;
-    if (!Array.isArray(pm.expected_chunk_ids) || !Array.isArray(pm.processed_chunk_ids) || pm.expected_chunk_ids.length === 0) return false;
-    if (pm.processed_chunk_ids.length !== pm.expected_chunk_ids.length) return false;
-    const procSet = new Set(pm.processed_chunk_ids);
-    if (!pm.expected_chunk_ids.every(id => procSet.has(id))) return false;
-    if (pm.synthesis_completed !== true) return false;
+    if (!setsEqualExact(pm.expected_chunk_ids, pm.processed_chunk_ids)) return false;
+    if (Array.isArray(pm.expected_scene_ids) && Array.isArray(pm.processed_scene_ids)) {
+      if (!setsEqualExact(pm.expected_scene_ids, pm.processed_scene_ids)) return false;
+    }
+    if (Array.isArray(pm.expected_block_ids) && Array.isArray(pm.processed_block_ids)) {
+      if (!setsEqualExact(pm.expected_block_ids, pm.processed_block_ids)) return false;
+    }
+    if (!hasValidSynthesis(pm)) return false;
     return true;
   }
-  // emotion, theme, cinema — strict fail-closed manifest validation
+  // emotion, theme, cinema — strict fail-closed exact-set manifest validation
   if (!res.answer) return false;
   const pm = res.processing_manifest;
   if (!pm || typeof pm !== 'object') return false;
   if (pm.final_status !== 'COMPLETED') return false;
   if (!Array.isArray(pm.failed_chunk_ids) || pm.failed_chunk_ids.length > 0) return false;
-  if (!Array.isArray(pm.expected_chunk_ids) || !Array.isArray(pm.processed_chunk_ids) || pm.expected_chunk_ids.length === 0) return false;
-  if (pm.processed_chunk_ids.length !== pm.expected_chunk_ids.length) return false;
-  const procSet = new Set(pm.processed_chunk_ids);
-  if (!pm.expected_chunk_ids.every(id => procSet.has(id))) return false;
-  if (pm.total_expected_scenes == null || !Array.isArray(pm.processed_scene_ids)) return false;
-  if (pm.processed_scene_ids.length !== Number(pm.total_expected_scenes)) return false;
-  if (pm.synthesis_completed !== true) return false;
+  if (!setsEqualExact(pm.expected_chunk_ids, pm.processed_chunk_ids)) return false;
+  if (Array.isArray(pm.expected_scene_ids) && Array.isArray(pm.processed_scene_ids)) {
+    if (!setsEqualExact(pm.expected_scene_ids, pm.processed_scene_ids)) return false;
+  } else if (pm.total_expected_scenes == null || !Array.isArray(pm.processed_scene_ids) || new Set(pm.processed_scene_ids).size !== Number(pm.total_expected_scenes) || pm.processed_scene_ids.length !== Number(pm.total_expected_scenes)) {
+    return false;
+  }
+  if (Array.isArray(pm.expected_block_ids) && Array.isArray(pm.processed_block_ids)) {
+    if (!setsEqualExact(pm.expected_block_ids, pm.processed_block_ids)) return false;
+  }
+  if (!hasValidSynthesis(pm)) return false;
   return true;
 }
 
@@ -179,7 +205,7 @@ export function startAutoAiModuleAnalysis({
     if (inFlightModules.has(k)) return false;
     if (!forceRetry) {
       const cached = readCachedAiInsight({ ownerId, scriptId, moduleKey: mod, clientRevisionHash });
-      if (cached) {
+      if (cached && isModuleComplete(mod, cached)) {
         moduleStatusMap.set(k, { status: 'ready', result: cached, error: null });
         return false;
       }

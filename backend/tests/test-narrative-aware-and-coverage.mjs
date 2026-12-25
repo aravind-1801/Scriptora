@@ -304,13 +304,13 @@ await test('5. generateContinuityAudit processes all 4 dimensions, validates mul
   });
 });
 
-await test('6. Schema versions bumped to 5.0.0 and technical citation notice stays removed from writer UI', () => {
-  assert.equal(AI_CACHE_SCHEMA_VERSION, '5.0.0');
-  assert.equal(AI_PROMPT_VERSION, '4.0.0');
+await test('6. Schema versions bumped to 6.0.0 and technical citation notice stays removed from writer UI', () => {
+  assert.equal(AI_CACHE_SCHEMA_VERSION, '6.0.0');
+  assert.equal(AI_PROMPT_VERSION, '5.0.0');
   const ia = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');
   assert.ok(!ia.includes('data-verification-notice="true"'));
   const feCache = fs.readFileSync(path.join(repoRoot, 'frontend/src/utils/aiInsightCache.js'), 'utf8');
-  assert.ok(feCache.includes("CACHE_SCHEMA_VERSION = '5.0.0'"));
+  assert.ok(feCache.includes("CACHE_SCHEMA_VERSION = '6.0.0'"));
 });
 
 console.log(`\nALL ${passed} COMPLETE COVERAGE & EVIDENCE SCORING TESTS PASSED.`);

@@ -12,8 +12,8 @@
 import crypto from 'node:crypto';
 import { saveShard, deleteShard, getPersistenceMode } from '../../db/cloudStore.js';
 
-export const AI_CACHE_SCHEMA_VERSION = '5.0.0';
-export const AI_PROMPT_VERSION = '4.0.0';
+export const AI_CACHE_SCHEMA_VERSION = '6.0.0';
+export const AI_PROMPT_VERSION = '5.0.0';
 
 const memoryCache = new Map(); // cacheId -> record (also holds E2EE memory-only cache)
 const inFlightOps = new Map(); // cacheId -> Promise

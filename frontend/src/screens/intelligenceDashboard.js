@@ -234,9 +234,12 @@ export function renderIntelligenceDashboardScreen() {
               const covStatus = cov?.evaluation_status || null;
               const isContinuityComplete = m.key === 'continuity' && liveState?.status === 'ready';
               const isDialogueComplete = m.key === 'dialogue' && liveState?.status === 'ready';
+              const aiContScore = isContinuityComplete && typeof liveState?.result?.score === 'number' && Number.isFinite(liveState.result.score)
+                ? Math.round(liveState.result.score)
+                : null;
               const isPartialCov = !isContinuityComplete && covStatus === 'PARTIALLY_EVALUATED' && (cov?.coverage_percentage ?? 100) < 100;
               const isUnscoredCov = !isContinuityComplete && (covStatus === 'NOT_EVALUATED' || covStatus === 'INSUFFICIENT_EVIDENCE');
-              const effectiveScore = isLoadingAi ? null : (isUnscoredCov ? null : m.score);
+              const effectiveScore = isLoadingAi ? null : (isContinuityComplete ? aiContScore : (isUnscoredCov ? null : m.score));
               const isUnsupported = effectiveScore === null;
               const widthPct = isUnsupported ? 0 : Math.min(100, Math.max(0, Number(effectiveScore) || 0));
               const scoreDisplay = isLoadingAi

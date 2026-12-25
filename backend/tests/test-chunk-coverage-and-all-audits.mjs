@@ -3,9 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db } from '../app/models/db.js';
-import { buildBoundedSceneChunks, generateModuleInsight, generateContinuityAudit } from '../app/services/rag/aiOrchestrator.js';
+import { buildBoundedSceneChunks, generateModuleInsight, generateContinuityAudit, clearChunkCheckpointsForTest } from '../app/services/rag/aiOrchestrator.js';
 import { chunkScreenplay } from '../app/services/rag/screenplayChunker.js';
-import { ALL_AI_AUDIT_MODULES, getAllAutoAiModuleStatuses, isModuleComplete, startAutoAiModuleAnalysis, clearAutoAiStatusForTest } from '../../frontend/src/utils/autoAiAnalysisRunner.js';
+import { writeCachedAiInsight, readCachedAiInsight } from '../../frontend/src/utils/aiInsightCache.js';
+import { ALL_AI_AUDIT_MODULES, getAutoAiModuleStatus, getAllAutoAiModuleStatuses, isModuleComplete, startAutoAiModuleAnalysis, clearAutoAiStatusForTest } from '../../frontend/src/utils/autoAiAnalysisRunner.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
@@ -192,6 +193,8 @@ await test('4. Multi-chunk generateContinuityAudit reports INCOMPLETE on chunk f
       assert.equal(res.processing_manifest.final_status, 'COMPLETED');
       assert.equal(res.processing_manifest.coverage_percentage, 100);
 
+      // Clear checkpoints before testing fresh chunk-2 failure
+      clearChunkCheckpointsForTest();
       // Fail chunk 2 -> MUST report INCOMPLETE
       let c = 0;
       const mockFail = async () => {
@@ -369,11 +372,116 @@ await test('8. Synthesis failure prevents COMPLETED status in generateModuleInsi
   });
 });
 
-await test('9. Dashboard integrates AI audit loading and completion states for Dialogue and Continuity', () => {
+await test('9. Dashboard integrates AI audit loading and completion states and uses AI Continuity score', () => {
   const dashSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceDashboard.js'), 'utf8');
   assert.ok(dashSrc.includes("m.key === 'dialogue' || m.key === 'continuity'"));
   assert.ok(dashSrc.includes('AI audit running…'));
-  assert.ok(dashSrc.includes('AI audit complete'));
+  assert.ok(dashSrc.includes('AI audit complete · 100%'));
+  assert.ok(dashSrc.includes('isContinuityComplete ? aiContScore'));
+});
+
+await test('10. Incomplete cached result is rejected; valid Dialogue cache persists coverage; duplicate IDs rejected; single-chunk NOT_APPLICABLE accepted', () => {
+  clearAutoAiStatusForTest();
+  memLS.clear();
+  // Seed incomplete cached emotion result (missing manifest)
+  writeCachedAiInsight({
+    ownerId: 'u_val', scriptId: 'scr_val', moduleKey: 'emotion', clientRevisionHash: 'rev_1',
+    result: { available: true, answer: 'Incomplete cached text' },
+  });
+  assert.equal(getAutoAiModuleStatus({ ownerId: 'u_val', scriptId: 'scr_val', clientRevisionHash: 'rev_1', moduleKey: 'emotion' }).status, 'idle');
+
+  // Seed complete dialogue cache with coverage metadata
+  writeCachedAiInsight({
+    ownerId: 'u_val', scriptId: 'scr_val', moduleKey: 'dialogue', clientRevisionHash: 'rev_1',
+    result: {
+      available: true,
+      answer_summary: 'Audited all blocks',
+      coverage: {
+        complete: true, failed_batches: 0,
+        dialogue_blocks_eligible: 2, dialogue_blocks_audited: 2,
+        dialogue_chars_eligible: 40, dialogue_chars_audited: 40,
+        eligible_block_ids: ['b1', 'b2'], audited_block_ids: ['b1', 'b2'],
+      },
+    },
+  });
+  const dlgCached = readCachedAiInsight({ ownerId: 'u_val', scriptId: 'scr_val', moduleKey: 'dialogue', clientRevisionHash: 'rev_1' });
+  assert.equal(dlgCached.coverage.complete, true);
+  assert.equal(getAutoAiModuleStatus({ ownerId: 'u_val', scriptId: 'scr_val', clientRevisionHash: 'rev_1', moduleKey: 'dialogue' }).status, 'ready');
+
+  // Duplicate IDs MUST fail exact set equality
+  assert.equal(isModuleComplete('emotion', {
+    available: true, answer: 'OK',
+    processing_manifest: {
+      final_status: 'COMPLETED',
+      expected_chunk_ids: ['c1', 'c2'], processed_chunk_ids: ['c1', 'c1'],
+      failed_chunk_ids: [], expected_scene_ids: ['s1'], processed_scene_ids: ['s1'],
+      synthesis_status: 'NOT_APPLICABLE',
+    },
+  }), false);
+
+  // Single-chunk NOT_APPLICABLE synthesis accepted
+  assert.equal(isModuleComplete('emotion', {
+    available: true, answer: 'OK',
+    processing_manifest: {
+      final_status: 'COMPLETED',
+      expected_chunk_ids: ['c1'], processed_chunk_ids: ['c1'],
+      failed_chunk_ids: [], expected_scene_ids: ['s1'], processed_scene_ids: ['s1'],
+      synthesis_status: 'NOT_APPLICABLE',
+    },
+  }), true);
+});
+
+await test('11. Failed-chunk retry resumes from checkpoint without re-calling already successful chunks & subchunks map exact block_spans', async () => {
+  await withMockEnv(async () => {
+    clearChunkCheckpointsForTest();
+    const sid = 'resume-cp-test';
+    const sp = makeLongScreenplay(sid, 18);
+    db.scripts.push({ id: sid, ownerId: 'u_res', title: 'Resume Test', encrypted: false });
+    db.screenplays[sid] = sp;
+
+    const firstPassChunks = [];
+    const mockFailChunk2 = async (_url, init) => {
+      const usr = String(JSON.parse(init?.body || '{}')?.messages?.find(m => m.role === 'user')?.content || '');
+      const m = usr.match(/chunk_id=(chunk_\d+)/);
+      if (m) firstPassChunks.push(m[1]);
+      if (m && m[1] === 'chunk_2') return { ok: false, status: 400, json: async () => ({ error: 'tmp' }) };
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ answer: 'Chunk OK', summary: 'Chunk OK', dimensions_evaluated: ['character', 'location', 'time', 'story_action'], findings: [], evidence: [], limitations: [], solutions: [], component_scores: { range: 80 } }) } }] }) };
+    };
+
+    try {
+      const r1 = await generateContinuityAudit({ scriptId: sid, userId: 'u_res', consentGranted: true, bypassCache: true, fetchImpl: mockFailChunk2 });
+      assert.equal(r1.available, false);
+      assert.deepEqual(r1.processing_manifest.failed_chunk_ids, ['chunk_2']);
+
+      // Retry: chunk_1 and chunk_3 MUST come from checkpoint, ONLY chunk_2 (+ synthesis) calls provider!
+      const secondPassChunks = [];
+      const mockRetry = async (_url, init) => {
+        const usr = String(JSON.parse(init?.body || '{}')?.messages?.find(m => m.role === 'user')?.content || '');
+        const m = usr.match(/chunk_id=(chunk_\d+)/);
+        if (m) secondPassChunks.push(m[1]);
+        return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ summary: 'All consistent', dimensions_evaluated: ['character', 'location', 'time', 'story_action'], findings: [] }) } }] }) };
+      };
+      const r2 = await generateContinuityAudit({ scriptId: sid, userId: 'u_res', consentGranted: true, bypassCache: true, fetchImpl: mockRetry });
+      assert.equal(r2.available, true);
+      assert.deepEqual(secondPassChunks, ['chunk_2'], 'Retry MUST call ONLY failed chunk_2 (never already-successful chunks!)');
+      assert.equal(r2.processing_manifest.final_status, 'COMPLETED');
+      assert.equal(r2.processing_manifest.synthesis_status, 'COMPLETED');
+    } finally {
+      db.scripts = db.scripts.filter(s => s.id !== sid);
+      delete db.screenplays[sid];
+    }
+  });
+
+  // Oversized-scene block_spans mapping test
+  const spanScene = [{
+    scene_id: 'sc_span', scene_number: 1, scene_heading: 'INT. LAB - DAY',
+    block_ids: ['blk_a', 'blk_b'],
+    block_spans: [{ block_id: 'blk_a', start: 0, end: 1000 }, { block_id: 'blk_b', start: 2500, end: 4000 }],
+    text: 'A'.repeat(4000),
+  }];
+  const split = buildBoundedSceneChunks(spanScene, { maxChars: 1500, overlapChars: 100 });
+  assert.deepEqual(split[0].block_ids, ['blk_a'], 'First subchunk must contain ONLY blk_a');
+  assert.deepEqual(split[split.length - 1].block_ids, ['blk_b'], 'Last subchunk must contain ONLY blk_b');
 });
 
 console.log(`\nALL ${passed} CHUNK COVERAGE & ALL-5-AUDITS TESTS PASSED.`);

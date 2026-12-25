@@ -76,6 +76,16 @@ const INTELLIGENCE_MODULES = Object.freeze([
   'production',
 ]);
 
+// Revision-scoped in-memory chunk checkpoints (NEVER persists plaintext E2EE screenplay data to cloud)
+const chunkCheckpoints = new Map();
+function chunkCheckpointKey({ userId, scriptId, moduleKey, canonicalSha, chunkId }) {
+  if (!userId || !scriptId || !moduleKey || !canonicalSha || !chunkId) return null;
+  return `${userId}|${scriptId}|${moduleKey}|${canonicalSha}|${chunkId}`;
+}
+export function clearChunkCheckpointsForTest() {
+  chunkCheckpoints.clear();
+}
+
 export function buildBoundedSceneChunks(canonicalChunks = [], { maxChars = 6000, overlapChars = 250 } = {}) {
   const safeMax = Math.max(800, Number(maxChars) || 6000);
   const safeOverlap = Math.max(0, Math.min(Math.floor(safeMax / 4), Number(overlapChars) || 250));
@@ -102,17 +112,24 @@ export function buildBoundedSceneChunks(canonicalChunks = [], { maxChars = 6000,
     const rawText = String(sc?.text || '');
     const entryLen = rawText.length + 80;
 
-    // Split a single oversized scene into overlapping sub-chunks preserving exact offsets and IDs
+    // Split a single oversized scene into overlapping sub-chunks preserving exact offsets and actual overlapping block IDs
     if (rawText.length > safeMax) {
       flush();
       const baseIdx = groups.length + 1;
       const scBlockIds = Array.isArray(sc.block_ids) ? sc.block_ids : [];
+      const blockSpans = Array.isArray(sc.block_spans) ? sc.block_spans : null;
       let start = 0;
       let part = 0;
       while (start < rawText.length) {
         part += 1;
         const end = Math.min(rawText.length, start + safeMax);
         const slice = rawText.slice(start, end);
+        let mappedBlockIds = scBlockIds;
+        if (blockSpans && blockSpans.length > 0) {
+          mappedBlockIds = blockSpans
+            .filter(bs => bs.end > start && bs.start < end)
+            .map(bs => bs.block_id);
+        }
         groups.push({
           chunk_id: `chunk_${baseIdx}_part${part}`,
           sub_chunk_of: sc.scene_id,
@@ -120,7 +137,7 @@ export function buildBoundedSceneChunks(canonicalChunks = [], { maxChars = 6000,
           end_offset: end,
           scene_ids: [sc.scene_id],
           scene_numbers: [Number(sc.scene_number)],
-          block_ids: scBlockIds,
+          block_ids: mappedBlockIds,
           text: `SCENE ${sc.scene_number} PART ${part} (scene_id=${sc.scene_id}, heading="${sc.scene_heading || ''}", offset=${start}..${end}):\n${slice}`,
         });
         if (end >= rawText.length) break;
@@ -1123,12 +1140,19 @@ export async function generateModuleInsight({
       while (chunkCursor < boundedChunks.length) {
         const idx = chunkCursor++;
         const ch = boundedChunks[idx];
-        const chRes = await generateGroundedCompletion({
-          systemPrompt,
-          userPrompt: `MODULE: ${key}\nCHUNK ${idx + 1}/${boundedChunks.length} (chunk_id=${ch.chunk_id}, scenes=${ch.scene_numbers.join(',')})\n\n${ch.text}`,
-          consentGranted,
-          fetchImpl,
-        });
+        const cpKey = chunkCheckpointKey({ userId, scriptId, moduleKey: key, canonicalSha: canonical.content_sha256, chunkId: ch.chunk_id });
+        let chRes = cpKey ? chunkCheckpoints.get(cpKey) : null;
+        if (!chRes) {
+          chRes = await generateGroundedCompletion({
+            systemPrompt,
+            userPrompt: `MODULE: ${key}\nCHUNK ${idx + 1}/${boundedChunks.length} (chunk_id=${ch.chunk_id}, scenes=${ch.scene_numbers.join(',')})\n\n${ch.text}`,
+            consentGranted,
+            fetchImpl,
+          });
+          if (chRes?.available && chRes.parsed?.answer && cpKey) {
+            chunkCheckpoints.set(cpKey, chRes);
+          }
+        }
         if (chRes?.available && chRes.parsed?.answer) {
           processedChunkIds.push(ch.chunk_id);
           ch.scene_ids.forEach(id => processedSceneIdSet.add(id));
@@ -1261,16 +1285,20 @@ export async function generateModuleInsight({
     : null;
   const computedScore = rawScore !== null ? Math.round(rawScore) : null;
   const isCritical = (key === 'emotion' || key === 'theme') && rawScore !== null && rawScore < 40;
+  const isSingleChunkInsight = boundedChunks.length <= 1;
   const processingManifest = {
     revision_hash: canonical.content_sha256 || null,
     expected_chunk_ids: expectedChunkIds,
     processed_chunk_ids: processedChunkIds,
     failed_chunk_ids: failedChunkIds,
+    expected_scene_ids: allExpectedSceneIds,
     total_expected_scenes: allExpectedSceneIds.length,
     processed_scene_ids: [...processedSceneIdSet],
+    expected_block_ids: allExpectedBlockIds,
     total_applicable_blocks: allExpectedBlockIds.length,
     processed_block_ids: [...processedBlockIdSet],
-    synthesis_completed: true,
+    synthesis_completed: !isSingleChunkInsight,
+    synthesis_status: isSingleChunkInsight ? 'NOT_APPLICABLE' : 'COMPLETED',
     coverage_percentage: allExpectedSceneIds.length > 0
       ? Math.round((processedSceneIdSet.size / allExpectedSceneIds.length) * 100)
       : 0,
@@ -2582,16 +2610,23 @@ export async function generateContinuityAudit({
 
     for (let i = 0; i < boundedChunks.length; i++) {
       const ch = boundedChunks[i];
-      const chRes = await generateGroundedCompletion({
-        systemPrompt,
-        userPrompt: [
-          `CONTINUITY AUDIT CHUNK ${i + 1}/${boundedChunks.length} (chunk_id=${ch.chunk_id}, scenes=${ch.scene_numbers.join(',')})`,
-          runningStateContext ? `PRIOR SCENES SUMMARY (check for cross-chunk contradictions):\n${runningStateContext}` : '',
-          ch.text,
-        ].filter(Boolean).join('\n\n'),
-        consentGranted,
-        fetchImpl,
-      });
+      const cpKey = chunkCheckpointKey({ userId, scriptId, moduleKey: 'continuity_audit', canonicalSha, chunkId: ch.chunk_id });
+      let chRes = cpKey ? chunkCheckpoints.get(cpKey) : null;
+      if (!chRes) {
+        chRes = await generateGroundedCompletion({
+          systemPrompt,
+          userPrompt: [
+            `CONTINUITY AUDIT CHUNK ${i + 1}/${boundedChunks.length} (chunk_id=${ch.chunk_id}, scenes=${ch.scene_numbers.join(',')})`,
+            runningStateContext ? `PRIOR SCENES SUMMARY (check for cross-chunk contradictions):\n${runningStateContext}` : '',
+            ch.text,
+          ].filter(Boolean).join('\n\n'),
+          consentGranted,
+          fetchImpl,
+        });
+        if (chRes?.available && chRes.parsed && cpKey) {
+          chunkCheckpoints.set(cpKey, chRes);
+        }
+      }
       if (chRes?.available && chRes.parsed) {
         processedChunkIds.push(ch.chunk_id);
         ch.scene_ids.forEach(id => processedSceneIdSet.add(id));
@@ -2737,16 +2772,20 @@ export async function generateContinuityAudit({
     const score = Math.round(rawScore);
     const isCritical = rawScore < 40;
 
+    const isSingleChunkCont = boundedChunks.length <= 1;
     const processingManifest = {
       revision_hash: canonicalSha,
       expected_chunk_ids: expectedChunkIds,
       processed_chunk_ids: processedChunkIds,
       failed_chunk_ids: failedChunkIds,
+      expected_scene_ids: expectedSceneIds,
       total_expected_scenes: expectedSceneIds.length,
       processed_scene_ids: [...processedSceneIdSet],
+      expected_block_ids: expectedBlockIds,
       total_applicable_blocks: expectedBlockIds.length,
       processed_block_ids: [...processedBlockIdSet],
-      synthesis_completed: synthCompleted,
+      synthesis_completed: !isSingleChunkCont && synthCompleted,
+      synthesis_status: isSingleChunkCont ? 'NOT_APPLICABLE' : (synthCompleted ? 'COMPLETED' : 'FAILED'),
       coverage_percentage: expectedSceneIds.length > 0
         ? Math.round((processedSceneIdSet.size / expectedSceneIds.length) * 100)
         : 0,

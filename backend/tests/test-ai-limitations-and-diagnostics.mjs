@@ -248,12 +248,12 @@ await test('9. Zero genuine limitations produce empty limitation_items and clean
   });
 });
 
-// 13. Cache schema version bumped to 5.0.0 on both backend and frontend
+// 13. Cache schema version bumped to 6.0.0 on both backend and frontend
 await test('13. Backend and frontend AI cache schema versions bumped to invalidate old diagnostic entries', () => {
-  assert.equal(AI_CACHE_SCHEMA_VERSION, '5.0.0');
-  assert.equal(AI_PROMPT_VERSION, '4.0.0');
+  assert.equal(AI_CACHE_SCHEMA_VERSION, '6.0.0');
+  assert.equal(AI_PROMPT_VERSION, '5.0.0');
   const feCache = fs.readFileSync(path.join(repoRoot, 'frontend/src/utils/aiInsightCache.js'), 'utf8');
-  assert.ok(feCache.includes("CACHE_SCHEMA_VERSION = '5.0.0'"));
+  assert.ok(feCache.includes("CACHE_SCHEMA_VERSION = '6.0.0'"));
   assert.ok(feCache.includes('technical_diagnostics:'));
   assert.ok(feCache.includes('verification_notice:'));
 
