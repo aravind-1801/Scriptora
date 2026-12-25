@@ -168,8 +168,8 @@ await test('K4: aiInsightCache separates client_revision_hash (FNV) from canonic
 // K5 & K6 — Compact Limitations, Get Solution & UI Cleanups
 await test('K5/K6: compact Limitations card, single source footer, Get Solution, and requested UI cleanups verified', () => {
   const ia = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');
-  assert(ia.includes('btn-get-limitation-solution'), 'Get Solution button must be wired');
-  assert(ia.includes('Verified Scenes:'), 'Single compact source footer must display Verified Scenes');
+  assert(ia.includes('Suggested Solution'), 'Automatic Suggested Solution subsection must be rendered');
+  assert(ia.includes('Source: AI') && ia.includes('isSimplifiedLimitationsCard'), 'Single compact source footer must render in simplified Limitations card');
   assert(!ia.includes('char-role-badge'), 'char-role-badge / Speaking Role badge must be removed');
   assert(!ia.includes('>Positional Quarters<'), 'Positional Quarters badge must be removed');
   assert(ia.includes("type === 'scene' ? '' :"), 'Score strip must be omitted for Scene Breakdown');

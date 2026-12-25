@@ -3,6 +3,9 @@ import { renderBottomNav } from '../components/bottomNav.js';
 import { store } from '../state/store.js';
 import * as api from '../services/api.js';
 import { showToast } from '../components/toast.js';
+import { resolveScreenplaySync, resolveAnalysisSync } from '../utils/intelligenceClient.js';
+import { startAutoAiModuleAnalysis } from '../utils/autoAiAnalysisRunner.js';
+import { getCanonicalAuthToken } from '../services/aiChatClient.js';
 
 export function renderIntelligenceContextScreen() {
   const scripts = store.state.scripts || [];
@@ -307,6 +310,20 @@ export function attachIntelligenceContextEvents(navigate) {
       };
 
       await api.updateIntelligenceContext(scriptId, contextData);
+      // Automatically kick off Emotion, Theme, and Cinema analyses in background without blocking navigation
+      try {
+        const spNow = resolveScreenplaySync(scriptId);
+        const scrNow = store.state.scripts?.find(s => s.id === scriptId) || null;
+        const anNow = resolveAnalysisSync(scrNow, spNow);
+        const revHash = anNow?.contentSha256 || 'default';
+        startAutoAiModuleAnalysis({
+          store,
+          scriptId,
+          script: scrNow,
+          clientRevisionHash: revHash,
+          token: getCanonicalAuthToken(),
+        });
+      } catch (_) {}
       showToast('Narrative parameters calibrated');
       navigate('/intelligence/dashboard');
     };

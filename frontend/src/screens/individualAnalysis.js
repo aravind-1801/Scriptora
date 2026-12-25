@@ -14,6 +14,7 @@ import { sendAiChatMessage } from '../services/aiChatClient.js';
 import { ensureUnifiedAiConsent, getAccountAiConsent, revokeAccountAiConsent, getRagConsent, revokeRagConsent } from '../services/intelligenceRagClient.js';
 import { computeImportToolbarState } from '../utils/importToolbarState.js';
 import { readCachedAiInsight, writeCachedAiInsight, readCachedSolution, writeCachedSolution, getActiveOwnerScope } from '../utils/aiInsightCache.js';
+import { getAutoAiModuleStatus } from '../utils/autoAiAnalysisRunner.js';
 import { getProductionCategoryStyle, formatSceneListLabel, formatSceneCountLabel } from '../utils/productionCategoryStyles.js';
 export { computeImportToolbarState };
 
@@ -377,46 +378,10 @@ function buildAiModuleFindings(moduleKey, result = null, state = 'ready') {
   }
 
   const findings = [];
-  const evList = Array.isArray(result.evidence) ? result.evidence : [];
-  if (evList.length > 0) {
-    for (const ev of evList) {
-      const scNum = Number(ev.scene_number) || 1;
-      const isFallback = ev.source_label === 'RETRIEVED_FALLBACK' || ev.source_label === 'CANONICAL_FALLBACK';
-      const badgeLabel = ev.source_label === 'RETRIEVED_FALLBACK'
-        ? 'Retrieved Passage'
-        : (ev.source_label === 'CANONICAL_FALLBACK' ? 'Context Passage' : 'Verified Evidence');
-      const badgeClass = isFallback
-        ? 'bg-sky-50 text-sky-700 border border-sky-200'
-        : 'bg-emerald-50 text-emerald-700 border border-emerald-200';
-      const descParts = [];
-      if (ev.quote) descParts.push(`"${String(ev.quote).trim()}"`);
-      if (ev.reason) descParts.push(`Why this matters: ${String(ev.reason).trim()}`);
-      if (Array.isArray(ev.block_ids) && ev.block_ids.length > 0) {
-        descParts.push(`Source blocks: ${ev.block_ids.join(', ')}`);
-      }
-      findings.push({
-        scene: `Scene ${String(scNum).padStart(2, '0')} · ${badgeLabel}`,
-        tag: badgeLabel,
-        tagClass: badgeClass,
-        title: ev.scene_heading ? String(ev.scene_heading) : `Scene ${scNum}`,
-        desc: descParts.join('\n\n') || 'Referenced screenplay scene.',
-        targetScene: scNum,
-        hideEditorButton: false,
-      });
-    }
-  } else {
-    findings.push({
-      scene: 'Evidence Coverage',
-      tag: 'Coverage Note',
-      tagClass: 'bg-amber-50 text-amber-700 border border-amber-200',
-      title: 'No verified screenplay quotation available',
-      desc: 'This analysis did not return a verifiable verbatim passage from the screenplay. Review scenes directly in the Editor.',
-      targetScene: null,
-      hideEditorButton: true,
-    });
-  }
-
-  // Combine ALL limitations + rejected citation notes into ONE compact card + single source footer
+  // Simplified writer-facing presentation for Emotion, Theme, Cinema:
+  // ONLY one combined Limitations card with automatic light-blue Suggested Solution
+  // subsections beneath each correctable limitation + one compact source footer.
+  // Backend citation validation, canonical evidence checks & provenance remain active internally.
   const limSet = new Set();
   const limPoints = [];
   const addPoint = (txt) => {
@@ -427,47 +392,59 @@ function buildAiModuleFindings(moduleKey, result = null, state = 'ready') {
     limSet.add(key);
     limPoints.push(clean);
   };
-  const rejected = Array.isArray(result.rejected_citations) ? result.rejected_citations : [];
-  const hasTechnicalValidationNote = rejected.length > 0;
   for (const lim of (Array.isArray(result.limitations) ? result.limitations : [])) {
     addPoint(lim);
   }
-  if (hasTechnicalValidationNote && !limPoints.some(p => /unverified citation|filtered/i.test(p))) {
-    addPoint(`${rejected.length} AI-supplied citation${rejected.length === 1 ? '' : 's'} could not be verified against the canonical screenplay.`);
-  }
 
-  const verifiedSceneNums = [...new Set(
-    evList
-      .filter(e => e.source_label !== 'CANONICAL_FALLBACK' && e.source_label !== 'RETRIEVED_FALLBACK')
-      .map(e => Number(e.scene_number))
-      .filter(n => Number.isFinite(n) && n > 0)
-  )].sort((a, b) => a - b);
+  const rawSolutions = Array.isArray(result.solutions) ? result.solutions : [];
+  const findMatchingSolution = (limText) => {
+    const normLim = limText.toLowerCase();
+    return rawSolutions.find(s => {
+      if (!s || !s.limitation) return false;
+      const sl = String(s.limitation).toLowerCase();
+      return sl === normLim || sl.includes(normLim.slice(0, 28)) || normLim.includes(sl.slice(0, 28));
+    }) || null;
+  };
 
-  const sourceLine = [
-    result.provider ? `Source: ${result.provider}` : null,
-    `Verified Scenes: ${verifiedSceneNums.length > 0 ? verifiedSceneNums.join(', ') : 'None'}`,
-  ].filter(Boolean).join(' · ');
+  const itemsWithSolutions = limPoints.map(pt => {
+    const match = findMatchingSolution(pt);
+    const isTechnical = Boolean(match?.is_technical) || /unverified citation|filtered|backend verification|no verifiable screenplay quotation/i.test(pt);
+    return {
+      text: pt,
+      isTechnical,
+      sceneNumber: !isTechnical && match?.scene_number ? Number(match.scene_number) : null,
+      suggestion: !isTechnical ? String(match?.suggestion || '').trim() : '',
+      revisedText: !isTechnical ? String(match?.revised_text || '').trim() : '',
+    };
+  });
 
-  const scriptCorrectablePoints = limPoints.filter(p => !/unverified citation|filtered|backend verification/i.test(p));
-  const hasScriptCorrectable = scriptCorrectablePoints.length > 0;
+  const providerLabel = result.provider
+    ? `Source: ${String(result.provider).charAt(0).toUpperCase()}${String(result.provider).slice(1)}`
+    : 'Source: AI';
 
-  if (limPoints.length > 0 || sourceLine) {
-    const firstEv = evList.find(e => e && (e.scene_id || e.scene_number)) || null;
+  if (itemsWithSolutions.length === 0) {
     findings.push({
       scene: 'Limitations',
-      tag: hasTechnicalValidationNote && !hasScriptCorrectable ? 'Technical Note' : 'Limitations',
+      tag: 'Limitations',
+      tagClass: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
+      title: 'Limitations',
+      desc: 'No notable screenplay limitations were reported for this revision.',
+      footer: providerLabel,
+      isSimplifiedLimitationsCard: true,
+      limitationItems: [],
+      targetScene: null,
+      hideEditorButton: true,
+    });
+  } else {
+    findings.push({
+      scene: 'Limitations',
+      tag: 'Limitations',
       tagClass: 'bg-amber-50 text-amber-700 border border-amber-200',
       title: 'Limitations',
-      desc: limPoints.map(p => `• ${p}`).join('\n'),
-      footer: sourceLine,
-      isLimitationsCard: true,
-      canGetSolution: hasScriptCorrectable,
-      limitationId: `${moduleKey}:${limPoints.slice(0, 2).join('|').slice(0, 60)}`,
-      solutionPrompt: scriptCorrectablePoints.join('; '),
-      targetSceneId: firstEv?.scene_id || null,
-      targetSceneNumber: firstEv?.scene_number ? Number(firstEv.scene_number) : null,
-      targetBlockId: Array.isArray(firstEv?.block_ids) && firstEv.block_ids.length > 0 ? firstEv.block_ids[0] : null,
-      evidenceQuote: firstEv?.quote || null,
+      desc: '',
+      footer: providerLabel,
+      isSimplifiedLimitationsCard: true,
+      limitationItems: itemsWithSolutions,
       targetScene: null,
       hideEditorButton: true,
     });
@@ -1493,15 +1470,24 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
           </div>
           <div class="flex flex-col">
             <h3 class="text-xs sm:text-sm font-bold text-slate-900">${escapeHtml(f.title)}</h3>
-            <p class="text-xs text-slate-600 mt-1 leading-relaxed whitespace-pre-line">${escapeHtml(f.desc)}</p>
-            ${f.isLimitationsCard && f.canGetSolution ? `
-            <div class="mt-3 flex flex-col gap-2">
-              <button type="button" class="btn-get-limitation-solution self-start inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer" data-limitation-id="${escapeHtml(f.limitationId || '')}" data-solution-prompt="${escapeHtml(f.solutionPrompt || '')}" data-target-scene-id="${escapeHtml(f.targetSceneId || '')}" data-target-scene-num="${f.targetSceneNumber ?? ''}" data-target-block-id="${escapeHtml(f.targetBlockId || '')}" data-evidence-quote="${escapeHtml(f.evidenceQuote || '')}">
-                <span class="material-symbols-outlined text-[15px]">auto_fix_high</span>
-                <span>Get Solution</span>
-              </button>
-              <div class="limitation-solution-output hidden p-3 rounded-xl bg-blue-50/60 border border-blue-200/70 text-xs text-slate-700 leading-relaxed whitespace-pre-wrap" data-solution-for="${escapeHtml(f.limitationId || '')}"></div>
-            </div>` : ''}
+            ${f.isSimplifiedLimitationsCard && Array.isArray(f.limitationItems) && f.limitationItems.length > 0
+              ? `<div class="mt-2 flex flex-col gap-3">
+                  ${f.limitationItems.map(item => `
+                    <div class="flex flex-col gap-1.5">
+                      <p class="text-xs text-slate-700 leading-relaxed">• ${escapeHtml(item.text)}</p>
+                      ${item.isTechnical
+                        ? `<p class="text-[11px] text-slate-500 pl-3 italic">Technical coverage note — cannot be corrected by editing screenplay text.</p>`
+                        : (item.suggestion
+                            ? `<div class="ml-3 p-2.5 rounded-xl bg-blue-50/70 border border-blue-200/70 text-xs text-slate-700 leading-relaxed flex flex-col gap-1">
+                                <span class="text-[10px] font-bold uppercase tracking-wider text-blue-700">Suggested Solution${item.sceneNumber ? ` · Scene ${item.sceneNumber}` : ''}</span>
+                                <p>${escapeHtml(item.suggestion)}</p>
+                                ${item.revisedText ? `<p class="text-[11px] text-slate-600 italic border-l-2 border-blue-300 pl-2 mt-0.5">"${escapeHtml(item.revisedText)}"</p>` : ''}
+                              </div>`
+                            : '')}
+                    </div>
+                  `).join('')}
+                </div>`
+              : `<p class="text-xs text-slate-600 mt-1 leading-relaxed whitespace-pre-line">${escapeHtml(f.desc)}</p>`}
             ${f.footer ? `<p class="text-[11px] text-slate-400 mt-2.5 pt-2 border-t border-slate-100">${escapeHtml(f.footer)}</p>` : ''}
           </div>
           ${!f.hideEditorButton && f.targetScene ? `
@@ -1770,11 +1756,33 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
 
     // Always read persistent revision-keyed cache (client_revision_hash — NEVER compared against backend SHA-256!)
     const cached = readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: expectedType, clientRevisionHash: clientRevHash });
+    const liveAutoStatus = getAutoAiModuleStatus({ ownerId, scriptId: expectedScriptId, clientRevisionHash: clientRevHash, moduleKey: expectedType });
 
     if (cached) {
       insightOut.textContent = formatModuleInsightText(cached);
       if (cached.score != null) paintModuleScore(cached.score);
       renderFindingsList(buildAiModuleFindings(expectedType, cached, 'ready'));
+    } else if (liveAutoStatus.status === 'loading') {
+      insightOut.textContent = 'Analyzing screenplay scenes...';
+      if (scoreLabelEl && scoreValEl?.textContent === '—') scoreLabelEl.textContent = 'Analyzing...';
+      renderFindingsList(buildAiModuleFindings(expectedType, null, 'loading'));
+      const onModuleDone = (ev) => {
+        const detail = ev?.detail;
+        if (!detail || detail.scriptId !== expectedScriptId || detail.moduleKey !== expectedType) return;
+        if (!isStillActiveView()) return;
+        const liveOut = document.getElementById('module-insight-output');
+        if (detail.status === 'ready' && detail.result) {
+          if (liveOut) liveOut.textContent = formatModuleInsightText(detail.result);
+          if (detail.result.score != null) paintModuleScore(detail.result.score);
+          renderFindingsList(buildAiModuleFindings(expectedType, detail.result, 'ready'));
+        } else if (detail.status === 'error' || detail.status === 'consent_required') {
+          if (liveOut) liveOut.textContent = detail.error || 'AI analysis is currently unavailable.';
+          if (scoreLabelEl && scoreValEl?.textContent === '—') scoreLabelEl.textContent = 'Unavailable';
+          renderFindingsList(buildAiModuleFindings(expectedType, detail.result, detail.status));
+        }
+      };
+      window.addEventListener('scriptora:ai-module-status', onModuleDone);
+      window.scriptoraRouter?.registerCleanup?.(() => window.removeEventListener('scriptora:ai-module-status', onModuleDone));
     } else if (isLocalMode()) {
       insightOut.textContent = 'External AI analysis requires a cloud-connected screenplay. Your Local Workspace screenplay stays on this device and was not uploaded.';
       if (scoreLabelEl && scoreValEl?.textContent === '—') scoreLabelEl.textContent = 'Local only';

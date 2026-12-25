@@ -9,6 +9,7 @@ import { sendAiChatMessage, getCanonicalAuthToken } from '../services/aiChatClie
 import { ensureUnifiedAiConsent } from '../services/intelligenceRagClient.js';
 import { isLocalMode } from '../services/dataMode.js';
 import { readCachedAiScore as readPersistentAiScore, readServerAiSummary, hydrateServerAiCacheSummary, getActiveOwnerScope } from '../utils/aiInsightCache.js';
+import { getAutoAiModuleStatus } from '../utils/autoAiAnalysisRunner.js';
 
 function formatVectorBadge(statusObj) {
   if (!statusObj || statusObj.supported === false) {
@@ -222,10 +223,21 @@ export function renderIntelligenceDashboardScreen() {
           <!-- Transparent Category Indicators -->
           <div class="flex flex-col divide-y divide-slate-100" id="dash-category-list">
             ${categories.map(m => {
-              const isUnsupported = m.score === null;
-              const widthPct = isUnsupported ? 0 : Math.min(100, Math.max(0, Number(m.score) || 0));
+              const liveState = m.isAiModule && hasContent
+                ? getAutoAiModuleStatus({ ownerId, scriptId, clientRevisionHash: analysis?.contentSha256 || 'default', moduleKey: m.key })
+                : null;
+              const isLoadingAi = liveState?.status === 'loading';
+              const isErrorAi = liveState?.status === 'error' || liveState?.status === 'consent_required';
+              const effectiveScore = isLoadingAi ? null : m.score;
+              const isUnsupported = effectiveScore === null;
+              const widthPct = isUnsupported ? 0 : Math.min(100, Math.max(0, Number(effectiveScore) || 0));
+              const scoreDisplay = isLoadingAi
+                ? '<span class="material-symbols-outlined text-[15px] text-blue-600 animate-spin" title="Analyzing...">progress_activity</span>'
+                : (isErrorAi && isUnsupported
+                    ? '<span class="text-[11px] font-semibold text-amber-600" title="Unavailable">!</span>'
+                    : (isUnsupported ? '—' : effectiveScore));
               return `
-                <a href="/intelligence/analysis/${m.key}?from=/intelligence/dashboard" class="py-2.5 px-1 sm:px-2 sm:-mx-2 rounded-xl flex items-center justify-between gap-2 sm:gap-2.5 hover:bg-slate-50 transition-colors no-underline group cursor-pointer">
+                <a href="/intelligence/analysis/${m.key}?from=/intelligence/dashboard" class="py-2.5 px-1 sm:px-2 sm:-mx-2 rounded-xl flex items-center justify-between gap-2 sm:gap-2.5 hover:bg-slate-50 transition-colors no-underline group cursor-pointer" data-dash-cat-row="${m.key}">
                   <div class="flex items-center gap-2 w-32 sm:w-40 shrink-0">
                     <span class="material-symbols-outlined text-[17px] text-slate-400 group-hover:text-blue-600 transition-colors">${m.icon}</span>
                     <span class="text-xs sm:text-sm font-medium text-slate-700 group-hover:text-slate-900 transition-colors truncate">${m.name}</span>
@@ -233,10 +245,10 @@ export function renderIntelligenceDashboardScreen() {
                   </div>
                   <div class="hidden sm:flex shrink-0">${formatVectorBadge(m.status)}</div>
                   <div class="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">
-                    <div class="h-full ${isUnsupported ? 'bg-slate-200' : 'bg-blue-600'} rounded-full" style="width: ${widthPct}%;"></div>
+                    <div class="h-full ${isUnsupported ? 'bg-slate-200' : 'bg-blue-600'} rounded-full transition-all duration-300" style="width: ${widthPct}%;" data-dash-cat-bar="${m.key}"></div>
                   </div>
-                  <span class="text-xs sm:text-sm font-bold ${isUnsupported ? 'text-slate-400' : 'text-slate-900'} w-8 sm:w-10 shrink-0 text-right tabular-nums">${isUnsupported ? '—' : m.score}</span>
-                  ${!isUnsupported ? `<button type="button" class="score-eye-btn w-6 h-6 rounded-md hover:bg-blue-50 text-slate-400 hover:text-blue-600 flex items-center justify-center shrink-0" data-score-key="${m.key}" data-score-name="${m.name}" data-score-val="${m.score}" title="Explain ${m.name} score" aria-label="Explain ${m.name} score"><span class="material-symbols-outlined text-[15px]">visibility</span></button>` : '<span class="w-6 shrink-0"></span>'}
+                  <span class="text-xs sm:text-sm font-bold ${isUnsupported ? 'text-slate-400' : 'text-slate-900'} w-8 sm:w-10 shrink-0 text-right tabular-nums flex items-center justify-end" data-dash-cat-score="${m.key}">${scoreDisplay}</span>
+                  ${!isUnsupported ? `<button type="button" class="score-eye-btn w-6 h-6 rounded-md hover:bg-blue-50 text-slate-400 hover:text-blue-600 flex items-center justify-center shrink-0" data-score-key="${m.key}" data-score-name="${m.name}" data-score-val="${effectiveScore}" title="Explain ${m.name} score" aria-label="Explain ${m.name} score"><span class="material-symbols-outlined text-[15px]">visibility</span></button>` : '<span class="w-6 shrink-0"></span>'}
                 </a>
               `;
             }).join('')}
@@ -321,6 +333,36 @@ export function attachIntelligenceDashboardEvents(navigate) {
   } else if (scriptId) {
     // Sync server/local analysis cache cleanly in background
     api.getIntelligenceAnalysis(scriptId).catch(() => {});
+  }
+
+  // Listen for live automatic AI module completion events and update rows immediately without blocking
+  if (scriptId && typeof window !== 'undefined') {
+    const expectedScriptId = scriptId;
+    const onAiStatus = (ev) => {
+      const detail = ev?.detail;
+      if (!detail || detail.scriptId !== expectedScriptId) return;
+      if (store.state.selectedScriptId && store.state.selectedScriptId !== expectedScriptId) return;
+      const rowBar = document.querySelector(`[data-dash-cat-bar="${detail.moduleKey}"]`);
+      const rowScore = document.querySelector(`[data-dash-cat-score="${detail.moduleKey}"]`);
+      if (!rowBar || !rowScore) return;
+      if (detail.status === 'loading') {
+        rowBar.style.width = '0%';
+        rowBar.className = 'h-full bg-slate-200 rounded-full transition-all duration-300';
+        rowScore.innerHTML = '<span class="material-symbols-outlined text-[15px] text-blue-600 animate-spin" title="Analyzing...">progress_activity</span>';
+      } else if (detail.status === 'ready' && typeof detail.result?.score === 'number') {
+        const s = Math.max(0, Math.min(100, Math.round(detail.result.score)));
+        rowBar.style.width = `${s}%`;
+        rowBar.className = 'h-full bg-blue-600 rounded-full transition-all duration-300';
+        rowScore.className = 'text-xs sm:text-sm font-bold text-slate-900 w-8 sm:w-10 shrink-0 text-right tabular-nums flex items-center justify-end';
+        rowScore.textContent = String(s);
+      } else if (detail.status === 'error' || detail.status === 'consent_required') {
+        rowBar.style.width = '0%';
+        rowBar.className = 'h-full bg-slate-200 rounded-full transition-all duration-300';
+        rowScore.innerHTML = '<span class="text-[11px] font-semibold text-amber-600" title="Unavailable">!</span>';
+      }
+    };
+    window.addEventListener('scriptora:ai-module-status', onAiStatus);
+    window.scriptoraRouter?.registerCleanup?.(() => window.removeEventListener('scriptora:ai-module-status', onAiStatus));
   }
 
   // Hydrate lightweight durable AI cache summary (cross-browser scores; zero AI generation).
