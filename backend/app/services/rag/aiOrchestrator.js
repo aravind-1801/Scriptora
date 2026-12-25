@@ -1594,11 +1594,15 @@ export async function generateModuleInsight({
   if (missingCorrectable.length > 0 && consentGranted) {
     const FALLBACK_CONCURRENCY = 2;
     const runFallbackForItem = async (item, itemIdx) => {
-      const refEv = resolvedEvidence[itemIdx] || resolvedEvidence[0] || null;
+      // Never blindly grab resolvedEvidence[itemIdx] for unrelated limitations; prefer limitation's own canonical refs
       const ownSceneId = Array.isArray(item.scene_ids) && item.scene_ids[0] ? String(item.scene_ids[0]) : null;
       const ownSceneNum = Array.isArray(item.scene_numbers) && item.scene_numbers[0] != null ? Number(item.scene_numbers[0]) : null;
       const ownBlockId = Array.isArray(item.block_ids) && item.block_ids[0] ? String(item.block_ids[0]) : null;
       const ownQuote = Array.isArray(item.source_quotes) && item.source_quotes[0] ? String(item.source_quotes[0]).trim() : '';
+
+      const refEv = ownSceneId
+        ? (resolvedEvidence.find(e => e?.scene_id === ownSceneId) || null)
+        : (resolvedEvidence.length === 1 ? resolvedEvidence[0] : (resolvedEvidence[itemIdx] || resolvedEvidence[0] || null));
 
       const targetSceneId = ownSceneId || refEv?.scene_id || null;
       const targetSceneNumber = ownSceneNum ?? (refEv?.scene_number ?? null);

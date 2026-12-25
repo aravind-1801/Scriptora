@@ -8,8 +8,8 @@ import { resolveScreenplaySync, resolveAnalysisSync } from '../utils/intelligenc
 import { sendAiChatMessage, getCanonicalAuthToken } from '../services/aiChatClient.js';
 import { ensureUnifiedAiConsent } from '../services/intelligenceRagClient.js';
 import { isLocalMode } from '../services/dataMode.js';
-import { readCachedAiScore as readPersistentAiScore, readServerAiSummary, hydrateServerAiCacheSummary, getActiveOwnerScope } from '../utils/aiInsightCache.js';
-import { getAutoAiModuleStatus, retrySingleAutoAiModule } from '../utils/autoAiAnalysisRunner.js';
+import { readCachedAiInsight as readPersistentAiInsight, readServerAiSummary, hydrateServerAiCacheSummary, getActiveOwnerScope } from '../utils/aiInsightCache.js';
+import { ALL_AI_AUDIT_MODULES, getAutoAiModuleStatus, isModuleComplete, startAutoAiModuleAnalysis, retrySingleAutoAiModule } from '../utils/autoAiAnalysisRunner.js';
 
 function formatVectorBadge(statusObj) {
   if (!statusObj || statusObj.supported === false) {
@@ -66,11 +66,15 @@ export function renderIntelligenceDashboardScreen() {
   const ownerId = getActiveOwnerScope(store);
   const readCachedAiScore = (moduleKey) => {
     const clientRevHash = analysis?.contentSha256 || 'default';
+    const localRec = readPersistentAiInsight({ ownerId, scriptId, moduleKey, clientRevisionHash: clientRevHash });
+    if (localRec && isModuleComplete(moduleKey, localRec) && typeof localRec.score === 'number' && Number.isFinite(localRec.score)) {
+      return Math.round(localRec.score);
+    }
     const srv = readServerAiSummary({ ownerId, scriptId, clientRevisionHash: clientRevHash });
     if (srv && srv[moduleKey] && typeof srv[moduleKey].score === 'number' && Number.isFinite(srv[moduleKey].score)) {
       return Math.round(srv[moduleKey].score);
     }
-    return readPersistentAiScore({ ownerId, scriptId, moduleKey, clientRevisionHash: clientRevHash });
+    return null;
   };
 
   const categories = [
@@ -214,7 +218,7 @@ export function renderIntelligenceDashboardScreen() {
               </div>
               <p id="dash-overall-summary" class="text-xs text-slate-500 mt-1 leading-relaxed">
                 ${hasContent
-                  ? `Deterministic Structural Coverage Index: Scene depth (${summary.totalScenes || 0}/12), Word depth (${summary.totalWords || 0}/1500), P2 Formatting (${scores.formatting ?? 0}%), Continuity (${scores.continuity ?? 0}%). ${dn.DAY || 0} Day · ${dn.NIGHT || 0} Night scenes.`
+                  ? `Deterministic Structural Coverage Index: Scene depth (${summary.scenesCount ?? metrics.totalScenes ?? 0}/12), Word depth (${summary.wordCount ?? metrics.totalWords ?? 0}/1500), P2 Formatting (${scores.formatting ?? 0}%), Continuity (${scores.continuity ?? 0}%). ${dn.DAY || 0} Day · ${dn.NIGHT || 0} Night scenes.`
                   : 'Author or expand screenplay scenes in the Editor to compute real screenplay telemetry (no fabricated baseline scores).'}
               </p>
             </div>
@@ -238,14 +242,14 @@ export function renderIntelligenceDashboardScreen() {
                 ? Math.round(liveState.result.score)
                 : null;
               const isPartialCov = !isContinuityComplete && covStatus === 'PARTIALLY_EVALUATED' && (cov?.coverage_percentage ?? 100) < 100;
-              const isUnscoredCov = !isContinuityComplete && (covStatus === 'NOT_EVALUATED' || covStatus === 'INSUFFICIENT_EVIDENCE');
+              const isUnscoredCov = !isContinuityComplete && (isPartialCov || covStatus === 'NOT_EVALUATED' || covStatus === 'INSUFFICIENT_EVIDENCE');
               const effectiveScore = isLoadingAi ? null : (isContinuityComplete ? aiContScore : (isUnscoredCov ? null : m.score));
               const isUnsupported = effectiveScore === null;
               const widthPct = isUnsupported ? 0 : Math.min(100, Math.max(0, Number(effectiveScore) || 0));
               const scoreDisplay = isLoadingAi
                 ? '<span class="material-symbols-outlined text-[15px] text-blue-600 animate-spin" title="Analyzing...">progress_activity</span>'
                 : (isErrorAi && isUnsupported
-                    ? '<span class="text-[11px] font-semibold text-amber-600" title="Unavailable">!</span>'
+                    ? '<span class="text-[11px] font-semibold text-amber-600" title="Retry required">!</span>'
                     : (isUnsupported ? '—' : effectiveScore));
               return `
                 <a href="/intelligence/analysis/${m.key}?from=/intelligence/dashboard" class="py-2.5 px-1 sm:px-2 sm:-mx-2 rounded-xl flex items-center justify-between gap-2 sm:gap-2.5 hover:bg-slate-50 transition-colors no-underline group cursor-pointer" data-dash-cat-row="${m.key}">
@@ -253,7 +257,7 @@ export function renderIntelligenceDashboardScreen() {
                     <span class="material-symbols-outlined text-[17px] text-slate-400 group-hover:text-blue-600 transition-colors">${m.icon}</span>
                     <div class="min-w-0 flex flex-col">
                       <span class="text-xs sm:text-sm font-medium text-slate-700 group-hover:text-slate-900 transition-colors truncate">${m.name}</span>
-                      ${isLoadingAudit ? '<span class="text-[10px] font-medium text-blue-600 leading-tight">AI audit running…</span>' : (isContinuityComplete || isDialogueComplete ? '<span class="text-[10px] text-emerald-600 leading-tight">AI audit complete · 100%</span>' : (isPartialCov ? `<span class="text-[10px] font-medium text-amber-600 leading-tight">Partial · ${cov.coverage_percentage}%</span>` : (covStatus === 'NOT_EVALUATED' ? '<span class="text-[10px] text-slate-400 leading-tight">Not evaluated</span>' : (covStatus === 'INSUFFICIENT_EVIDENCE' ? '<span class="text-[10px] text-slate-400 leading-tight">Insufficient evidence</span>' : ''))))}
+                      <span class="text-[10px] leading-tight" data-dash-cat-subtitle="${m.key}">${isLoadingAi || isLoadingAudit ? '<span class="font-medium text-blue-600">Analyzing…</span>' : (isErrorAi && m.isAiModule ? '<span class="font-medium text-amber-600">Retry required</span>' : (isContinuityComplete || isDialogueComplete ? '<span class="text-emerald-600">Complete · 100%</span>' : (m.isAiModule && isUnsupported && hasContent ? '<span class="text-slate-400">Not started</span>' : (isPartialCov ? `<span class="font-medium text-amber-600">Partial · ${cov.coverage_percentage}%</span>` : (covStatus === 'NOT_EVALUATED' ? '<span class="text-slate-400">Not evaluated</span>' : (covStatus === 'INSUFFICIENT_EVIDENCE' ? '<span class="text-slate-400">Insufficient evidence</span>' : ''))))))}</span>
                     </div>
                   </div>
                   <div class="hidden sm:flex shrink-0">${formatVectorBadge(m.status)}</div>
@@ -359,29 +363,59 @@ export function attachIntelligenceDashboardEvents(navigate) {
       if (store.state.selectedScriptId && store.state.selectedScriptId !== expectedScriptId) return;
       const rowBar = document.querySelector(`[data-dash-cat-bar="${detail.moduleKey}"]`);
       const rowScore = document.querySelector(`[data-dash-cat-score="${detail.moduleKey}"]`);
+      const rowSub = document.querySelector(`[data-dash-cat-subtitle="${detail.moduleKey}"]`);
+      const isAiThree = ['emotion', 'theme', 'cinema'].includes(detail.moduleKey);
       if (!rowBar || !rowScore) return;
       if (detail.status === 'loading') {
-        rowBar.style.width = '0%';
-        rowBar.className = 'h-full bg-slate-200 rounded-full transition-all duration-300';
-        rowScore.innerHTML = '<span class="material-symbols-outlined text-[15px] text-blue-600 animate-spin" title="Analyzing...">progress_activity</span>';
-      } else if (detail.status === 'ready' && typeof detail.result?.score === 'number') {
-        const s = Math.max(0, Math.min(100, Math.round(detail.result.score)));
-        rowBar.style.width = `${s}%`;
-        rowBar.className = 'h-full bg-blue-600 rounded-full transition-all duration-300';
-        rowScore.className = 'text-xs sm:text-sm font-bold text-slate-900 w-8 sm:w-10 shrink-0 text-right tabular-nums flex items-center justify-end';
-        rowScore.textContent = String(s);
+        if (isAiThree) {
+          rowBar.style.width = '0%';
+          rowBar.className = 'h-full bg-slate-200 rounded-full transition-all duration-300';
+          rowScore.innerHTML = '<span class="material-symbols-outlined text-[15px] text-blue-600 animate-spin" title="Analyzing...">progress_activity</span>';
+        }
+        if (rowSub) rowSub.innerHTML = '<span class="font-medium text-blue-600">Analyzing…</span>';
+      } else if (detail.status === 'ready') {
+        if (typeof detail.result?.score === 'number' && Number.isFinite(detail.result.score)) {
+          const s = Math.max(0, Math.min(100, Math.round(detail.result.score)));
+          rowBar.style.width = `${s}%`;
+          rowBar.className = 'h-full bg-blue-600 rounded-full transition-all duration-300';
+          rowScore.className = 'text-xs sm:text-sm font-bold text-slate-900 w-8 sm:w-10 shrink-0 text-right tabular-nums flex items-center justify-end';
+          rowScore.textContent = String(s);
+        }
+        if (rowSub) rowSub.innerHTML = '<span class="text-emerald-600">Complete · 100%</span>';
         const retryBtn = document.querySelector(`[data-retry-ai-module="${detail.moduleKey}"]`);
         if (retryBtn) retryBtn.remove();
       } else if (detail.status === 'error' || detail.status === 'consent_required') {
-        rowBar.style.width = '0%';
-        rowBar.className = 'h-full bg-slate-200 rounded-full transition-all duration-300';
-        rowScore.innerHTML = '<span class="text-[11px] font-semibold text-amber-600" title="Unavailable">!</span>';
+        if (isAiThree) {
+          rowBar.style.width = '0%';
+          rowBar.className = 'h-full bg-slate-200 rounded-full transition-all duration-300';
+          rowScore.innerHTML = '<span class="text-[11px] font-semibold text-amber-600" title="Retry required">!</span>';
+        }
+        if (rowSub) rowSub.innerHTML = '<span class="font-medium text-amber-600">Retry required</span>';
         const retryBtn = document.querySelector(`[data-retry-ai-module="${detail.moduleKey}"]`);
         if (retryBtn) retryBtn.disabled = false;
       }
     };
     window.addEventListener('scriptora:ai-module-status', onAiStatus);
     window.scriptoraRouter?.registerCleanup?.(() => window.removeEventListener('scriptora:ai-module-status', onAiStatus));
+
+    // Automatically bootstrap or resume any missing/incomplete AI audits on dashboard mount or reload
+    // (Listener is registered FIRST above; runner skips complete/in-flight modules automatically!)
+    if (!isLocalMode()) {
+      const spBoot = resolveScreenplaySync(scriptId);
+      const scrBoot = store.state.scripts?.find(s => s.id === scriptId) || null;
+      const anBoot = spBoot ? resolveAnalysisSync(scrBoot, spBoot) : null;
+      const revBoot = anBoot?.contentSha256 || null;
+      if (spBoot && revBoot && revBoot !== 'default' && (anBoot?.summary?.wordCount || 0) > 0) {
+        startAutoAiModuleAnalysis({
+          store,
+          scriptId,
+          script: scrBoot,
+          clientRevisionHash: revBoot,
+          modules: ALL_AI_AUDIT_MODULES,
+          token: getCanonicalAuthToken(),
+        }).catch(() => {});
+      }
+    }
 
     // Bind single-module Retry buttons (retries ONLY the failed module)
     document.querySelectorAll('.btn-retry-ai-module').forEach(btn => {

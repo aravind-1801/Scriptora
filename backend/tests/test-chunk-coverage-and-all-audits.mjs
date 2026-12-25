@@ -375,8 +375,8 @@ await test('8. Synthesis failure prevents COMPLETED status in generateModuleInsi
 await test('9. Dashboard integrates AI audit loading and completion states and uses AI Continuity score', () => {
   const dashSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceDashboard.js'), 'utf8');
   assert.ok(dashSrc.includes("m.key === 'dialogue' || m.key === 'continuity'"));
-  assert.ok(dashSrc.includes('AI audit running…'));
-  assert.ok(dashSrc.includes('AI audit complete · 100%'));
+  assert.ok(dashSrc.includes('Analyzing…'));
+  assert.ok(dashSrc.includes('Complete · 100%'));
   assert.ok(dashSrc.includes('isContinuityComplete ? aiContScore'));
 });
 
@@ -482,6 +482,37 @@ await test('11. Failed-chunk retry resumes from checkpoint without re-calling al
   const split = buildBoundedSceneChunks(spanScene, { maxChars: 1500, overlapChars: 100 });
   assert.deepEqual(split[0].block_ids, ['blk_a'], 'First subchunk must contain ONLY blk_a');
   assert.deepEqual(split[split.length - 1].block_ids, ['blk_b'], 'Last subchunk must contain ONLY blk_b');
+});
+
+await test('12. Dashboard telemetry, partial score suppression, AI bootstrap, sync production status, and 5-module cache gates', () => {
+  const dashSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceDashboard.js'), 'utf8');
+  const clientSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/utils/intelligenceClient.js'), 'utf8');
+  const indSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');
+
+  // 1. Summary depth uses scenesCount / wordCount (not undefined summary.totalScenes / summary.totalWords)
+  assert.ok(dashSrc.includes('summary.scenesCount'), 'Dashboard must read summary.scenesCount');
+  assert.ok(dashSrc.includes('summary.wordCount'), 'Dashboard must read summary.wordCount');
+  assert.ok(!dashSrc.includes('summary.totalScenes'), 'Dashboard must NOT read undefined summary.totalScenes');
+  assert.ok(!dashSrc.includes('summary.totalWords'), 'Dashboard must NOT read undefined summary.totalWords');
+
+  // 2. Partial coverage suppresses unqualified score on Dashboard
+  assert.ok(dashSrc.includes('isPartialCov || covStatus === \'NOT_EVALUATED\''), 'Partial coverage must suppress unqualified score');
+
+  // 3. Dashboard bootstraps/resumes all 5 AI audits AFTER registering status listener
+  const listenerIdx = dashSrc.indexOf("addEventListener('scriptora:ai-module-status', onAiStatus)");
+  const bootIdx = dashSrc.indexOf('startAutoAiModuleAnalysis({');
+  assert.ok(listenerIdx > 0 && bootIdx > listenerIdx, 'Dashboard must register status listener before calling startAutoAiModuleAnalysis');
+  assert.ok(dashSrc.includes('modules: ALL_AI_AUDIT_MODULES'), 'Dashboard bootstrap must pass ALL_AI_AUDIT_MODULES');
+
+  // 4. Sync resolveAnalysisSync marks productionExtraction.status explicitly
+  assert.ok(clientSrc.includes("status: 'completed'"), 'resolveAnalysisSync must set productionExtraction status completed on success');
+  assert.ok(clientSrc.includes("status: 'failed'"), 'resolveAnalysisSync must set productionExtraction status failed on exception');
+
+  // 5. All 5 individual analysis cache reads validate isModuleComplete()
+  assert.ok(indSrc.includes('isModuleComplete(expectedType, rawCached)'), 'Emotion/Theme/Cinema cache read must be gated by isModuleComplete');
+  assert.ok(indSrc.includes("isModuleComplete('dialogue', rawCachedDlg)"), 'Dialogue cache read must be gated by isModuleComplete');
+  assert.ok(indSrc.includes("isModuleComplete('dialogue', rawCachedFromRunner)"), 'Dialogue runner cache read must be gated by isModuleComplete');
+  assert.ok(indSrc.includes("isModuleComplete('continuity', rawCachedCont)"), 'Continuity cache read must be gated by isModuleComplete');
 });
 
 console.log(`\nALL ${passed} CHUNK COVERAGE & ALL-5-AUDITS TESTS PASSED.`);

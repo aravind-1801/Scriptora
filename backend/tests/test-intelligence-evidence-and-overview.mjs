@@ -180,7 +180,7 @@ await test('B.overview: dashboard binds Character Presence, Segment Balance, cur
   const dash = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceDashboard.js'), 'utf8');
   assert(dash.includes('scores.characterArc ?? null'), 'Character Presence must read scores.characterArc');
   assert(dash.includes('scores.storyStructure ?? null'), 'Segment Balance must read scores.storyStructure');
-  assert(dash.includes('readPersistentAiScore('), 'Must read scores from shared persistent aiInsightCache');
+  assert(dash.includes('readPersistentAiInsight('), 'Must read scores from shared persistent aiInsightCache');
   const cacheSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/utils/aiInsightCache.js'), 'utf8');
   assert(cacheSrc.includes('parsed.available !== true'), 'Must reject unavailable cache entries');
   assert(cacheSrc.includes('num < 0 || num > 100'), 'Must reject out-of-range AI scores');

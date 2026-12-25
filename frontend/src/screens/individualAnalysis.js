@@ -14,7 +14,7 @@ import { sendAiChatMessage } from '../services/aiChatClient.js';
 import { ensureUnifiedAiConsent, getAccountAiConsent, revokeAccountAiConsent, getRagConsent, revokeRagConsent } from '../services/intelligenceRagClient.js';
 import { computeImportToolbarState } from '../utils/importToolbarState.js';
 import { readCachedAiInsight, writeCachedAiInsight, readCachedSolution, writeCachedSolution, getActiveOwnerScope } from '../utils/aiInsightCache.js';
-import { getAutoAiModuleStatus } from '../utils/autoAiAnalysisRunner.js';
+import { getAutoAiModuleStatus, isModuleComplete } from '../utils/autoAiAnalysisRunner.js';
 import { getProductionCategoryStyle, formatSceneListLabel, formatSceneCountLabel } from '../utils/productionCategoryStyles.js';
 import { attachFormattingChecklistNavigation } from '../utils/formattingChecklistNav.js';
 export { computeImportToolbarState };
@@ -1817,8 +1817,9 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
       return true;
     };
 
-    // Always read persistent revision-keyed cache (client_revision_hash — NEVER compared against backend SHA-256!)
-    const cached = readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: expectedType, clientRevisionHash: clientRevHash });
+    // Always read persistent revision-keyed cache and strictly validate completion before trusting
+    const rawCached = readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: expectedType, clientRevisionHash: clientRevHash });
+    const cached = rawCached && isModuleComplete(expectedType, rawCached) ? rawCached : null;
     const liveAutoStatus = getAutoAiModuleStatus({ ownerId, scriptId: expectedScriptId, clientRevisionHash: clientRevHash, moduleKey: expectedType });
 
     if (cached) {
@@ -1959,12 +1960,14 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
       return [...aiCards, ...det];
     };
 
-    const cachedDlg = readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: 'dialogue_audit', clientRevisionHash: clientRevHash });
+    const rawCachedDlg = readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: 'dialogue_audit', clientRevisionHash: clientRevHash });
+    const cachedDlg = rawCachedDlg && isModuleComplete('dialogue', rawCachedDlg) ? rawCachedDlg : null;
     if (cachedDlg) {
       const detOnly = buildVectorFindings('dialogue', analysis, extractionNow, currentSceneData, currentCharData);
       renderFindingsList(mergeDialogueFindings(detOnly, cachedDlg));
     } else {
-      const cachedFromRunner = readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: 'dialogue', clientRevisionHash: clientRevHash });
+      const rawCachedFromRunner = readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: 'dialogue', clientRevisionHash: clientRevHash });
+      const cachedFromRunner = rawCachedFromRunner && isModuleComplete('dialogue', rawCachedFromRunner) ? rawCachedFromRunner : null;
       if (cachedFromRunner) {
         const detOnly = buildVectorFindings('dialogue', analysis, extractionNow, currentSceneData, currentCharData);
         renderFindingsList(mergeDialogueFindings(detOnly, cachedFromRunner));
@@ -2051,8 +2054,9 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
       return merged;
     };
 
-    const cachedCont = readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: 'continuity', clientRevisionHash: clientRevHash })
+    const rawCachedCont = readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: 'continuity', clientRevisionHash: clientRevHash })
       || readCachedAiInsight({ ownerId, scriptId: expectedScriptId, moduleKey: 'continuity_audit', clientRevisionHash: clientRevHash });
+    const cachedCont = rawCachedCont && isModuleComplete('continuity', rawCachedCont) ? rawCachedCont : null;
     if (cachedCont) {
       const detOnly = buildVectorFindings('continuity', analysis, extractionNow, currentSceneData, currentCharData);
       renderFindingsList(mergeContinuityFindings(detOnly, cachedCont));
