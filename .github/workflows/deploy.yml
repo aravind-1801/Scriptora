@@ -67,6 +67,12 @@ jobs:
       - name: Run narrative-aware and evaluation coverage tests
         run: node backend/tests/test-narrative-aware-and-coverage.mjs
 
+      - name: Run backend isolation and deterministic intelligence tests
+        run: |
+          node backend/tests/test-two-account-isolation.js
+          node backend/tests/test-clean-slate-fresh-user.js
+          node backend/tests/test-phase5-2-deterministic-intelligence.mjs
+
       - name: Verify build output
         run: |
           test -f frontend/dist/index.html

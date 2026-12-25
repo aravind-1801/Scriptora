@@ -1030,23 +1030,33 @@ export async function generateModuleInsight({
     };
   }
 
-  // Validate component scores in backend code and compute final weighted average.
+  // Validate component scores strictly in backend code (NEVER coerce null, undefined, '', booleans, or non-numeric strings into 0).
   const rawComp = llmRes.parsed?.component_scores && typeof llmRes.parsed.component_scores === 'object'
     ? llmRes.parsed.component_scores
     : {};
   const validatedBreakdown = {};
   const validNums = [];
   for (const f of fields) {
-    const v = Number(rawComp[f]);
-    if (Number.isFinite(v) && v >= 0 && v <= 100) {
-      const rounded = Math.round(v);
-      validatedBreakdown[f] = rounded;
-      validNums.push(rounded);
-    }
+    const rawVal = rawComp[f];
+    if (rawVal === null || rawVal === undefined || typeof rawVal === 'boolean' || typeof rawVal === 'object') continue;
+    if (typeof rawVal === 'string' && rawVal.trim() === '') continue;
+    const v = Number(rawVal);
+    if (!Number.isFinite(v) || v < 0 || v > 100) continue;
+    const rounded = Math.round(v);
+    validatedBreakdown[f] = rounded;
+    validNums.push(rounded);
   }
   const computedScore = validNums.length > 0
     ? Math.round(validNums.reduce((a, b) => a + b, 0) / validNums.length)
     : null;
+  const scoreCoverage = {
+    evaluated_components: validNums.length,
+    total_components: fields.length,
+    coverage_percentage: fields.length > 0 ? Math.round((validNums.length / fields.length) * 100) : 0,
+    evaluation_status: validNums.length === 0
+      ? 'INSUFFICIENT_EVIDENCE'
+      : (validNums.length === fields.length ? 'FULLY_EVALUATED' : 'PARTIALLY_EVALUATED'),
+  };
 
   const canonical = ragRes?.canonical || chunkScreenplay(screenplay, { scriptId, ownerId: userId });
   const validated = validateRagResponse(llmRes.parsed, canonical);
@@ -1519,6 +1529,7 @@ export async function generateModuleInsight({
     module: key,
     score: computedScore,
     score_breakdown: validatedBreakdown,
+    score_coverage: scoreCoverage,
     content_sha256: canonical.content_sha256 || null,
     canonical_content_sha256: canonical.content_sha256 || null,
     analysis_type: 'llm_assisted_interpretation',

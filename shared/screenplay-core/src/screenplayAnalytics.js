@@ -1159,20 +1159,46 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     ? 'NOT_EVALUATED'
     : (fmtEvaluated === fmtTotalApplicable ? 'FULLY_EVALUATED' : 'PARTIALLY_EVALUATED');
 
-  const contDims = ['character', 'location', 'time', 'story_action'];
-  const contEvaluated = totalScenes >= 2 ? contDims.length : (totalScenes === 1 ? 2 : 0);
-  const contCovPct = Math.round((contEvaluated / contDims.length) * 100);
+  // Continuity coverage computed independently per dimension — NEVER assume 2 scenes = all 4 evaluated.
+  const charContEvaluated = characterStats.size >= 2;
+  const locContEvaluated = (standardHeadings + nonStandardHeadings) >= 1;
+  const scenesWithLocAndTod = sceneWordCounts.filter(s => s.location && s.location !== 'UNSPECIFIED' && s.todBucket && s.todBucket !== 'UNSPECIFIED').length;
+  const timeContEvaluated = totalScenes >= 2 && scenesWithLocAndTod >= 2;
+  const storyActionContEvaluated = false; // No deterministic story/action continuity detector executed here
+
+  const contDimensions = {
+    character: charContEvaluated ? 'EVALUATED' : 'NOT_EVALUATED',
+    location: locContEvaluated ? 'EVALUATED' : 'NOT_EVALUATED',
+    time: timeContEvaluated ? 'EVALUATED' : 'NOT_EVALUATED',
+    story_action: storyActionContEvaluated ? 'EVALUATED' : 'NOT_EVALUATED',
+  };
+  const contTotal = 4;
+  const contEvaluated = [charContEvaluated, locContEvaluated, timeContEvaluated, storyActionContEvaluated].filter(Boolean).length;
+  const contCovPct = Math.round((contEvaluated / contTotal) * 100);
   const contEvalStatus = totalScenes === 0
     ? 'NOT_EVALUATED'
-    : (totalScenes < 2 ? 'INSUFFICIENT_EVIDENCE' : 'FULLY_EVALUATED');
+    : (contEvaluated === 0
+        ? 'INSUFFICIENT_EVIDENCE'
+        : (contEvaluated === contTotal ? 'FULLY_EVALUATED' : 'PARTIALLY_EVALUATED'));
 
-  const prodExtractionDone = productionExtraction !== null && productionExtraction !== undefined;
-  const prodEvaluated = totalScenes === 0 ? 0 : (prodExtractionDone ? 2 : 1);
-  const prodTotal = 2; // 1) heading/location clarity, 2) full production element extraction
+  // Explicit production extraction completion status (non-null object alone is NOT sufficient!)
+  const rawProdStatus = productionExtraction && typeof productionExtraction === 'object'
+    ? String(productionExtraction.status || '').trim().toLowerCase()
+    : '';
+  const prodItemsFound = Array.isArray(productionExtraction?.items) ? productionExtraction.items.length : null;
+  const prodStatusNormalized = rawProdStatus === 'completed' || rawProdStatus === 'complete' || rawProdStatus === 'success'
+    ? 'completed'
+    : (rawProdStatus === 'partial'
+        ? 'partial'
+        : (rawProdStatus === 'failed' || rawProdStatus === 'error' ? 'failed' : 'not_run'));
+  const prodExtractionCompleted = prodStatusNormalized === 'completed';
+  const prodExtractionPartial = prodStatusNormalized === 'partial';
+  const prodEvaluated = totalScenes === 0 ? 0 : (prodExtractionCompleted ? 2 : 1);
+  const prodTotal = 2; // 1) heading/location clarity, 2) explicit completed production extraction
   const prodCovPct = totalScenes === 0 ? 0 : Math.round((prodEvaluated / prodTotal) * 100);
   const prodEvalStatus = totalScenes === 0
     ? 'NOT_EVALUATED'
-    : (prodExtractionDone ? 'FULLY_EVALUATED' : 'PARTIALLY_EVALUATED');
+    : (prodExtractionCompleted ? 'FULLY_EVALUATED' : 'PARTIALLY_EVALUATED');
 
   const makeCov = (status, evaluated, total, score) => ({
     evaluation_status: status,
@@ -1194,7 +1220,8 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       evaluation_status: contEvalStatus,
       coverage_percentage: contCovPct,
       evaluated_components: contEvaluated,
-      total_applicable_components: contDims.length,
+      total_applicable_components: contTotal,
+      dimensions: contDimensions,
       score: contEvalStatus === 'NOT_EVALUATED' || contEvalStatus === 'INSUFFICIENT_EVIDENCE' ? null : continuityIndicatorScore,
     },
     production: {
@@ -1203,7 +1230,10 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       evaluated_components: prodEvaluated,
       total_applicable_components: prodTotal,
       score: prodEvalStatus === 'NOT_EVALUATED' ? null : productionReadinessScore,
-      extraction_completed: prodExtractionDone,
+      extraction_completed: prodExtractionCompleted,
+      extraction_partial: prodExtractionPartial,
+      extraction_status: prodStatusNormalized,
+      items_found_count: prodItemsFound,
     },
     pacing: makeCov(hasMinScenesForPacing ? 'FULLY_EVALUATED' : 'INSUFFICIENT_EVIDENCE', hasMinScenesForPacing ? 3 : 0, 3, pacingTelemetryScore),
     dialogue: makeCov(hasDialogueEvidence ? 'FULLY_EVALUATED' : 'INSUFFICIENT_EVIDENCE', hasDialogueEvidence ? 3 : 0, 3, dialogueTelemetryScore),

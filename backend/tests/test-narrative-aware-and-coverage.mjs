@@ -144,7 +144,7 @@ await test('2. Emotion/Theme/Cinema inject narrative_style into prompts and reco
   });
 });
 
-await test('3. evaluationCoverage distinguishes NOT_EVALUATED, PARTIALLY_EVALUATED, INSUFFICIENT_EVIDENCE, and FULLY_EVALUATED', () => {
+await test('3. evaluationCoverage checks continuity dimensions independently and requires explicit production extraction status', () => {
   const oneScene = {
     id: 'cov-1',
     title: 'One Scene',
@@ -155,24 +155,175 @@ await test('3. evaluationCoverage distinguishes NOT_EVALUATED, PARTIALLY_EVALUAT
   };
   const out1 = analyzeScreenplayDeterministic(oneScene);
   assert.equal(out1.evaluationCoverage.formatting.evaluation_status, 'PARTIALLY_EVALUATED');
-  assert.equal(out1.evaluationCoverage.formatting.coverage_percentage, 50); // 3/6 checks (character_names, dialogue, page_layout Not checked)
-  assert.equal(out1.evaluationCoverage.continuity.evaluation_status, 'INSUFFICIENT_EVIDENCE');
-  assert.equal(out1.evaluationCoverage.continuity.score, null);
+  assert.equal(out1.evaluationCoverage.formatting.coverage_percentage, 50); // 3/6 checks
+  assert.equal(out1.evaluationCoverage.continuity.dimensions.location, 'EVALUATED');
+  assert.equal(out1.evaluationCoverage.continuity.dimensions.character, 'NOT_EVALUATED');
+  assert.equal(out1.evaluationCoverage.continuity.dimensions.time, 'NOT_EVALUATED');
+  assert.equal(out1.evaluationCoverage.continuity.dimensions.story_action, 'NOT_EVALUATED');
+  assert.equal(out1.evaluationCoverage.continuity.evaluation_status, 'PARTIALLY_EVALUATED');
+  assert.equal(out1.evaluationCoverage.continuity.coverage_percentage, 25); // 1/4
   assert.equal(out1.evaluationCoverage.production.evaluation_status, 'PARTIALLY_EVALUATED');
   assert.equal(out1.evaluationCoverage.production.extraction_completed, false);
+  assert.equal(out1.evaluationCoverage.production.extraction_status, 'not_run');
 
   const twoScene = {
     id: 'cov-2',
     title: 'Two Scenes',
     scenes: [
       oneScene.scenes[0],
-      { id: 's2', number: 2, slugline: 'EXT. STREET - NIGHT', blocks: [{ id: 'sc2', type: 'scene', content: 'EXT. STREET - NIGHT' }, { id: 'a2', type: 'action', content: 'Wet pavement.' }] },
+      {
+        id: 's2', number: 2, slugline: 'EXT. STREET - NIGHT',
+        blocks: [
+          { id: 'sc2', type: 'scene', content: 'EXT. STREET - NIGHT' },
+          { id: 'c1', type: 'character', content: 'MAYA' },
+          { id: 'd1', type: 'dialogue', content: 'Hey.' },
+          { id: 'c2', type: 'character', content: 'ARJUN' },
+          { id: 'd2', type: 'dialogue', content: 'Hi.' },
+        ],
+      },
     ],
   };
-  const out2 = analyzeScreenplayDeterministic(twoScene, { productionExtraction: { items: [] } });
-  assert.equal(out2.evaluationCoverage.continuity.evaluation_status, 'FULLY_EVALUATED');
-  assert.equal(out2.evaluationCoverage.production.evaluation_status, 'FULLY_EVALUATED');
-  assert.equal(out2.evaluationCoverage.production.coverage_percentage, 100);
+
+  // Non-null object WITHOUT explicit status must NOT claim completed!
+  const outUnmarked = analyzeScreenplayDeterministic(twoScene, { productionExtraction: { items: [] } });
+  assert.equal(outUnmarked.evaluationCoverage.production.extraction_completed, false);
+  assert.equal(outUnmarked.evaluationCoverage.production.evaluation_status, 'PARTIALLY_EVALUATED');
+  assert.equal(outUnmarked.evaluationCoverage.continuity.dimensions.story_action, 'NOT_EVALUATED');
+  assert.equal(outUnmarked.evaluationCoverage.continuity.evaluation_status, 'PARTIALLY_EVALUATED');
+  assert.equal(outUnmarked.evaluationCoverage.continuity.coverage_percentage, 75); // 3/4
+
+  // Failed extraction must NOT claim completed!
+  const outFailed = analyzeScreenplayDeterministic(twoScene, { productionExtraction: { status: 'failed', items: [] } });
+  assert.equal(outFailed.evaluationCoverage.production.extraction_completed, false);
+  assert.equal(outFailed.evaluationCoverage.production.extraction_status, 'failed');
+  assert.equal(outFailed.evaluationCoverage.production.evaluation_status, 'PARTIALLY_EVALUATED');
+
+  // Partial extraction
+  const outPartial = analyzeScreenplayDeterministic(twoScene, { productionExtraction: { status: 'partial', items: [{ id: 1 }] } });
+  assert.equal(outPartial.evaluationCoverage.production.extraction_partial, true);
+  assert.equal(outPartial.evaluationCoverage.production.evaluation_status, 'PARTIALLY_EVALUATED');
+
+  // Explicitly completed empty extraction -> FULLY_EVALUATED with items_found_count = 0
+  const outEmptyDone = analyzeScreenplayDeterministic(twoScene, { productionExtraction: { status: 'completed', items: [] } });
+  assert.equal(outEmptyDone.evaluationCoverage.production.extraction_completed, true);
+  assert.equal(outEmptyDone.evaluationCoverage.production.items_found_count, 0);
+  assert.equal(outEmptyDone.evaluationCoverage.production.evaluation_status, 'FULLY_EVALUATED');
+  assert.equal(outEmptyDone.evaluationCoverage.production.coverage_percentage, 100);
+});
+
+await test('3b. Null, empty string, boolean, and out-of-range component scores are NEVER coerced to 0', async () => {
+  await withMockEnv(async () => {
+    const sid = 'null-score-coercion';
+    db.scripts.push({ id: sid, ownerId: 'u_null', title: 'Null Score Test', encrypted: false });
+    db.screenplays[sid] = {
+      id: sid,
+      title: 'Null Score Test',
+      scenes: [{
+        id: 'sc_1', number: 1, slugline: 'INT. ROOM - DAY',
+        blocks: [{ id: 'b1', type: 'action', content: 'Quiet room with soft morning light.' }],
+      }],
+    };
+    const mockFetch = async () => ({
+      ok: true, status: 200,
+      json: async () => ({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              answer: 'Restrained emotional tone.',
+              answer_type: 'interpretation',
+              evidence: [{ scene_id: 'sc_1', scene_number: 1, block_ids: ['b1'], quote: 'Quiet room with soft morning light.', reason: 'Atmosphere.' }],
+              limitations: [],
+              solutions: [],
+              component_scores: {
+                range: 80,
+                progression: null,
+                contrast: '',
+                tension_release: false,
+                transitions: 150,
+              },
+            }),
+          },
+        }],
+      }),
+    });
+    try {
+      const res = await generateModuleInsight({
+        scriptId: sid, userId: 'u_null', moduleKey: 'emotion', consentGranted: true, bypassCache: true, fetchImpl: mockFetch,
+      });
+      assert.equal(res.score, 80, 'Only valid component score (80) should enter average — null/empty/boolean/out-of-range must NOT become 0');
+      assert.deepEqual(res.score_breakdown, { range: 80 });
+      assert.equal(res.score_coverage.evaluated_components, 1);
+      assert.equal(res.score_coverage.total_components, 5);
+      assert.equal(res.score_coverage.evaluation_status, 'PARTIALLY_EVALUATED');
+    } finally {
+      db.scripts = db.scripts.filter(s => s.id !== sid);
+      delete db.screenplays[sid];
+    }
+  });
+});
+
+await test('3c. Emotion, Theme, and Cinema each recover missing solutions automatically and never fabricate on failure', async () => {
+  for (const mod of ['emotion', 'theme', 'cinema']) {
+    await withMockEnv(async () => {
+      const sid = `sol-rec-${mod}`;
+      db.scripts.push({ id: sid, ownerId: `u_${mod}`, title: `Sol Rec ${mod}`, encrypted: false });
+      db.screenplays[sid] = {
+        id: sid,
+        title: `Sol Rec ${mod}`,
+        scenes: [{
+          id: 'sc_1', number: 1, slugline: 'INT. STUDY - NIGHT',
+          blocks: [{ id: 'b1', type: 'action', content: 'A quiet lamp burns beside an unopened letter on the desk.' }],
+        }],
+      };
+      const mockOk = async (_url, init) => {
+        const sys = String(JSON.parse(init?.body || '{}')?.messages?.find(m => m.role === 'system')?.content || '');
+        if (sys.includes('SCRIPTORA Script Coach')) {
+          return {
+            ok: true, status: 200,
+            json: async () => ({
+              choices: [{ message: { content: JSON.stringify({ solution: `Deepen the ${mod} beat around the unopened letter in Scene 1.`, scene_id: 'sc_1', block_id: 'b1' }) } }],
+            }),
+          };
+        }
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            choices: [{
+              message: {
+                content: JSON.stringify({
+                  answer: `Grounded ${mod} note.`,
+                  evidence: [{ scene_id: 'sc_1', scene_number: 1, block_ids: ['b1'], quote: 'A quiet lamp burns beside an unopened letter on the desk.', reason: 'Anchor.' }],
+                  limitations: [`The ${mod} beat around the letter needs stronger development in Scene 1.`],
+                  solutions: [],
+                  component_scores: mod === 'emotion' ? { range: 74 } : (mod === 'theme' ? { consistency: 72 } : { atmosphere: 76 }),
+                }),
+              },
+            }],
+          }),
+        };
+      };
+      const mockFailSol = async (_url, init) => {
+        const sys = String(JSON.parse(init?.body || '{}')?.messages?.find(m => m.role === 'system')?.content || '');
+        if (sys.includes('SCRIPTORA Script Coach')) {
+          return { ok: false, status: 400, json: async () => ({ error: 'bad_request' }) };
+        }
+        return mockOk(_url, init);
+      };
+      try {
+        const resOk = await generateModuleInsight({ scriptId: sid, userId: `u_${mod}`, moduleKey: mod, consentGranted: true, bypassCache: true, fetchImpl: mockOk });
+        assert.equal(resOk.solutions.length, 1, `${mod}: must recover missing solution`);
+        assert.equal(resOk.solutions[0].limitation_id, 'lim_1');
+        assert.equal(resOk.solutions[0].scene_id, 'sc_1');
+        assert.deepEqual(resOk.solutions[0].block_ids, ['b1']);
+
+        const resFail = await generateModuleInsight({ scriptId: sid, userId: `u_${mod}_f`, moduleKey: mod, consentGranted: true, bypassCache: true, fetchImpl: mockFailSol });
+        assert.equal(resFail.solutions.length, 0, `${mod}: failed recovery must NEVER fabricate a suggestion`);
+      } finally {
+        db.scripts = db.scripts.filter(s => s.id !== sid);
+        delete db.screenplays[sid];
+      }
+    });
+  }
 });
 
 await test('4. Technical citation warning removed from writer-facing UI, dashboard shows coverage labels, and cache schema bumped to 4.0.0', () => {
