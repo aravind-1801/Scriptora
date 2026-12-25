@@ -61,6 +61,9 @@ jobs:
       - name: Run AI limitations and diagnostics tests
         run: node backend/tests/test-ai-limitations-and-diagnostics.mjs
 
+      - name: Run deep dialogue intelligence tests
+        run: node backend/tests/test-dialogue-intelligence-deep.mjs
+
       - name: Verify build output
         run: |
           test -f frontend/dist/index.html

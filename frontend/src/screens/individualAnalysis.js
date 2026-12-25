@@ -859,7 +859,10 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
       const progression = t.sceneWordCountProgression || [];
       const maxDlg = Math.max(1, ...progression.map(s => s.dialogueWords));
       const avg = m.averageDialogueLength || {};
-      const topChars = (m.characterDialogueDistribution || []).slice(0, 6);
+      const allSpeakers = (m.characterDialogueDistribution || []).filter(c => (c.dialogueWords || 0) > 0);
+      const charPatterns = adv.dialogueIntelligence?.characterPatterns || [];
+      const topPatterns = charPatterns.slice(0, 5);
+      const extraPatterns = charPatterns.slice(5);
       return `
         <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-3">
           <div class="flex items-center justify-between">
@@ -899,37 +902,66 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
               <span class="font-mono font-bold text-slate-900">${m.speakingCharacters || 0} / ${m.uniqueCharacters || 0}</span>
             </div>
           </div>
-          ${topChars.length > 0 ? `
+          ${allSpeakers.length > 0 ? `
             <div class="space-y-2 pt-2 border-t border-slate-100">
-              <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Speaker Word Share</span>
-              ${topChars.map(c => `
-                <div class="space-y-0.5 text-xs">
-                  <div class="flex justify-between">
-                    <span class="font-semibold text-slate-800">${escapeHtml(c.name)}</span>
-                    <span class="font-mono text-slate-600">${c.dialogueWords}w (${c.sharePct}%)</span>
-                  </div>
-                  <div class="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                    <div class="h-full bg-blue-600 rounded-full" style="width:${Math.min(100, c.sharePct)}%"></div>
-                  </div>
+              <div class="flex items-baseline justify-between gap-2">
+                <div>
+                  <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">Dialogue Word Share</span>
+                  <span class="text-[11px] text-slate-400">Who speaks the most in this screenplay</span>
                 </div>
-              `).join('')}
+                <span class="text-[10px] text-slate-400 shrink-0">${allSpeakers.length} speaking</span>
+              </div>
+              <div class="max-h-72 overflow-y-auto pr-1 space-y-2">
+                <div class="grid grid-cols-[24px_1fr_auto] gap-2 text-[10px] font-semibold uppercase tracking-wider text-slate-400 px-0.5">
+                  <span>#</span>
+                  <span>Character</span>
+                  <span>Words · Share</span>
+                </div>
+                ${allSpeakers.map((c, idx) => `
+                  <div class="space-y-1 text-xs">
+                    <div class="grid grid-cols-[24px_1fr_auto] items-center gap-2 px-0.5">
+                      <span class="font-mono text-[11px] text-slate-400 tabular-nums">${c.rank || idx + 1}</span>
+                      <span class="font-semibold text-slate-800 truncate">${escapeHtml(c.name)}</span>
+                      <span class="font-mono text-slate-600 tabular-nums whitespace-nowrap">${c.dialogueWords}w (${c.sharePct}%)</span>
+                    </div>
+                    <div class="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                      <div class="h-full bg-blue-600 rounded-full" style="width:${Math.min(100, c.sharePct)}%"></div>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
             </div>` : ''}
-          ${(adv.dialogueIntelligence?.characterPatterns || []).length > 0 ? `
+          ${charPatterns.length > 0 ? `
             <div class="space-y-2 pt-2 border-t border-slate-100">
               <div class="flex items-center justify-between">
                 <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Dialogue Patterns (Measured)</span>
                 <span class="text-[10px] text-slate-400">TTR &amp; Repetition</span>
               </div>
-              ${adv.dialogueIntelligence.characterPatterns.slice(0, 5).map(cp => `
+              ${topPatterns.map(cp => `
                 <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs flex flex-col gap-1">
-                  <div class="flex items-center justify-between">
-                    <strong class="text-slate-900">${escapeHtml(cp.name)}</strong>
-                    <span class="font-mono text-[11px] text-slate-600">Q: ${Math.round((cp.questionRate || 0) * 100)}% · !: ${Math.round((cp.exclamationRate || 0) * 100)}%${cp.lexicalDiversityTTR !== null ? ` · TTR: ${cp.lexicalDiversityTTR}` : ''}</span>
+                  <div class="flex items-center justify-between gap-2">
+                    <strong class="text-slate-900 truncate">${escapeHtml(cp.name)}</strong>
+                    <span class="font-mono text-[11px] text-slate-600 shrink-0">Q: ${Math.round((cp.questionRate || 0) * 100)}% · !: ${Math.round((cp.exclamationRate || 0) * 100)}%${cp.lexicalDiversityTTR !== null ? ` · TTR: ${cp.lexicalDiversityTTR}` : ''}</span>
                   </div>
                   ${cp.topRepeatedBigrams?.length ? `<div class="text-[11px] text-slate-500">Repeated: ${cp.topRepeatedBigrams.map(b => `"${escapeHtml(b.phrase)}" (${b.count}x)`).join(', ')}</div>` : ''}
                   ${cp.longestBlock?.words > 0 && activeScriptId && cp.longestBlock.sceneId ? `<a href="/editor/${encodeURIComponent(activeScriptId)}?sceneId=${encodeURIComponent(cp.longestBlock.sceneId)}" class="text-[11px] text-blue-600 hover:text-blue-700 font-medium no-underline">Longest block (${cp.longestBlock.words}w) in Scene #${cp.longestBlock.sceneNumber} →</a>` : ''}
                 </div>
               `).join('')}
+              ${extraPatterns.length > 0 ? `
+                <details class="pt-1">
+                  <summary class="text-[11px] font-semibold text-blue-600 cursor-pointer">Show ${extraPatterns.length} more speaking character${extraPatterns.length === 1 ? '' : 's'}</summary>
+                  <div class="space-y-2 mt-2">
+                    ${extraPatterns.map(cp => `
+                      <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100 text-xs flex flex-col gap-1">
+                        <div class="flex items-center justify-between gap-2">
+                          <strong class="text-slate-900 truncate">${escapeHtml(cp.name)}</strong>
+                          <span class="font-mono text-[11px] text-slate-600 shrink-0">Q: ${Math.round((cp.questionRate || 0) * 100)}% · !: ${Math.round((cp.exclamationRate || 0) * 100)}%${cp.lexicalDiversityTTR !== null ? ` · TTR: ${cp.lexicalDiversityTTR}` : ''}</span>
+                        </div>
+                        ${cp.longestBlock?.words > 0 && activeScriptId && cp.longestBlock.sceneId ? `<a href="/editor/${encodeURIComponent(activeScriptId)}?sceneId=${encodeURIComponent(cp.longestBlock.sceneId)}" class="text-[11px] text-blue-600 hover:text-blue-700 font-medium no-underline">Longest block (${cp.longestBlock.words}w) in Scene #${cp.longestBlock.sceneNumber} →</a>` : ''}
+                      </div>
+                    `).join('')}
+                  </div>
+                </details>` : ''}
               <p class="text-[10px] text-slate-400">${escapeHtml(adv.dialogueIntelligence?.limitation || '')}</p>
             </div>` : ''}
         </section>

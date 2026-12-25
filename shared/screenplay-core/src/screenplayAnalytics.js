@@ -19,6 +19,8 @@ import {
   screenplayToFountainText
 } from './screenplayParser.js';
 import { computeAdvancedIntelligence } from './advancedIntelligence.js';
+import { cleanCharacterCue as sharedCleanCharacterCue, isValidCharacterCue, normalizeCanonicalSpeakerId } from './characterCueUtils.js';
+export { isValidCharacterCue };
 
 export const SUPPORTED_PRODUCTION_CATEGORIES = Object.freeze([
   'Cast',
@@ -67,16 +69,8 @@ export function countWords(text) {
 }
 
 export function cleanCharacterCue(raw) {
-  if (!raw || typeof raw !== 'string') return '';
-  return raw
-    .replace(/\^$/, '')
-    .replace(CHAR_EXT_STRIP_RE, ' ')
-    .replace(/&(?:amp;)*nbsp;?/gi, ' ')
-    .replace(/[\u200B\u00A0]/g, ' ')
-    .replace(/[^a-zA-Z0-9\s'-]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toUpperCase();
+  if (!isValidCharacterCue(raw)) return '';
+  return sharedCleanCharacterCue(raw);
 }
 
 export function parseSluglineParts(slugline) {
@@ -399,9 +393,15 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
           activeSpeaker = cleanChar;
           if (!characterStats.has(cleanChar)) {
             characterStats.set(cleanChar, {
+              speakerId: normalizeCanonicalSpeakerId(cleanChar),
               name: cleanChar,
               dialogueBlocks: 0,
               dialogueWords: 0,
+              longestBlockWords: 0,
+              longestBlockScene: null,
+              longestBlockSceneId: null,
+              shortestBlockWords: null,
+              shortestBlockScene: null,
               scenesPresent: new Set(),
               firstScene: sceneNumber,
               lastScene: sceneNumber
@@ -411,23 +411,37 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
           st.scenesPresent.add(sceneNumber);
           st.lastScene = sceneNumber;
           sceneChars.add(cleanChar);
+        } else {
+          // Non-character cue (e.g. SUPER 30 MINUTES LATER, ON PHONE 3 30 PM) MUST NOT attribute dialogue
+          activeSpeaker = null;
         }
         totalOtherWords += w;
       } else if (bType === 'dialogue' || bType === 'dual') {
         totalDialogueBlocks++;
         sceneDialogueBlocks++;
-        totalDialogueWords += w;
-        sceneDialogueWords += w;
         if (activeSpeaker && characterStats.has(activeSpeaker)) {
+          totalDialogueWords += w;
+          sceneDialogueWords += w;
           const st = characterStats.get(activeSpeaker);
           st.dialogueBlocks++;
           st.dialogueWords += w;
+          if (w > st.longestBlockWords) {
+            st.longestBlockWords = w;
+            st.longestBlockScene = sceneNumber;
+            st.longestBlockSceneId = sceneId;
+          }
+          if (w > 0 && (st.shortestBlockWords === null || w < st.shortestBlockWords)) {
+            st.shortestBlockWords = w;
+            st.shortestBlockScene = sceneNumber;
+          }
           if (lastSpeakerInExchange !== activeSpeaker) {
             totalDialogueExchanges++;
             lastSpeakerInExchange = activeSpeaker;
           }
         } else {
-          totalDialogueExchanges++;
+          // Unattributed / overlay text excluded from spoken dialogue word-share denominator
+          totalOtherWords += w;
+          activeSpeaker = null;
         }
 
         // Actionable dialogue issue: extended speech > 35 words
@@ -711,23 +725,36 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
 
   // Character dialogue distribution & progression across quartiles
   const speakingCharCount = [...characterStats.values()].filter(c => c.dialogueBlocks > 0).length;
+  const attributedDialogueWords = [...characterStats.values()].reduce((acc, st) => acc + st.dialogueWords, 0);
   const characterDialogueDistribution = [...characterStats.values()]
     .map(st => {
-      const sharePct = totalDialogueWords > 0
-        ? Number(((st.dialogueWords / totalDialogueWords) * 100).toFixed(1))
+      const sharePct = attributedDialogueWords > 0
+        ? Number(((st.dialogueWords / attributedDialogueWords) * 100).toFixed(1))
+        : 0;
+      const avgWordsPerBlock = st.dialogueBlocks > 0
+        ? Number((st.dialogueWords / st.dialogueBlocks).toFixed(1))
         : 0;
       return {
+        speakerId: st.speakerId || normalizeCanonicalSpeakerId(st.name),
         name: st.name,
         dialogueBlocks: st.dialogueBlocks,
         dialogueWords: st.dialogueWords,
         sharePct,
+        avgWordsPerBlock,
+        longestBlock: st.longestBlockWords > 0
+          ? { words: st.longestBlockWords, sceneNumber: st.longestBlockScene, sceneId: st.longestBlockSceneId }
+          : null,
+        shortestBlock: st.shortestBlockWords !== null
+          ? { words: st.shortestBlockWords, sceneNumber: st.shortestBlockScene }
+          : null,
         sceneCount: st.scenesPresent.size,
         scenesPresent: [...st.scenesPresent].sort((a, b) => a - b),
         firstScene: st.firstScene,
         lastScene: st.lastScene
       };
     })
-    .sort((a, b) => b.dialogueWords - a.dialogueWords || b.sceneCount - a.sceneCount);
+    .sort((a, b) => b.dialogueWords - a.dialogueWords || b.sceneCount - a.sceneCount)
+    .map((entry, idx) => ({ rank: idx + 1, ...entry }));
 
   const characterPresenceProgression = characterDialogueDistribution.slice(0, 12).map(ch => {
     const qCounts = [0, 0, 0, 0];

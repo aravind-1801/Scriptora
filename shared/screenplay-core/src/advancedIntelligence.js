@@ -6,6 +6,8 @@
  * fabricates psychological, thematic, or commercial quality scores.
  */
 
+import { cleanCharacterCue, isValidCharacterCue } from './characterCueUtils.js';
+
 const STOPWORDS = new Set([
   'the', 'and', 'for', 'that', 'with', 'this', 'from', 'have', 'they', 'what',
   'when', 'where', 'which', 'will', 'would', 'there', 'their', 'about', 'into',
@@ -38,12 +40,8 @@ function levenshtein(a, b) {
 }
 
 function cleanCue(raw) {
-  return String(raw || '')
-    .trim()
-    .replace(/\s*\((?:V\.O\.|O\.S\.|O\.C\.|CONT'D|CONT’D|PRE-LAP|FILTERED|SUBTITLE)\)\s*/gi, '')
-    .replace(/\^+$/, '')
-    .trim()
-    .toUpperCase();
+  if (!isValidCharacterCue(raw)) return '';
+  return cleanCharacterCue(raw);
 }
 
 export function computeAdvancedIntelligence(screenplay, baseMetrics = {}) {
@@ -153,6 +151,8 @@ export function computeAdvancedIntelligence(screenplay, baseMetrics = {}) {
             });
           }
           charMap.get(cname).scenes.add(sNum);
+        } else {
+          activeSpeaker = null;
         }
       } else if (bType === 'dialogue' && activeSpeaker) {
         const wc = countWordsSimple(txt);
