@@ -162,11 +162,12 @@ await test('3. Deterministic coverage achieves 100% via intelligenceService (no 
     assert.equal(out.evaluationCoverage.formatting.coverage_percentage, 100);
     assert.equal(out.formatting.checks.find(c => c.id === 'page_layout')?.applicability, 'EXPORT_ONLY');
 
-    // Continuity: all 4 dimensions evaluated, clean baseline is 100 (NOT hardcoded 88!)
-    assert.equal(out.evaluationCoverage.continuity.evaluation_status, 'FULLY_EVALUATED');
-    assert.equal(out.evaluationCoverage.continuity.coverage_percentage, 100);
-    assert.equal(out.evaluationCoverage.continuity.dimensions.story_action, 'EVALUATED');
-    assert.equal(out.scores.continuity, 100, 'Clean continuity must score 100, NOT hardcoded 88');
+    // Continuity: 3 deterministic dimensions evaluated, story_action honestly requires full-screenplay AI Continuity Audit
+    assert.equal(out.evaluationCoverage.continuity.evaluation_status, 'PARTIALLY_EVALUATED');
+    assert.equal(out.evaluationCoverage.continuity.coverage_percentage, 75);
+    assert.equal(out.evaluationCoverage.continuity.dimensions.story_action, 'NOT_EVALUATED');
+    assert.equal(out.evaluationCoverage.continuity.dimension_records.story_action.method, 'ai_continuity_audit_required');
+    assert.equal(out.scores.continuity, 100, 'Clean evaluated continuity dimensions score 100, NOT hardcoded 88');
 
     // Production: intelligenceService passes completed extraction -> 100% coverage, no 88 ceiling!
     assert.equal(out.evaluationCoverage.production.evaluation_status, 'FULLY_EVALUATED');

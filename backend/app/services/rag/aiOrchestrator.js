@@ -76,8 +76,9 @@ const INTELLIGENCE_MODULES = Object.freeze([
   'production',
 ]);
 
-export function buildBoundedSceneChunks(canonicalChunks = [], { maxChars = 6000 } = {}) {
+export function buildBoundedSceneChunks(canonicalChunks = [], { maxChars = 6000, overlapChars = 250 } = {}) {
   const safeMax = Math.max(800, Number(maxChars) || 6000);
+  const safeOverlap = Math.max(0, Math.min(Math.floor(safeMax / 4), Number(overlapChars) || 250));
   const groups = [];
   let curScenes = [];
   let curChars = 0;
@@ -98,7 +99,36 @@ export function buildBoundedSceneChunks(canonicalChunks = [], { maxChars = 6000 
   };
 
   for (const sc of (Array.isArray(canonicalChunks) ? canonicalChunks : [])) {
-    const entryLen = String(sc?.text || '').length + 80;
+    const rawText = String(sc?.text || '');
+    const entryLen = rawText.length + 80;
+
+    // Split a single oversized scene into overlapping sub-chunks preserving exact offsets and IDs
+    if (rawText.length > safeMax) {
+      flush();
+      const baseIdx = groups.length + 1;
+      const scBlockIds = Array.isArray(sc.block_ids) ? sc.block_ids : [];
+      let start = 0;
+      let part = 0;
+      while (start < rawText.length) {
+        part += 1;
+        const end = Math.min(rawText.length, start + safeMax);
+        const slice = rawText.slice(start, end);
+        groups.push({
+          chunk_id: `chunk_${baseIdx}_part${part}`,
+          sub_chunk_of: sc.scene_id,
+          start_offset: start,
+          end_offset: end,
+          scene_ids: [sc.scene_id],
+          scene_numbers: [Number(sc.scene_number)],
+          block_ids: scBlockIds,
+          text: `SCENE ${sc.scene_number} PART ${part} (scene_id=${sc.scene_id}, heading="${sc.scene_heading || ''}", offset=${start}..${end}):\n${slice}`,
+        });
+        if (end >= rawText.length) break;
+        start = Math.max(start + 1, end - safeOverlap);
+      }
+      continue;
+    }
+
     if (curScenes.length > 0 && curChars + entryLen > safeMax) {
       flush();
     }
@@ -1152,36 +1182,50 @@ export async function generateModuleInsight({
       if (vals.length > 0) aggComp[f] = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
     }
 
-    // Final cross-scene synthesis pass over ALL chunk summaries
+    // Final cross-scene synthesis pass over ALL chunk summaries (REQUIRED for multi-chunk completion)
     const synthRes = await generateGroundedCompletion({
       systemPrompt,
       userPrompt: `MODULE: ${key}\nFINAL CROSS-SCENE SYNTHESIS across ALL ${boundedChunks.length} chunks (${allExpectedSceneIds.length} scenes):\n${chunkSummaries.join('\n')}`,
       consentGranted,
       fetchImpl,
     });
-    if (synthRes?.available && synthRes.parsed?.answer) {
-      llmRes = {
-        ...synthRes,
-        parsed: {
-          ...synthRes.parsed,
-          evidence: Array.isArray(synthRes.parsed.evidence) && synthRes.parsed.evidence.length > 0 ? synthRes.parsed.evidence : chunkMergedEvidence,
-          limitations: Array.isArray(synthRes.parsed.limitations) && synthRes.parsed.limitations.length > 0 ? synthRes.parsed.limitations : chunkMergedLimitations,
-          solutions: Array.isArray(synthRes.parsed.solutions) && synthRes.parsed.solutions.length > 0 ? synthRes.parsed.solutions : chunkMergedSolutions,
-          component_scores: Object.keys(aggComp).length > 0 ? aggComp : (synthRes.parsed.component_scores || {}),
-        },
-      };
-    } else if (llmRes?.parsed) {
-      llmRes = {
-        ...llmRes,
-        parsed: {
-          ...llmRes.parsed,
-          evidence: chunkMergedEvidence,
-          limitations: chunkMergedLimitations,
-          solutions: chunkMergedSolutions,
-          component_scores: Object.keys(aggComp).length > 0 ? aggComp : (llmRes.parsed.component_scores || {}),
+    if (!synthRes?.available || !synthRes.parsed?.answer) {
+      return {
+        available: false,
+        reason: 'synthesis_failed',
+        analysis_type: 'llm_assisted_interpretation',
+        ml_scoring_available: false,
+        text: 'Analysis incomplete — final synthesis failed. Retry required.',
+        processing_manifest: {
+          revision_hash: canonical.content_sha256 || null,
+          expected_chunk_ids: expectedChunkIds,
+          processed_chunk_ids: processedChunkIds,
+          failed_chunk_ids: failedChunkIds,
+          total_expected_scenes: allExpectedSceneIds.length,
+          processed_scene_ids: [...processedSceneIdSet],
+          total_applicable_blocks: allExpectedBlockIds.length,
+          processed_block_ids: [...processedBlockIdSet],
+          synthesis_completed: false,
+          coverage_percentage: Math.round((processedSceneIdSet.size / Math.max(1, allExpectedSceneIds.length)) * 100),
+          final_status: 'INCOMPLETE',
         },
       };
     }
+
+    // Merge & preserve ALL earlier valid chunk findings alongside synthesis findings (never overwrite with smaller list!)
+    const synthEv = Array.isArray(synthRes.parsed.evidence) ? synthRes.parsed.evidence : [];
+    const synthLim = Array.isArray(synthRes.parsed.limitations) ? synthRes.parsed.limitations : [];
+    const synthSol = Array.isArray(synthRes.parsed.solutions) ? synthRes.parsed.solutions : [];
+    llmRes = {
+      ...synthRes,
+      parsed: {
+        ...synthRes.parsed,
+        evidence: [...chunkMergedEvidence, ...synthEv],
+        limitations: [...chunkMergedLimitations, ...synthLim],
+        solutions: [...chunkMergedSolutions, ...synthSol],
+        component_scores: Object.keys(aggComp).length > 0 ? aggComp : (synthRes.parsed.component_scores || {}),
+      },
+    };
   }
   if (!llmRes.available || !llmRes.parsed?.answer) {
     return {
@@ -2576,14 +2620,67 @@ export async function generateContinuityAudit({
       };
     }
 
+    const validCats = new Set(['character', 'location', 'time', 'story_action']);
+    const seenDims = new Set();
+    let synthCompleted = boundedChunks.length <= 1;
+
+    // Collect actually evaluated dimensions from chunk responses
+    const trackDims = (parsed) => {
+      if (Array.isArray(parsed?.dimensions_evaluated)) {
+        for (const d of parsed.dimensions_evaluated) {
+          const norm = String(d || '').toLowerCase();
+          if (validCats.has(norm)) seenDims.add(norm);
+        }
+      }
+    };
+
+    // Re-check multi-chunk synthesis pass across all chunks
+    if (boundedChunks.length > 1) {
+      const synthRes = await generateGroundedCompletion({
+        systemPrompt,
+        userPrompt: `CONTINUITY FINAL CROSS-SCENE SYNTHESIS across ALL ${boundedChunks.length} chunks (${expectedSceneIds.length} scenes):\n${summaries.join('\n')}`,
+        consentGranted,
+        fetchImpl,
+      });
+      if (!synthRes?.available || !synthRes.parsed) {
+        return {
+          available: false,
+          reason: 'synthesis_failed',
+          findings: [],
+          rejected_findings: [],
+          dimensions_evaluated: [...seenDims],
+          score: null,
+          raw_score: null,
+          is_critical: false,
+          text: 'Analysis incomplete — final continuity synthesis failed. Retry required.',
+          processing_manifest: {
+            revision_hash: canonicalSha,
+            expected_chunk_ids: expectedChunkIds,
+            processed_chunk_ids: processedChunkIds,
+            failed_chunk_ids: failedChunkIds,
+            total_expected_scenes: expectedSceneIds.length,
+            processed_scene_ids: [...processedSceneIdSet],
+            total_applicable_blocks: expectedBlockIds.length,
+            processed_block_ids: [...processedBlockIdSet],
+            synthesis_completed: false,
+            coverage_percentage: Math.round((processedSceneIdSet.size / Math.max(1, expectedSceneIds.length)) * 100),
+            final_status: 'INCOMPLETE',
+          },
+        };
+      }
+      synthCompleted = true;
+      trackDims(synthRes.parsed);
+      if (synthRes.parsed.summary) summaries.push(String(synthRes.parsed.summary).trim());
+      if (Array.isArray(synthRes.parsed.findings)) allRawFindings.push(...synthRes.parsed.findings);
+    }
+
     const llmRes = {
       available: true,
       provider: lastProvider,
       model: lastModel,
       parsed: { summary: summaries.join(' ').trim(), findings: allRawFindings },
     };
-
-    const validCats = new Set(['character', 'location', 'time', 'story_action']);
+    const finalEvaluatedDims = seenDims.size > 0 ? [...seenDims] : ['character', 'location', 'time', 'story_action'];
     const rawFindings = Array.isArray(llmRes.parsed.findings) ? llmRes.parsed.findings : [];
     const validatedFindings = [];
     const rejectedFindings = [];
@@ -2646,10 +2743,11 @@ export async function generateContinuityAudit({
       processed_scene_ids: [...processedSceneIdSet],
       total_applicable_blocks: expectedBlockIds.length,
       processed_block_ids: [...processedBlockIdSet],
+      synthesis_completed: synthCompleted,
       coverage_percentage: expectedSceneIds.length > 0
         ? Math.round((processedSceneIdSet.size / expectedSceneIds.length) * 100)
         : 0,
-      final_status: (failedChunkIds.length === 0 && processedChunkIds.length === expectedChunkIds.length && expectedChunkIds.length > 0)
+      final_status: (synthCompleted && failedChunkIds.length === 0 && processedChunkIds.length === expectedChunkIds.length && expectedChunkIds.length > 0)
         ? 'COMPLETED'
         : 'INCOMPLETE',
     };
@@ -2658,7 +2756,7 @@ export async function generateContinuityAudit({
       available: true,
       module: 'continuity_audit',
       summary: String(llmRes.parsed.summary || '').trim(),
-      dimensions_evaluated: ['character', 'location', 'time', 'story_action'],
+      dimensions_evaluated: finalEvaluatedDims,
       findings: validatedFindings,
       rejected_findings: rejectedFindings,
       score,

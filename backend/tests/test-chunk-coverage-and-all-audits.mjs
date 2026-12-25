@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { db } from '../app/models/db.js';
 import { buildBoundedSceneChunks, generateModuleInsight, generateContinuityAudit } from '../app/services/rag/aiOrchestrator.js';
 import { chunkScreenplay } from '../app/services/rag/screenplayChunker.js';
-import { ALL_AI_AUDIT_MODULES, startAutoAiModuleAnalysis, clearAutoAiStatusForTest } from '../../frontend/src/utils/autoAiAnalysisRunner.js';
+import { ALL_AI_AUDIT_MODULES, getAllAutoAiModuleStatuses, isModuleComplete, startAutoAiModuleAnalysis, clearAutoAiStatusForTest } from '../../frontend/src/utils/autoAiAnalysisRunner.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
@@ -237,6 +237,9 @@ await test('5. Enter Analysis runner dispatches all 5 AI audits via dedicated en
   assert.equal(out.emotion.status, 'ready');
   assert.equal(out.theme.status, 'ready');
   assert.equal(out.cinema.status, 'ready');
+  assert.equal(out.dialogue.status, 'ready');
+  assert.equal(out.continuity.status, 'ready');
+  assert.deepEqual(Object.keys(getAllAutoAiModuleStatuses({ ownerId: 'u5', scriptId: 'scr_5', clientRevisionHash: 'sp-rev-5' })).sort(), ['cinema', 'continuity', 'dialogue', 'emotion', 'theme']);
 
   // Verify intelligenceContext triggers ALL_AI_AUDIT_MODULES and individualAnalysis reuses continuity cache
   const ctxSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceContext.js'), 'utf8');
@@ -244,6 +247,71 @@ await test('5. Enter Analysis runner dispatches all 5 AI audits via dedicated en
   const iaSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');
   assert.ok(iaSrc.includes('fetchContinuityAudit'));
   assert.ok(iaSrc.includes("moduleKey: 'dialogue'"));
+});
+
+await test('6. isModuleComplete rejects incomplete Dialogue, Continuity, and Emotion/Theme/Cinema results', () => {
+  assert.equal(isModuleComplete('dialogue', { available: true, coverage: { complete: false, failed_batches: 1, dialogue_blocks_eligible: 10, dialogue_blocks_audited: 8 } }), false);
+  assert.equal(isModuleComplete('dialogue', { available: true, coverage: { complete: true, failed_batches: 0, dialogue_blocks_eligible: 10, dialogue_blocks_audited: 10, dialogue_chars_eligible: 100, dialogue_chars_audited: 100 } }), true);
+  assert.equal(isModuleComplete('continuity', { available: true, dimensions_evaluated: ['character', 'location'] }), false);
+  assert.equal(isModuleComplete('continuity', { available: true, dimensions_evaluated: ['character', 'location', 'time', 'story_action'], processing_manifest: { final_status: 'INCOMPLETE', expected_chunk_ids: ['chunk_1'], processed_chunk_ids: [] } }), false);
+  assert.equal(isModuleComplete('emotion', { available: true, answer: 'OK', processing_manifest: { final_status: 'COMPLETED', expected_chunk_ids: ['c1', 'c2'], processed_chunk_ids: ['c1'], failed_chunk_ids: ['c2'] } }), false);
+});
+
+await test('7. buildBoundedSceneChunks splits a single oversized scene into overlapping sub-chunks', () => {
+  const bigScene = [{
+    scene_id: 'sc_big',
+    scene_number: 1,
+    scene_heading: 'INT. HALL - NIGHT',
+    block_ids: ['b1', 'b2'],
+    text: 'Long atmospheric action description with distinct props and cues. '.repeat(200),
+  }];
+  const subChunks = buildBoundedSceneChunks(bigScene, { maxChars: 2000, overlapChars: 200 });
+  assert.ok(subChunks.length >= 4, `Expected oversized scene to split into >= 4 sub-chunks, got ${subChunks.length}`);
+  assert.ok(subChunks.every(c => c.sub_chunk_of === 'sc_big'));
+  assert.ok(subChunks.every(c => c.chunk_id.includes('_part')));
+  assert.equal(subChunks[0].start_offset, 0);
+  assert.equal(subChunks[subChunks.length - 1].end_offset, bigScene[0].text.length);
+});
+
+await test('8. Synthesis failure prevents COMPLETED status in generateModuleInsight and generateContinuityAudit', async () => {
+  await withMockEnv(async () => {
+    const sid = 'synth-fail-test';
+    const sp = makeLongScreenplay(sid, 18);
+    db.scripts.push({ id: sid, ownerId: 'u_sf', title: 'Synth Fail', encrypted: false });
+    db.screenplays[sid] = sp;
+
+    const mockSynthFail = async (_url, init) => {
+      const usr = String(JSON.parse(init?.body || '{}')?.messages?.find(m => m.role === 'user')?.content || '');
+      if (usr.includes('FINAL CROSS-SCENE SYNTHESIS')) {
+        return { ok: false, status: 400, json: async () => ({ error: 'synthesis_down' }) };
+      }
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify({ answer: 'Chunk OK', summary: 'Chunk OK', findings: [], evidence: [], limitations: [], solutions: [] }) } }] }) };
+    };
+
+    try {
+      const resMod = await generateModuleInsight({ scriptId: sid, userId: 'u_sf', moduleKey: 'cinema', consentGranted: true, bypassCache: true, fetchImpl: mockSynthFail });
+      assert.equal(resMod.available, false);
+      assert.equal(resMod.reason, 'synthesis_failed');
+      assert.equal(resMod.processing_manifest.synthesis_completed, false);
+      assert.equal(resMod.processing_manifest.final_status, 'INCOMPLETE');
+
+      const resCont = await generateContinuityAudit({ scriptId: sid, userId: 'u_sf', consentGranted: true, bypassCache: true, fetchImpl: mockSynthFail });
+      assert.equal(resCont.available, false);
+      assert.equal(resCont.reason, 'synthesis_failed');
+      assert.equal(resCont.processing_manifest.synthesis_completed, false);
+      assert.equal(resCont.processing_manifest.final_status, 'INCOMPLETE');
+    } finally {
+      db.scripts = db.scripts.filter(s => s.id !== sid);
+      delete db.screenplays[sid];
+    }
+  });
+});
+
+await test('9. Dashboard integrates AI audit loading and completion states for Dialogue and Continuity', () => {
+  const dashSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceDashboard.js'), 'utf8');
+  assert.ok(dashSrc.includes("m.key === 'dialogue' || m.key === 'continuity'"));
+  assert.ok(dashSrc.includes('AI audit running…'));
+  assert.ok(dashSrc.includes('AI audit complete'));
 });
 
 console.log(`\nALL ${passed} CHUNK COVERAGE & ALL-5-AUDITS TESTS PASSED.`);

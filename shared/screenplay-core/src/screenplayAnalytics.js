@@ -827,9 +827,9 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
   const locContEvaluated = (standardHeadings + nonStandardHeadings) >= 1;
   const scenesWithLocAndTod = sceneWordCounts.filter(s => s.location && s.location !== 'UNSPECIFIED' && s.todBucket && s.todBucket !== 'UNSPECIFIED').length;
   const timeContEvaluated = totalScenes >= 2 && scenesWithLocAndTod >= 2;
-  // Deterministic story/action continuity scan executes over action/dialogue blocks for prop/state cues
+  // Story/action continuity requires the full-screenplay AI Continuity Audit — never claim block counts are a contradiction scan!
   const storyActionBlockCount = totalActionBlocks + totalDialogueBlocks;
-  const storyActionContEvaluated = totalScenes >= 1 && storyActionBlockCount >= 1;
+  const storyActionContEvaluated = false;
 
   const buildContDim = (catKey, isEval, method, evidenceCount) => {
     const catIssues = continuityIssues.filter(i => (i.category || 'story_action') === catKey);
@@ -851,7 +851,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     character: buildContDim('character', charContEvaluated, 'levenshtein_name_variant', characterStats.size),
     location: buildContDim('location', locContEvaluated, 'scene_heading_int_ext_prefix', standardHeadings + nonStandardHeadings),
     time: buildContDim('time', timeContEvaluated, 'same_location_day_night_transition', scenesWithLocAndTod),
-    story_action: buildContDim('story_action', storyActionContEvaluated, 'deterministic_state_action_scan', storyActionBlockCount),
+    story_action: buildContDim('story_action', storyActionContEvaluated, 'ai_continuity_audit_required', storyActionBlockCount),
   };
   const evaluatedContDims = Object.values(continuityDimensionRecords).filter(d => d.evaluated && typeof d.score === 'number');
   const continuityIndicatorScore = evaluatedContDims.length > 0

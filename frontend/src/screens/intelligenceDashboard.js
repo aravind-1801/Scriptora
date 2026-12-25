@@ -223,10 +223,12 @@ export function renderIntelligenceDashboardScreen() {
           <!-- Transparent Category Indicators -->
           <div class="flex flex-col divide-y divide-slate-100" id="dash-category-list">
             ${categories.map(m => {
-              const liveState = m.isAiModule && hasContent
+              const hasAiAudit = m.isAiModule || m.key === 'dialogue' || m.key === 'continuity';
+              const liveState = hasAiAudit && hasContent
                 ? getAutoAiModuleStatus({ ownerId, scriptId, clientRevisionHash: analysis?.contentSha256 || 'default', moduleKey: m.key })
                 : null;
-              const isLoadingAi = liveState?.status === 'loading';
+              const isLoadingAi = m.isAiModule && liveState?.status === 'loading';
+              const isLoadingAudit = !m.isAiModule && hasAiAudit && liveState?.status === 'loading';
               const isErrorAi = liveState?.status === 'error' || liveState?.status === 'consent_required';
               const cov = m.isAiModule ? null : (evalCov[m.rubricKey] || null);
               const covStatus = cov?.evaluation_status || null;
@@ -246,7 +248,7 @@ export function renderIntelligenceDashboardScreen() {
                     <span class="material-symbols-outlined text-[17px] text-slate-400 group-hover:text-blue-600 transition-colors">${m.icon}</span>
                     <div class="min-w-0 flex flex-col">
                       <span class="text-xs sm:text-sm font-medium text-slate-700 group-hover:text-slate-900 transition-colors truncate">${m.name}</span>
-                      ${isPartialCov ? `<span class="text-[10px] font-medium text-amber-600 leading-tight">Partial · ${cov.coverage_percentage}%</span>` : (covStatus === 'NOT_EVALUATED' ? '<span class="text-[10px] text-slate-400 leading-tight">Not evaluated</span>' : (covStatus === 'INSUFFICIENT_EVIDENCE' ? '<span class="text-[10px] text-slate-400 leading-tight">Insufficient evidence</span>' : ''))}
+                      ${isLoadingAudit ? '<span class="text-[10px] font-medium text-blue-600 leading-tight">AI audit running…</span>' : (isPartialCov ? `<span class="text-[10px] font-medium text-amber-600 leading-tight">Partial · ${cov.coverage_percentage}%</span>` : (covStatus === 'NOT_EVALUATED' ? '<span class="text-[10px] text-slate-400 leading-tight">Not evaluated</span>' : (covStatus === 'INSUFFICIENT_EVIDENCE' ? '<span class="text-[10px] text-slate-400 leading-tight">Insufficient evidence</span>' : (!m.isAiModule && hasAiAudit && liveState?.status === 'ready' ? '<span class="text-[10px] text-emerald-600 leading-tight">AI audit complete</span>' : ''))))}
                     </div>
                   </div>
                   <div class="hidden sm:flex shrink-0">${formatVectorBadge(m.status)}</div>
