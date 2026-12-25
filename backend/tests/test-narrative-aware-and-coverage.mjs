@@ -169,11 +169,45 @@ await test('3. Deterministic coverage achieves 100% via intelligenceService (no 
     assert.equal(out.evaluationCoverage.continuity.dimension_records.story_action.method, 'ai_continuity_audit_required');
     assert.equal(out.scores.continuity, null, 'Partial 3/4 deterministic continuity MUST return null (never 100 while story_action is NOT_EVALUATED)');
 
-    // Production: intelligenceService passes completed extraction -> 100% coverage, no 88 ceiling!
+    // Production: intelligenceService passes completed extraction -> 100% coverage; unconfirmed Needs Review items prevent blind 100!
     assert.equal(out.evaluationCoverage.production.evaluation_status, 'FULLY_EVALUATED');
     assert.equal(out.evaluationCoverage.production.coverage_percentage, 100);
     assert.equal(out.evaluationCoverage.production.extraction_completed, true);
-    assert.equal(out.scores.production, 100, 'Full standard headings + locations must score 100, NOT capped at 88');
+    assert.ok(typeof out.scores.production === 'number' && out.scores.production > 0 && out.scores.production < 100, `Expected honest score < 100 with unconfirmed Needs Review items, got ${out.scores.production}`);
+
+    // Dialogue with real findings MUST deduct from score (never blindly award 100)
+    const longDlgSp = {
+      id: 'dlg-pen', title: 'Long Dialogue Test',
+      scenes: [{
+        id: 'sc_1', number: 1, slugline: 'INT. ROOM - DAY',
+        blocks: [
+          { id: 'c1', type: 'character', content: 'AARAV' },
+          { id: 'd1', type: 'dialogue', content: 'One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twentyone twentytwo twentythree twentyfour twentyfive twentysix twentyseven twentyeight twentynine thirty thirtyone thirtytwo thirtythree thirtyfour thirtyfive thirtysix thirtyseven!' },
+        ],
+      }],
+    };
+    const longDlgOut = analyzeScreenplayDeterministic(longDlgSp);
+    assert.ok(longDlgOut.dialogueIssues.length >= 1, 'Expected real dialogue issue on 37-word speech');
+    assert.ok(longDlgOut.scores.dialogue < 100, `Dialogue with genuine findings must score < 100, got ${longDlgOut.scores.dialogue}`);
+
+    // Production constraints (Shoot Days + INR Budget) adjust feasibility score honestly
+    const tightProd = analyzeScreenplayDeterministic(longDlgSp, {
+      productionExtraction: {
+        status: 'completed',
+        items: [{ id: 'p1', category: 'Vehicles', name: 'Car', status: 'Confirmed' }],
+        byCategory: { Vehicles: 1 },
+        constraints: { shootDays: 1, budgetInr: 10000 },
+      },
+    });
+    const comfortProd = analyzeScreenplayDeterministic(longDlgSp, {
+      productionExtraction: {
+        status: 'completed',
+        items: [{ id: 'p1', category: 'Vehicles', name: 'Car', status: 'Confirmed' }],
+        byCategory: { Vehicles: 1 },
+        constraints: { shootDays: 10, budgetInr: 500000 },
+      },
+    });
+    assert.ok(tightProd.scores.production < comfortProd.scores.production, `Tight constraints (${tightProd.scores.production}) must score below comfortable constraints (${comfortProd.scores.production})`);
 
     // Character Presence & Segment Balance: full deterministic scope -> 100% (no future ML missing-half penalty!)
     assert.equal(out.evaluationCoverage.characterArc.evaluation_status, 'FULLY_EVALUATED');

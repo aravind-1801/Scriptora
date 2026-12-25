@@ -370,15 +370,16 @@ await test('8. Synthesis failure prevents COMPLETED status in generateModuleInsi
   });
 });
 
-await test('9. Dashboard integrates AI audit loading/completion states, yellow Retry UI (no ! or Retry required), and AI Continuity score', () => {
+await test('9. Dashboard integrates AI audit loading states, icon-only Retry button (no text/!/yellow box), no Complete badge, and AI Continuity score', () => {
   const dashSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceDashboard.js'), 'utf8');
   assert.ok(dashSrc.includes("m.isAiModule || m.key === 'continuity'"), 'Only Emotion/Theme/Cinema/Continuity run AI audits');
   assert.ok(dashSrc.includes('Analyzing…'));
-  assert.ok(dashSrc.includes('>Complete</span>'));
   assert.ok(!dashSrc.includes('Complete · 100%'), 'Must NOT display fake Complete · 100% label');
+  assert.ok(!dashSrc.includes('>Complete</span>'), 'Must NOT display Complete badge beneath Theme/AI rows');
   assert.ok(!dashSrc.includes('Retry required'), 'Must NOT display Retry required text');
   assert.ok(!dashSrc.includes('title="Retry required">!'), 'Must NOT display ! warning inside score');
-  assert.ok(dashSrc.includes('bg-amber-400 hover:bg-amber-500 text-slate-950'), 'Retry button must be simple yellow block');
+  assert.ok(!dashSrc.includes('bg-amber-400'), 'Retry button must be clean icon-only outline, not yellow box');
+  assert.ok(dashSrc.includes('aria-label="Retry ${m.name} analysis"'), 'Icon-only retry button must be screen-reader accessible');
   assert.ok(dashSrc.includes('isContinuityComplete ? aiContScore'));
 });
 

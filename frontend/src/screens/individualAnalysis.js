@@ -17,6 +17,7 @@ import { readCachedAiInsight, writeCachedAiInsight, readCachedSolution, writeCac
 import { getAutoAiModuleStatus, isModuleComplete } from '../utils/autoAiAnalysisRunner.js';
 import { getProductionCategoryStyle, formatSceneListLabel, formatSceneCountLabel } from '../utils/productionCategoryStyles.js';
 import { attachFormattingChecklistNavigation } from '../utils/formattingChecklistNav.js';
+import { readProductionConstraints, writeProductionConstraints, sanitizePositiveInt } from '../utils/productionConstraints.js';
 export { computeImportToolbarState };
 
 function renderQuarterBarsHtml(qBars = [0, 0, 0, 0]) {
@@ -1309,6 +1310,9 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
     case 'production': {
       const bc = extraction?.byCategory || {};
       const scriptId = analysis?.script?.id || '';
+      const ownerIdProd = getActiveOwnerScope(store);
+      const revHashProd = analysis?.contentSha256 || 'default';
+      const savedConstraints = readProductionConstraints({ ownerId: ownerIdProd, scriptId, revisionHash: revHashProd });
       return `
         <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
           <div class="flex items-center justify-between">
@@ -1326,9 +1330,21 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
               </div>
             `).join('')}
           </div>
-          <div class="flex flex-col items-start gap-2.5 p-3 rounded-xl bg-amber-50/70 border border-amber-200/80 text-xs text-amber-900">
-            <p class="w-full leading-relaxed break-words">Extracted items carry originating scene snippets and are marked <strong>Needs Review</strong> until confirmed.</p>
-            <a href="/production/breakdown?scriptId=${encodeURIComponent(scriptId)}" class="inline-flex items-center px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold no-underline">Open Breakdown</a>
+          <div class="grid grid-cols-2 gap-2 w-full">
+            <label class="flex flex-col gap-1 min-w-0">
+              <span class="text-[11px] font-semibold text-slate-600">Shoot Days</span>
+              <input id="prod-shoot-days-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="Enter number..." value="${savedConstraints.shootDays ?? ''}" class="w-full min-w-0 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 transition-colors" aria-label="Shoot Days" />
+            </label>
+            <label class="flex flex-col gap-1 min-w-0">
+              <span class="text-[11px] font-semibold text-slate-600">Production Budget</span>
+              <div class="relative flex items-center w-full min-w-0">
+                <span class="absolute left-2.5 text-xs font-semibold text-slate-500 pointer-events-none">₹</span>
+                <input id="prod-budget-inr-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="Enter amount..." value="${savedConstraints.budgetInr ?? ''}" class="w-full min-w-0 pl-6 pr-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 transition-colors" aria-label="Production Budget in Indian Rupees" />
+              </div>
+            </label>
+          </div>
+          <div class="flex items-center justify-start">
+            <a href="/production/breakdown?scriptId=${encodeURIComponent(scriptId)}" class="inline-flex items-center px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold no-underline">Open Breakdown</a>
           </div>
         </section>
       `;
@@ -1767,6 +1783,48 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
       const num = parseInt(e.target.value, 10);
       renderSelectedSceneState(num);
     };
+  }
+
+  // Production Shoot Days & Budget (INR) inputs — digits only, revision-scoped persistence, debounced score recalculation
+  if (type === 'production' && scriptId) {
+    const daysInput = document.getElementById('prod-shoot-days-input');
+    const budgetInput = document.getElementById('prod-budget-inr-input');
+    const ownerIdProd = getActiveOwnerScope(store);
+    const revHashProd = analysis?.contentSha256 || 'default';
+    let prodDebounceTimer = null;
+    const persistAndRecalc = () => {
+      const cleanDays = sanitizePositiveInt(daysInput?.value, 3650);
+      const cleanBudget = sanitizePositiveInt(budgetInput?.value, 100000000000);
+      writeProductionConstraints({
+        ownerId: ownerIdProd,
+        scriptId,
+        revisionHash: revHashProd,
+        shootDays: cleanDays,
+        budgetInr: cleanBudget,
+      });
+      const updatedAnalysis = resolveAnalysisSync(script, screenplay);
+      const scoreEl = document.getElementById('analysis-main-score-value');
+      const labelEl = document.getElementById('analysis-main-score-label');
+      if (scoreEl) {
+        const nextScore = updatedAnalysis?.scores?.production;
+        const hasScore = typeof nextScore === 'number' && Number.isFinite(nextScore);
+        scoreEl.textContent = hasScore ? String(nextScore) : '—';
+        scoreEl.className = `font-heading font-extrabold text-3xl sm:text-4xl ${hasScore ? 'text-blue-600' : 'text-slate-400'} tracking-tight`;
+        if (labelEl) labelEl.textContent = hasScore ? '/ 100' : 'Not evaluated';
+      }
+    };
+    const bindNumericInput = (el, maxVal) => {
+      if (!el) return;
+      el.oninput = () => {
+        const digitsOnly = String(el.value || '').replace(/[^0-9]/g, '');
+        const cleanVal = sanitizePositiveInt(digitsOnly, maxVal);
+        el.value = cleanVal !== null ? String(cleanVal) : digitsOnly;
+        if (prodDebounceTimer) clearTimeout(prodDebounceTimer);
+        prodDebounceTimer = setTimeout(persistAndRecalc, 200);
+      };
+    };
+    bindNumericInput(daysInput, 3650);
+    bindNumericInput(budgetInput, 100000000000);
   }
 
   const charSelector = document.getElementById('analysis-char-selector');

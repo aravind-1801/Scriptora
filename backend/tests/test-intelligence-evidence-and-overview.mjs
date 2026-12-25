@@ -226,14 +226,17 @@ await test('C.segmentBalance: positional quarter allocation sums EXACTLY across 
   assert.equal(formatSceneListLabel([5, 6, 7]), 'Scenes 5, 6, 7');
 });
 
-// D. Production Extraction Preview yellow notice responsive layout
-await test('D.productionNotice: vertical full-width text + left-aligned Open Breakdown button below, preserving wording & href', () => {
+// D. Production Extraction Preview replaces yellow notice with two compact side-by-side inputs
+await test('D.productionInputs: yellow notice removed and replaced with two side-by-side Shoot Days & Budget (₹) inputs', () => {
   const ia = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');
   const start = ia.indexOf("case 'production':");
   const end = ia.indexOf("case 'scene':");
   const block = ia.slice(start, end);
-  assert(block.includes('flex flex-col items-start gap-2.5'), 'Yellow notice must stack vertically with left-aligned button');
-  assert(block.includes('Extracted items carry originating scene snippets and are marked <strong>Needs Review</strong> until confirmed.'), 'Notice wording must remain intact');
+  assert(!block.includes('Extracted items carry originating scene snippets'), 'Yellow info box message must be removed');
+  assert(block.includes('id="prod-shoot-days-input"'), 'Shoot Days input must be rendered');
+  assert(block.includes('id="prod-budget-inr-input"'), 'Production Budget INR input must be rendered');
+  assert(block.includes('grid grid-cols-2 gap-2'), 'Two inputs must stay side by side on mobile');
+  assert(block.includes('₹'), 'INR rupee symbol must be shown');
   assert(block.includes('/production/breakdown?scriptId=${encodeURIComponent(scriptId)}'), 'Open Breakdown link destination must remain intact');
   assert(block.includes('Open Breakdown'), 'Open Breakdown button must remain intact');
 });

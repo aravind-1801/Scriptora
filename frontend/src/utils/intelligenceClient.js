@@ -8,6 +8,8 @@ import { isLocalMode } from '../services/dataMode.js';
 import * as localRepo from '../services/localRepository.js';
 import { analyzeScreenplayDeterministic, computeScreenplayHashSync } from '../engine/screenplayAnalytics.js';
 import { extractProductionBreakdownDeterministic } from '../engine/productionExtractor.js';
+import { readProductionConstraints } from './productionConstraints.js';
+import { getActiveOwnerScope } from './aiInsightCache.js';
 
 export function resolveScreenplaySync(scriptId) {
   if (!scriptId) return null;
@@ -36,15 +38,21 @@ export function resolveAnalysisSync(script, screenplay = null) {
 
   if (sp && Array.isArray(sp.scenes)) {
     let extraction = null;
+    const ownerId = getActiveOwnerScope(store);
+    const revHash = (() => {
+      try { return computeScreenplayHashSync(sp); } catch (_) { return 'default'; }
+    })();
+    const constraints = readProductionConstraints({ ownerId, scriptId, revisionHash: revHash });
     try {
       const rawExt = extractProductionBreakdownDeterministic(sp, scriptId);
       extraction = {
         ...rawExt,
         status: 'completed',
         items: Array.isArray(rawExt?.items) ? rawExt.items : [],
+        constraints,
       };
     } catch (_) {
-      extraction = { status: 'failed', items: [] };
+      extraction = { status: 'failed', items: [], constraints };
     }
     return analyzeScreenplayDeterministic(sp, {
       script,

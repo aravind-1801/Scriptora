@@ -251,19 +251,16 @@ export function renderIntelligenceDashboardScreen() {
                 : (isUnsupported ? '—' : effectiveScore);
               const subTextHtml = isLoadingAi || isLoadingAudit
                 ? '<span class="font-medium text-blue-600">Analyzing…</span>'
-                : (isContinuityComplete
-                    ? '<span class="text-emerald-600">Complete</span>'
-                    : (isErrorAi
-                        ? ''
-                        : (m.isAiModule && isUnsupported && hasContent
-                            ? '<span class="text-slate-400">Not started</span>'
-                            : (isPartialCov
-                                ? `<span class="font-medium text-amber-600">Partial · ${cov.coverage_percentage}%</span>`
-                                : (covStatus === 'NOT_EVALUATED'
-                                    ? '<span class="text-slate-400">Not evaluated</span>'
-                                    : (covStatus === 'INSUFFICIENT_EVIDENCE'
-                                        ? '<span class="text-slate-400">Insufficient evidence</span>'
-                                        : ''))))));
+                : (isErrorAi || isContinuityComplete || m.isAiModule
+                    ? ''
+                    : (isPartialCov
+                        ? `<span class="font-medium text-amber-600">Partial · ${cov.coverage_percentage}%</span>`
+                        : (covStatus === 'NOT_EVALUATED'
+                            ? '<span class="text-slate-400">Not evaluated</span>'
+                            : (covStatus === 'INSUFFICIENT_EVIDENCE'
+                                ? '<span class="text-slate-400">Insufficient evidence</span>'
+                                : ''))));
+              const retryIconSvg = '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>';
               return `
                 <a href="/intelligence/analysis/${m.key}?from=/intelligence/dashboard" class="py-2.5 px-1 sm:px-2 sm:-mx-2 rounded-xl flex items-center justify-between gap-2 sm:gap-2.5 hover:bg-slate-50 transition-colors no-underline group cursor-pointer" data-dash-cat-row="${m.key}">
                   <div class="flex items-center gap-2 w-32 sm:w-44 shrink-0">
@@ -279,7 +276,7 @@ export function renderIntelligenceDashboardScreen() {
                   </div>
                   <span class="text-xs sm:text-sm font-bold ${isUnsupported ? 'text-slate-400' : 'text-slate-900'} w-8 sm:w-10 shrink-0 text-right tabular-nums flex items-center justify-end" data-dash-cat-score="${m.key}">${scoreDisplay}</span>
                   ${isErrorAi
-                    ? `<button type="button" class="btn-retry-ai-module px-2.5 py-1 rounded-md bg-amber-400 hover:bg-amber-500 text-slate-950 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors" data-retry-ai-module="${m.key}" ${isLoadingAi || isLoadingAudit ? 'disabled' : ''}>Retry</button>`
+                    ? `<button type="button" class="btn-retry-ai-module w-6 h-6 rounded-md text-slate-500 hover:text-blue-600 hover:bg-slate-100 flex items-center justify-center shrink-0 cursor-pointer transition-colors" data-retry-ai-module="${m.key}" aria-label="Retry ${m.name} analysis" title="Retry ${m.name} analysis" ${isLoadingAi || isLoadingAudit ? 'disabled' : ''}>${retryIconSvg}</button>`
                     : (!isUnsupported ? `<button type="button" class="score-eye-btn w-6 h-6 rounded-md hover:bg-blue-50 text-slate-400 hover:text-blue-600 flex items-center justify-center shrink-0" data-score-key="${m.key}" data-score-name="${m.name}" data-score-val="${effectiveScore}" title="Explain ${m.name} score" aria-label="Explain ${m.name} score"><span class="material-symbols-outlined text-[15px]">visibility</span></button>` : '<span class="w-6 shrink-0"></span>')}
                 </a>
               `;
@@ -396,7 +393,7 @@ export function attachIntelligenceDashboardEvents(navigate) {
           rowScore.className = 'text-xs sm:text-sm font-bold text-slate-900 w-8 sm:w-10 shrink-0 text-right tabular-nums flex items-center justify-end';
           rowScore.textContent = String(s);
         }
-        if (rowSub) rowSub.innerHTML = '<span class="text-emerald-600">Complete</span>';
+        if (rowSub) rowSub.innerHTML = '';
         const retryBtn = document.querySelector(`[data-retry-ai-module="${detail.moduleKey}"]`);
         if (retryBtn) retryBtn.remove();
       } else if (detail.status === 'error' || detail.status === 'consent_required') {
@@ -410,11 +407,14 @@ export function attachIntelligenceDashboardEvents(navigate) {
         const rowEl = document.querySelector(`[data-dash-cat-row="${detail.moduleKey}"]`);
         if (rowEl && !rowEl.querySelector(`[data-retry-ai-module="${detail.moduleKey}"]`)) {
           const trailing = rowEl.lastElementChild;
+          const modLabel = detail.moduleKey.charAt(0).toUpperCase() + detail.moduleKey.slice(1);
           const btn = document.createElement('button');
           btn.type = 'button';
-          btn.className = 'btn-retry-ai-module px-2.5 py-1 rounded-md bg-amber-400 hover:bg-amber-500 text-slate-950 text-[11px] font-semibold shrink-0 cursor-pointer transition-colors';
+          btn.className = 'btn-retry-ai-module w-6 h-6 rounded-md text-slate-500 hover:text-blue-600 hover:bg-slate-100 flex items-center justify-center shrink-0 cursor-pointer transition-colors';
           btn.setAttribute('data-retry-ai-module', detail.moduleKey);
-          btn.textContent = 'Retry';
+          btn.setAttribute('aria-label', `Retry ${modLabel} analysis`);
+          btn.setAttribute('title', `Retry ${modLabel} analysis`);
+          btn.innerHTML = '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>';
           if (trailing && trailing.tagName === 'SPAN' && trailing.classList.contains('w-6')) {
             trailing.replaceWith(btn);
           } else {
