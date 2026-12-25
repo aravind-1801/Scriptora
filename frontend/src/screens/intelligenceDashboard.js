@@ -8,7 +8,7 @@ import { resolveScreenplaySync, resolveAnalysisSync } from '../utils/intelligenc
 import { sendAiChatMessage, getCanonicalAuthToken } from '../services/aiChatClient.js';
 import { ensureUnifiedAiConsent } from '../services/intelligenceRagClient.js';
 import { isLocalMode } from '../services/dataMode.js';
-import { readCachedAiScore as readPersistentAiScore, getActiveOwnerScope } from '../utils/aiInsightCache.js';
+import { readCachedAiScore as readPersistentAiScore, readServerAiSummary, hydrateServerAiCacheSummary, getActiveOwnerScope } from '../utils/aiInsightCache.js';
 
 function formatVectorBadge(statusObj) {
   if (!statusObj || statusObj.supported === false) {
@@ -64,6 +64,10 @@ export function renderIntelligenceDashboardScreen() {
   const ownerId = getActiveOwnerScope(store);
   const readCachedAiScore = (moduleKey) => {
     const clientRevHash = analysis?.contentSha256 || 'default';
+    const srv = readServerAiSummary({ ownerId, scriptId, clientRevisionHash: clientRevHash });
+    if (srv && srv[moduleKey] && typeof srv[moduleKey].score === 'number' && Number.isFinite(srv[moduleKey].score)) {
+      return Math.round(srv[moduleKey].score);
+    }
     return readPersistentAiScore({ ownerId, scriptId, moduleKey, clientRevisionHash: clientRevHash });
   };
 
@@ -317,6 +321,28 @@ export function attachIntelligenceDashboardEvents(navigate) {
   } else if (scriptId) {
     // Sync server/local analysis cache cleanly in background
     api.getIntelligenceAnalysis(scriptId).catch(() => {});
+  }
+
+  // Hydrate lightweight durable AI cache summary (cross-browser scores; zero AI generation).
+  if (scriptId && !isLocalMode()) {
+    const spNow = resolveScreenplaySync(scriptId);
+    const scrNow = store.state.scripts?.find(s => s.id === scriptId) || null;
+    const anNow = resolveAnalysisSync(scrNow, spNow);
+    const expectedScriptId = scriptId;
+    const expectedRev = anNow?.contentSha256 || 'default';
+    hydrateServerAiCacheSummary({
+      ownerId: getActiveOwnerScope(store),
+      scriptId: expectedScriptId,
+      clientRevisionHash: expectedRev,
+      fetchSummaryFn: api.fetchAiCacheSummary,
+    }).then(({ updated }) => {
+      if (!updated) return;
+      if (store.state.selectedScriptId && store.state.selectedScriptId !== expectedScriptId) return;
+      const curPath = window.scriptoraRouter?.normalizePath(window.location.hash.slice(1) || window.location.pathname);
+      if (curPath === '/intelligence/dashboard' || curPath === '/intelligence/overview') {
+        navigate('/intelligence/dashboard', true);
+      }
+    }).catch(() => {});
   }
 
   let activeBriefType = null;

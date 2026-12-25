@@ -43,10 +43,28 @@ export function hydrateAiCacheRecords(items = []) {
     if (rec.schema_version !== AI_CACHE_SCHEMA_VERSION) continue;
     if (!rec.cache_id || !rec.user_id || !rec.script_id || !rec.canonical_content_sha256) continue;
     if (rec.is_e2ee === true) continue; // safety: never hydrate plaintext E2EE entries
-    memoryCache.set(String(rec.cache_id), rec);
+    memoryCache.set(String(rec.cache_id), {
+      ...rec,
+      persisted: true,
+      persistence_error: null,
+      storage_scope: 'durable_cloud',
+    });
     loaded += 1;
   }
   return loaded;
+}
+
+export function formatCacheHitMeta(rec) {
+  if (!rec) {
+    return { cached: false, persisted: false, persistence_error: null, storage_scope: 'ephemeral' };
+  }
+  const fallbackScope = rec.is_e2ee ? 'memory_e2ee_only' : 'memory_fallback';
+  return {
+    cached: true,
+    persisted: rec.is_e2ee ? false : Boolean(rec.persisted),
+    persistence_error: rec.persistence_error ?? null,
+    storage_scope: rec.storage_scope || fallbackScope,
+  };
 }
 
 export function getCachedAiRecord({ userId, scriptId, moduleKey, canonicalContentSha256, kind = 'insight', limitationId = null }) {
@@ -101,25 +119,47 @@ export async function saveCachedAiRecord({
 
   // E2EE privacy: keep strictly in memory; NEVER persist plaintext to cloud shards.
   if (isE2ee) {
+    record.persisted = false;
+    record.persistence_error = null;
+    record.storage_scope = 'memory_e2ee_only';
     memoryCache.set(cacheId, record);
     return { record, persisted: false, persistence_error: null, storage_scope: 'memory_e2ee_only' };
   }
 
-  // Write to memory for fast read-after-write, then attempt durable cloud write honestly.
-  memoryCache.set(cacheId, record);
+  // Attempt durable cloud write FIRST, then store the finalized status on the cached record.
+  let persisted = false;
+  let persistenceError = null;
+  let storageScope = 'memory_fallback';
+
   try {
     const mode = getPersistenceMode();
     if (mode === 'memory' && saveShardFn === saveShard) {
-      return { record, persisted: false, persistence_error: null, storage_scope: 'memory_only' };
+      persisted = false;
+      persistenceError = null;
+      storageScope = 'memory_fallback';
+    } else {
+      const ok = await saveShardFn('ai_cache', cacheId, { ...record, persisted: true, persistence_error: null, storage_scope: 'durable_cloud' }, String(userId));
+      if (ok === false) {
+        persisted = false;
+        persistenceError = 'durable_write_returned_false';
+        storageScope = 'memory_fallback';
+      } else {
+        persisted = true;
+        persistenceError = null;
+        storageScope = 'durable_cloud';
+      }
     }
-    const ok = await saveShardFn('ai_cache', cacheId, record, String(userId));
-    if (ok === false) {
-      return { record, persisted: false, persistence_error: 'durable_write_returned_false', storage_scope: 'memory_fallback' };
-    }
-    return { record, persisted: true, persistence_error: null, storage_scope: 'durable_cloud' };
   } catch (err) {
-    return { record, persisted: false, persistence_error: err?.message || 'durable_write_failed', storage_scope: 'memory_fallback' };
+    persisted = false;
+    persistenceError = err?.message || 'durable_write_failed';
+    storageScope = 'memory_fallback';
   }
+
+  record.persisted = persisted;
+  record.persistence_error = persistenceError;
+  record.storage_scope = storageScope;
+  memoryCache.set(cacheId, record);
+  return { record, persisted, persistence_error: persistenceError, storage_scope: storageScope };
 }
 
 export async function runWithInFlightDedup(cacheId, fn) {
@@ -145,6 +185,7 @@ export function getAiCacheSummary({ userId, scriptId, canonicalContentSha256 }) 
   for (const mod of modules) {
     const rec = getCachedAiRecord({ userId, scriptId, moduleKey: mod, canonicalContentSha256, kind: 'insight' });
     if (rec?.payload && rec.payload.available === true) {
+      const hitMeta = formatCacheHitMeta(rec);
       summary[mod] = {
         available: true,
         module_key: mod,
@@ -152,7 +193,9 @@ export function getAiCacheSummary({ userId, scriptId, canonicalContentSha256 }) 
         score: typeof rec.payload.score === 'number' && Number.isFinite(rec.payload.score) ? rec.payload.score : null,
         score_breakdown: rec.payload.score_breakdown && typeof rec.payload.score_breakdown === 'object' ? rec.payload.score_breakdown : {},
         generated_at: rec.generated_at,
-        storage_scope: rec.is_e2ee ? 'memory_e2ee_only' : 'durable_cloud',
+        persisted: hitMeta.persisted,
+        persistence_error: hitMeta.persistence_error,
+        storage_scope: hitMeta.storage_scope,
       };
     }
   }

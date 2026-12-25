@@ -449,6 +449,10 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
       moduleKey: String(body.module || '').toLowerCase(),
       limitationId: String(body.limitationId || 'general'),
       limitationText: String(body.limitationText || ''),
+      targetSceneId: body.targetSceneId ? String(body.targetSceneId) : null,
+      targetSceneNumber: body.targetSceneNumber != null ? Number(body.targetSceneNumber) : null,
+      targetBlockId: body.targetBlockId ? String(body.targetBlockId) : null,
+      evidenceQuote: body.evidenceQuote ? String(body.evidenceQuote) : null,
       isE2ee,
       consentGranted,
     });

@@ -20,6 +20,43 @@ import {
 } from './screenplayParser.js';
 import { computeAdvancedIntelligence } from './advancedIntelligence.js';
 
+export const SUPPORTED_PRODUCTION_CATEGORIES = Object.freeze([
+  'Cast',
+  'Locations',
+  'Props',
+  'Vehicles',
+  'Costumes',
+  'Practical FX',
+  'Animals'
+]);
+
+function buildProductionCategoryCoverageComp(productionExtraction) {
+  const totalCats = SUPPORTED_PRODUCTION_CATEGORIES.length;
+  if (productionExtraction && typeof productionExtraction === 'object' && productionExtraction.byCategory && typeof productionExtraction.byCategory === 'object') {
+    const populatedCount = SUPPORTED_PRODUCTION_CATEGORIES.filter(cat => (Number(productionExtraction.byCategory[cat]) || 0) > 0).length;
+    return {
+      key: 'category_coverage',
+      label: 'Production Category Coverage',
+      value: Math.round((populatedCount / totalCats) * 100),
+      raw_value: `${populatedCount}/${totalCats}`,
+      unit: 'categories',
+      source: 'deterministic production extractor',
+      method: `Populated supported categories / ${totalCats} supported categories × 100`,
+      available: true
+    };
+  }
+  return {
+    key: 'category_coverage',
+    label: 'Production Category Coverage',
+    value: null,
+    raw_value: 'Unavailable',
+    unit: 'categories',
+    source: 'deterministic production extractor',
+    method: `Populated supported categories / ${totalCats} supported categories × 100`,
+    available: false
+  };
+}
+
 const CHAR_EXT_STRIP_RE = /\s*\([^)]*\)\s*/g;
 const SCENE_PREFIX_PARSE_RE = /^\s*(?:SC(?:ENE)?\s*[A-Z]?\d+[A-Z]?\.?\s+)?(INT\.?\s*\/\s*EXT\.?|EXT\.?\s*\/\s*INT\.?|INT\.|EXT\.|I\s*\/\s*E\.|EST\.|INT|EXT|EST)(?:\s+|[-.:/]|$)/i;
 
@@ -556,7 +593,8 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       screenplay,
       context,
       contentSha256,
-      elapsedMs: Date.now() - startMs
+      elapsedMs: Date.now() - startMs,
+      productionExtraction
     });
   }
 
@@ -1035,32 +1073,15 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       makeComp('time', 'Time', contCatScore('time'), continuityIssues.filter(i => i.category === 'time').length, 'flags', 'deterministic', 'max(0, 100 - warn×10 - info×3)'),
       makeComp('story_action', 'Story & Action', contCatScore('story_action'), continuityIssues.filter(i => (i.category || 'story_action') === 'story_action').length, 'flags', 'deterministic', 'max(0, 100 - warn×10 - info×3)'),
     ],
-    production: totalScenes > 0 ? (() => {
-      const SUPPORTED_CATS = ['Cast', 'Locations', 'Props', 'Vehicles', 'Costumes', 'Practical FX', 'Animals'];
-      let catCovPct = null;
-      let catRaw = 'Unavailable';
-      let catAvail = false;
-      if (productionExtraction && typeof productionExtraction === 'object' && productionExtraction.byCategory && typeof productionExtraction.byCategory === 'object') {
-        const populatedCount = SUPPORTED_CATS.filter(cat => (Number(productionExtraction.byCategory[cat]) || 0) > 0).length;
-        catCovPct = (populatedCount / SUPPORTED_CATS.length) * 100;
-        catRaw = `${populatedCount}/${SUPPORTED_CATS.length}`;
-        catAvail = true;
-      }
-      return [
-        makeComp('heading_coverage', 'Heading Coverage', headingCoverage * 100, `${standardHeadings}/${totalScenes}`, 'ratio', 'deterministic', 'standardHeadings / totalScenes × 100'),
-        makeComp('location_clarity', 'Location Clarity', locClarityRatio * 100, Math.round(locClarityRatio * 100), '%', 'deterministic', 'clearLocations / totalScenes × 100'),
-        {
-          key: 'category_coverage',
-          label: 'Production Category Coverage',
-          value: catAvail ? Math.round(catCovPct) : null,
-          raw_value: catRaw,
-          unit: 'categories',
-          source: 'deterministic production extractor',
-          method: 'Populated supported categories / 7 supported categories × 100',
-          available: catAvail
-        },
-      ];
-    })() : [],
+    production: totalScenes > 0 ? [
+      makeComp('heading_coverage', 'Heading Coverage', headingCoverage * 100, `${standardHeadings}/${totalScenes}`, 'ratio', 'deterministic', 'standardHeadings / totalScenes × 100'),
+      makeComp('location_clarity', 'Location Clarity', locClarityRatio * 100, Math.round(locClarityRatio * 100), '%', 'deterministic', 'clearLocations / totalScenes × 100'),
+      buildProductionCategoryCoverageComp(productionExtraction),
+    ] : [
+      makeComp('heading_coverage', 'Heading Coverage', null, '0/0', 'ratio', 'deterministic', 'standardHeadings / totalScenes × 100'),
+      makeComp('location_clarity', 'Location Clarity', null, '0%', '%', 'deterministic', 'clearLocations / totalScenes × 100'),
+      buildProductionCategoryCoverageComp(productionExtraction),
+    ],
     characterArc: (speakingCharCount >= 1 && totalScenes >= 1) ? [
       makeComp('lead_spread', 'Lead Spread', (spreadPtsRadar / 45) * 100, leadProgRadar.filter(c => c > 0).length, 'quarters', 'deterministic', 'spreadPts / 45 × 100'),
       makeComp('share_balance', 'Share Balance', (shareBalancePtsRadar / 35) * 100, topSpeakerShare, '%', 'deterministic', 'shareBalancePts / 35 × 100'),
@@ -1235,7 +1256,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
   };
 }
 
-function buildEmptyAnalysisResponse({ script, screenplay, context, contentSha256, elapsedMs }) {
+function buildEmptyAnalysisResponse({ script, screenplay, context, contentSha256, elapsedMs, productionExtraction = null }) {
   return {
     analysisVersion: 'phase5.2-deterministic-1.0.0',
     evidenceModel: 'deterministic_telemetry_only',
@@ -1341,7 +1362,19 @@ function buildEmptyAnalysisResponse({ script, screenplay, context, contentSha256
       ]
     },
     dialogueIssues: [],
-    radarProfiles: { pacing: [], dialogue: [], formatting: [], continuity: [], production: [], characterArc: [], storyStructure: [] },
+    radarProfiles: {
+      pacing: [],
+      dialogue: [],
+      formatting: [],
+      continuity: [],
+      production: [
+        { key: 'heading_coverage', label: 'Heading Coverage', value: null, raw_value: '0/0', unit: 'ratio', source: 'deterministic', method: 'standardHeadings / totalScenes × 100', available: false },
+        { key: 'location_clarity', label: 'Location Clarity', value: null, raw_value: '0%', unit: '%', source: 'deterministic', method: 'clearLocations / totalScenes × 100', available: false },
+        buildProductionCategoryCoverageComp(productionExtraction),
+      ],
+      characterArc: [],
+      storyStructure: []
+    },
     continuity: { issuesCount: 0, warningsCount: 0, issues: [] },
     advanced: computeAdvancedIntelligence({ scenes: [] })
   };

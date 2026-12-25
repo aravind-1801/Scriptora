@@ -58,6 +58,7 @@ import {
   getCachedAiRecord,
   saveCachedAiRecord,
   runWithInFlightDedup,
+  formatCacheHitMeta,
 } from './aiCacheService.js';
 
 const MAX_HISTORY_MESSAGES = 24;
@@ -830,9 +831,7 @@ export async function generateModuleInsight({
     if (cachedRec?.payload && cachedRec.payload.available === true) {
       return {
         ...cachedRec.payload,
-        cached: true,
-        persisted: !cachedRec.is_e2ee,
-        storage_scope: cachedRec.is_e2ee ? 'memory_e2ee_only' : 'durable_cloud',
+        ...formatCacheHitMeta(cachedRec),
       };
     }
   }
@@ -860,9 +859,7 @@ export async function generateModuleInsight({
       if (again?.payload && again.payload.available === true) {
         return {
           ...again.payload,
-          cached: true,
-          persisted: !again.is_e2ee,
-          storage_scope: again.is_e2ee ? 'memory_e2ee_only' : 'durable_cloud',
+          ...formatCacheHitMeta(again),
         };
       }
     }
@@ -1164,7 +1161,7 @@ export async function generateDialogueAudit({
   if (userId && canonicalSha && !bypassCache) {
     const cachedRec = getCachedAiRecord({ userId, scriptId, moduleKey: 'dialogue_audit', canonicalContentSha256: canonicalSha, kind: 'insight' });
     if (cachedRec?.payload && cachedRec.payload.available === true) {
-      return { ...cachedRec.payload, cached: true, persisted: !cachedRec.is_e2ee, storage_scope: cachedRec.is_e2ee ? 'memory_e2ee_only' : 'durable_cloud' };
+      return { ...cachedRec.payload, ...formatCacheHitMeta(cachedRec) };
     }
   }
 
@@ -1177,15 +1174,17 @@ export async function generateDialogueAudit({
     if (userId && canonicalSha && !bypassCache) {
       const again = getCachedAiRecord({ userId, scriptId, moduleKey: 'dialogue_audit', canonicalContentSha256: canonicalSha, kind: 'insight' });
       if (again?.payload && again.payload.available === true) {
-        return { ...again.payload, cached: true, persisted: !again.is_e2ee };
+        return { ...again.payload, ...formatCacheHitMeta(again) };
       }
     }
 
-    const contextWindows = [];
+    // Collect ALL dialogue-containing scenes and ALL eligible dialogue blocks (no 18-scene cap).
+    const allSceneWindows = [];
     const blockLookup = new Map();
     const sceneLookup = new Map();
+    let dialogueBlocksEligible = 0;
 
-    for (let si = 0; si < screenplay.scenes.length && contextWindows.length < 18; si++) {
+    for (let si = 0; si < screenplay.scenes.length; si++) {
       const sc = screenplay.scenes[si];
       const sceneNumber = Number(sc.number || si + 1);
       const sceneId = sc.id || `scene_${sceneNumber}`;
@@ -1193,6 +1192,8 @@ export async function generateDialogueAudit({
       sceneLookup.set(sceneId, { sceneNumber, sceneId, heading: sc.slugline || sc.heading || `Scene ${sceneNumber}` });
 
       let curCue = null;
+      let sceneHasDialogue = false;
+      let sceneDlgBlocks = 0;
       const windowLines = [];
       for (let bi = 0; bi < blocks.length; bi++) {
         const b = blocks[bi];
@@ -1201,6 +1202,11 @@ export async function generateDialogueAudit({
         const bText = String(b.content || b.text || '').trim();
         if (!bText) continue;
         if (bType === 'character') curCue = bText.toUpperCase();
+        if (bType === 'dialogue' || bType === 'dual') {
+          sceneHasDialogue = true;
+          sceneDlgBlocks += 1;
+          dialogueBlocksEligible += 1;
+        }
         blockLookup.set(bId, {
           scene_id: sceneId,
           scene_number: sceneNumber,
@@ -1210,18 +1216,57 @@ export async function generateDialogueAudit({
           character: (bType === 'dialogue' || bType === 'dual' || bType === 'parenthetical') ? curCue : (bType === 'character' ? curCue : null),
         });
         if (bType === 'action' || bType === 'shot') curCue = null;
-        if (windowLines.length < 18) {
-          windowLines.push(`[block_id=${bId} type=${bType}${curCue && bType === 'dialogue' ? ` cue="${curCue}"` : ''}] ${bText.slice(0, 260)}`);
-        }
+        windowLines.push(`[block_id=${bId} type=${bType}${curCue && (bType === 'dialogue' || bType === 'dual') ? ` cue="${curCue}"` : ''}] ${bText.slice(0, 320)}`);
       }
-      if (windowLines.some(l => l.includes('type=dialogue'))) {
-        contextWindows.push(`SCENE ${sceneNumber} (scene_id=${sceneId}, heading="${sc.slugline || sc.heading || ''}"):\n${windowLines.join('\n')}`);
+      if (sceneHasDialogue) {
+        allSceneWindows.push({
+          sceneId,
+          sceneNumber,
+          dialogueBlocks: sceneDlgBlocks,
+          text: `SCENE ${sceneNumber} (scene_id=${sceneId}, heading="${sc.slugline || sc.heading || ''}"):\n${windowLines.join('\n')}`,
+        });
       }
     }
 
-    if (contextWindows.length === 0) {
-      return { available: true, answer_summary: 'No dialogue blocks found to audit.', findings: [], rejected_findings: [], content_sha256: canonicalSha, canonical_content_sha256: canonicalSha, provider: llmStatus.provider, model: llmStatus.model };
+    if (allSceneWindows.length === 0) {
+      return {
+        available: true,
+        answer_summary: 'No dialogue blocks found to audit.',
+        findings: [],
+        rejected_findings: [],
+        coverage: {
+          scenes_total: screenplay.scenes.length,
+          dialogue_scenes_total: 0,
+          dialogue_scenes_audited: 0,
+          dialogue_blocks_eligible: 0,
+          dialogue_blocks_audited: 0,
+          batches_total: 0,
+          batches_succeeded: 0,
+          failed_batches: 0,
+          complete: true,
+        },
+        content_sha256: canonicalSha,
+        canonical_content_sha256: canonicalSha,
+        provider: llmStatus.provider,
+        model: llmStatus.model,
+      };
     }
+
+    // Group into bounded character-budget batches so long screenplays achieve full coverage.
+    const BATCH_CHAR_BUDGET = 8500;
+    const batches = [];
+    let curBatch = [];
+    let curChars = 0;
+    for (const sw of allSceneWindows) {
+      if (curBatch.length > 0 && curChars + sw.text.length > BATCH_CHAR_BUDGET) {
+        batches.push(curBatch);
+        curBatch = [];
+        curChars = 0;
+      }
+      curBatch.push(sw);
+      curChars += sw.text.length;
+    }
+    if (curBatch.length > 0) batches.push(curBatch);
 
     const systemPrompt = [
       'You are SCRIPTORA Dialogue Auditor. Evaluate dialogue strictly inside its written scene context.',
@@ -1232,80 +1277,156 @@ export async function generateDialogueAudit({
       '3. speaker_attribution: potential mismatch where a line appears assigned to the wrong character. ALWAYS respect intentional (V.O.), (O.S.), phone calls, dual dialogue, flashbacks, anonymous speakers, and deliberate voice shifts. Only flag with strong contextual evidence.',
       '4. repeated_dialogue: distinguish accidental redundancy from intentional catchphrases, emotional rhythm, or motifs.',
       '5. structural_dialogue: meaningful dialogue/action structure or association issues.',
-      'NEVER invent scene_id, block_id, character, or quote. Every quote MUST appear verbatim in the exact referenced block_id.',
+      'NEVER invent scene_id, block_id, character, or quote. Every quote MUST appear verbatim in the exact referenced block_id. Require non-empty reason and suggestion.',
       'Respond STRICTLY as JSON: {"available":true,"answer_summary":"1-2 sentence overview","findings":[{"id":"stable-id","type":"extended_dialogue|delivery_clarification|speaker_attribution|repeated_dialogue|structural_dialogue","severity":"INFO|WARNING","confidence":0.0,"scene_id":"...","scene_number":1,"block_id":"...","character":"...","quote":"exact verbatim text","reason":"evidence-grounded explanation","suggestion":"concrete recommendation","source":"ai","status":"needs_review"}]}.',
     ].join('\n');
 
-    const llmRes = await generateGroundedCompletion({
-      systemPrompt,
-      userPrompt: contextWindows.join('\n\n---\n\n'),
-      consentGranted,
-      fetchImpl,
-    });
-
-    if (!llmRes.available || !llmRes.parsed) {
-      return { available: false, source: llmRes.reason === 'explicit_ai_consent_required' ? 'consent_required' : 'unavailable', reason: llmRes.reason || 'llm_failed', findings: [], rejected_findings: [], answer_summary: llmRes.reason === 'explicit_ai_consent_required' ? AI_CONSENT_REQUIRED_MESSAGE : formatSafeLlmErrorMessage(llmRes.reason) };
-    }
-
     const ALLOWED_TYPES = new Set(['extended_dialogue', 'delivery_clarification', 'speaker_attribution', 'repeated_dialogue', 'structural_dialogue']);
-    const rawFindings = Array.isArray(llmRes.parsed.findings) ? llmRes.parsed.findings : [];
-    const validatedFindings = [];
-    const rejectedFindings = [];
+    const DIALOGUE_BLOCK_TYPES = new Set(['dialogue', 'dual', 'parenthetical', 'character']);
+    const MIN_CONFIDENCE = 0.55;
 
-    for (const f of rawFindings) {
-      const fType = String(f?.type || '').toLowerCase();
-      if (!ALLOWED_TYPES.has(fType)) { rejectedFindings.push({ reason: 'invalid_type', type: fType }); continue; }
-      const sid = String(f?.scene_id || '');
-      const sceneMeta = sceneLookup.get(sid);
-      if (!sceneMeta) { rejectedFindings.push({ reason: 'unknown_scene_id', scene_id: sid }); continue; }
-      const bid = String(f?.block_id || '');
-      const blk = blockLookup.get(bid);
-      if (!blk || blk.scene_id !== sid) { rejectedFindings.push({ reason: 'unknown_block_id', scene_id: sid, block_id: bid }); continue; }
-      const quote = String(f?.quote || '').trim();
-      if (!quote || !blk.text.includes(quote)) { rejectedFindings.push({ reason: 'non_verbatim_quote', scene_id: sid, block_id: bid, quote: quote.slice(0, 80) }); continue; }
-      const conf = Number(f?.confidence);
-      const safeConf = Number.isFinite(conf) ? Math.max(0, Math.min(1, Number(conf.toFixed(2)))) : 0.5;
-      validatedFindings.push({
-        id: String(f?.id || `ai_dlg:${sid}:${bid}:${fType}`),
-        type: fType,
-        severity: f?.severity === 'WARNING' ? 'WARNING' : 'INFO',
-        confidence: safeConf,
-        scene_id: sid,
-        scene_number: sceneMeta.sceneNumber,
-        block_id: bid,
-        character: String(f?.character || blk.character || '').trim() || null,
-        quote,
-        reason: String(f?.reason || '').trim(),
-        suggestion: String(f?.suggestion || '').trim(),
-        source: 'ai',
-        status: 'needs_review',
+    const validatedFindings = [];
+    const seenFindingKeys = new Set();
+    const rejectedFindings = [];
+    const summaries = [];
+    let batchesSucceeded = 0;
+    let failedBatches = 0;
+    let dialogueScenesAudited = 0;
+    let dialogueBlocksAudited = 0;
+    let lastProvider = llmStatus.provider;
+    let lastModel = llmStatus.model;
+    let lastFailureReason = null;
+
+    for (const batch of batches) {
+      const llmRes = await generateGroundedCompletion({
+        systemPrompt,
+        userPrompt: batch.map(b => b.text).join('\n\n---\n\n'),
+        consentGranted,
+        fetchImpl,
       });
+
+      if (!llmRes.available || !llmRes.parsed) {
+        failedBatches += 1;
+        lastFailureReason = llmRes.reason || 'llm_failed';
+        continue;
+      }
+
+      batchesSucceeded += 1;
+      lastProvider = llmRes.provider || lastProvider;
+      lastModel = llmRes.model || lastModel;
+      dialogueScenesAudited += batch.length;
+      dialogueBlocksAudited += batch.reduce((acc, s) => acc + s.dialogueBlocks, 0);
+      if (llmRes.parsed.answer_summary) summaries.push(String(llmRes.parsed.answer_summary).trim());
+
+      const rawFindings = Array.isArray(llmRes.parsed.findings) ? llmRes.parsed.findings : [];
+      for (const f of rawFindings) {
+        const fType = String(f?.type || '').toLowerCase();
+        if (!ALLOWED_TYPES.has(fType)) { rejectedFindings.push({ reason: 'invalid_type', type: fType }); continue; }
+        const sid = String(f?.scene_id || '');
+        const sceneMeta = sceneLookup.get(sid);
+        if (!sceneMeta) { rejectedFindings.push({ reason: 'unknown_scene_id', scene_id: sid }); continue; }
+        const bid = String(f?.block_id || '');
+        const blk = blockLookup.get(bid);
+        if (!blk || blk.scene_id !== sid) { rejectedFindings.push({ reason: 'unknown_block_id', scene_id: sid, block_id: bid }); continue; }
+        // Validate issue semantics against actual block type
+        if (fType !== 'structural_dialogue' && !DIALOGUE_BLOCK_TYPES.has(blk.type)) {
+          rejectedFindings.push({ reason: 'incompatible_block_type', scene_id: sid, block_id: bid, block_type: blk.type, type: fType });
+          continue;
+        }
+        const quote = String(f?.quote || '').trim();
+        if (!quote || !blk.text.includes(quote)) { rejectedFindings.push({ reason: 'non_verbatim_quote', scene_id: sid, block_id: bid, quote: quote.slice(0, 80) }); continue; }
+        const reason = String(f?.reason || '').trim();
+        const suggestion = String(f?.suggestion || '').trim();
+        if (!reason || !suggestion) { rejectedFindings.push({ reason: 'missing_reason_or_suggestion', scene_id: sid, block_id: bid }); continue; }
+        const conf = Number(f?.confidence);
+        if (!Number.isFinite(conf) || conf < MIN_CONFIDENCE) {
+          rejectedFindings.push({ reason: 'below_confidence_threshold', scene_id: sid, block_id: bid, confidence: conf });
+          continue;
+        }
+        const safeConf = Math.max(0, Math.min(1, Number(conf.toFixed(2))));
+        const dedupKey = `${sid}:${bid}:${fType}`;
+        if (seenFindingKeys.has(dedupKey)) continue;
+        seenFindingKeys.add(dedupKey);
+        validatedFindings.push({
+          id: String(f?.id || `ai_dlg:${sid}:${bid}:${fType}`),
+          type: fType,
+          severity: f?.severity === 'WARNING' ? 'WARNING' : 'INFO',
+          confidence: safeConf,
+          scene_id: sid,
+          scene_number: sceneMeta.sceneNumber,
+          block_id: bid,
+          character: String(blk.character || f?.character || '').trim() || null,
+          quote,
+          reason,
+          suggestion,
+          source: 'ai',
+          status: 'needs_review',
+        });
+      }
     }
+
+    if (batchesSucceeded === 0) {
+      return {
+        available: false,
+        source: lastFailureReason === 'explicit_ai_consent_required' ? 'consent_required' : 'unavailable',
+        reason: lastFailureReason || 'llm_failed',
+        findings: [],
+        rejected_findings: rejectedFindings,
+        coverage: {
+          scenes_total: screenplay.scenes.length,
+          dialogue_scenes_total: allSceneWindows.length,
+          dialogue_scenes_audited: 0,
+          dialogue_blocks_eligible: dialogueBlocksEligible,
+          dialogue_blocks_audited: 0,
+          batches_total: batches.length,
+          batches_succeeded: 0,
+          failed_batches: failedBatches,
+          complete: false,
+        },
+        answer_summary: lastFailureReason === 'explicit_ai_consent_required' ? AI_CONSENT_REQUIRED_MESSAGE : formatSafeLlmErrorMessage(lastFailureReason),
+      };
+    }
+
+    const complete = failedBatches === 0 && dialogueBlocksAudited === dialogueBlocksEligible;
+    const coverage = {
+      scenes_total: screenplay.scenes.length,
+      dialogue_scenes_total: allSceneWindows.length,
+      dialogue_scenes_audited: dialogueScenesAudited,
+      dialogue_blocks_eligible: dialogueBlocksEligible,
+      dialogue_blocks_audited: dialogueBlocksAudited,
+      batches_total: batches.length,
+      batches_succeeded: batchesSucceeded,
+      failed_batches: failedBatches,
+      complete,
+    };
 
     const payload = {
       available: true,
       module: 'dialogue_audit',
-      answer_summary: String(llmRes.parsed.answer_summary || 'Contextual dialogue review completed.').trim(),
+      answer_summary: complete
+        ? (summaries[0] || 'Contextual dialogue review completed across the full screenplay.')
+        : `Partial dialogue audit completed (${dialogueScenesAudited}/${allSceneWindows.length} dialogue scenes, ${dialogueBlocksAudited}/${dialogueBlocksEligible} dialogue blocks).`,
       findings: validatedFindings,
       rejected_findings: rejectedFindings,
+      coverage,
       content_sha256: canonicalSha,
       canonical_content_sha256: canonicalSha,
-      provider: llmRes.provider,
-      model: llmRes.model,
+      provider: lastProvider,
+      model: lastModel,
     };
 
-    if (userId && canonicalSha) {
+    if (userId && canonicalSha && complete) {
       const saveOpts = { userId, scriptId, moduleKey: 'dialogue_audit', canonicalContentSha256: canonicalSha, isE2ee, kind: 'insight', payload };
       if (saveShardFn) saveOpts.saveShardFn = saveShardFn;
       const savedMeta = await saveCachedAiRecord(saveOpts);
       return { ...payload, cached: false, persisted: savedMeta.persisted, persistence_error: savedMeta.persistence_error, storage_scope: savedMeta.storage_scope };
     }
-    return { ...payload, cached: false, persisted: false, storage_scope: 'ephemeral' };
+    return { ...payload, cached: false, persisted: false, persistence_error: complete ? null : 'partial_audit_not_cached', storage_scope: 'ephemeral' };
   });
 }
 
 /**
- * Durable, revision-scoped Solution generator for AI Limitations.
+ * Durable, revision-scoped Solution generator targeting the ACTUAL limitation source context.
  */
 export async function generateModuleSolution({
   scriptId,
@@ -1313,6 +1434,10 @@ export async function generateModuleSolution({
   moduleKey,
   limitationId,
   limitationText,
+  targetSceneId = null,
+  targetSceneNumber = null,
+  targetBlockId = null,
+  evidenceQuote = null,
   isE2ee = false,
   consentGranted = false,
   fetchImpl = globalThis.fetch,
@@ -1334,7 +1459,7 @@ export async function generateModuleSolution({
   if (userId && canonicalSha) {
     const cachedRec = getCachedAiRecord({ userId, scriptId, moduleKey, canonicalContentSha256: canonicalSha, kind: 'solution', limitationId: limId });
     if (cachedRec?.payload && cachedRec.payload.available === true) {
-      return { ...cachedRec.payload, cached: true, persisted: !cachedRec.is_e2ee };
+      return { ...cachedRec.payload, ...formatCacheHitMeta(cachedRec) };
     }
   }
 
@@ -1344,21 +1469,85 @@ export async function generateModuleSolution({
   }
 
   return runWithInFlightDedup(cacheId, async () => {
-    const sceneExcerpt = screenplay.scenes.slice(0, 10).map((sc, i) => {
-      const n = Number(sc.number || i + 1);
-      const body = (sc.blocks || []).slice(0, 6).map(b => String(b.content || b.text || '').trim()).filter(Boolean).join(' / ');
-      return `Scene ${n} (${sc.slugline || sc.heading || ''}): ${body.slice(0, 260)}`;
-    }).join('\n');
+    // 1. Resolve target scene/block strictly from current screenplay (never blindly take first 10 scenes!).
+    let resolvedScene = null;
+    let resolvedBlockId = null;
+
+    if (targetSceneId || targetSceneNumber != null || targetBlockId) {
+      for (let i = 0; i < screenplay.scenes.length; i++) {
+        const sc = screenplay.scenes[i];
+        const scId = sc.id || `scene_${sc.number || i + 1}`;
+        const scNum = Number(sc.number || i + 1);
+        const blocks = Array.isArray(sc.blocks) ? sc.blocks : [];
+        if (targetBlockId) {
+          const matchBlk = blocks.find(b => b?.id === targetBlockId);
+          if (matchBlk) {
+            resolvedScene = { scene: sc, sceneId: scId, sceneNumber: scNum };
+            resolvedBlockId = matchBlk.id;
+            break;
+          }
+        }
+        if ((targetSceneId && scId === targetSceneId) || (targetSceneNumber != null && scNum === Number(targetSceneNumber))) {
+          resolvedScene = { scene: sc, sceneId: scId, sceneNumber: scNum };
+          break;
+        }
+      }
+    }
+
+    // 2. Fallback: RAG retrieval across ALL scenes of the screenplay using limitation/quote text.
+    let retrievedContextChunks = [];
+    if (!resolvedScene) {
+      const searchQuery = [evidenceQuote, limitationText].filter(Boolean).join(' ').trim();
+      if (searchQuery) {
+        try {
+          const rag = await retrieveEvidence({
+            scriptId,
+            ownerId: userId,
+            screenplay,
+            query: searchQuery,
+            mode: consentGranted ? 'hybrid' : 'bm25',
+            isE2ee,
+            consentGranted,
+            topK: 4,
+          });
+          const rawHits = Array.isArray(rag?.results) ? rag.results : [];
+          // Require genuine lexical relevance before claiming a fallback target resolved
+          const relevantHits = rawHits.filter(h => (Number(h?.bm25_score) || 0) > 0 || (Number(h?.dense_score) || 0) >= 0.45);
+          retrievedContextChunks = relevantHits.map(h => h.chunk || h).filter(c => c && c.scene_id);
+          if (retrievedContextChunks.length > 0) {
+            const top = retrievedContextChunks[0];
+            const idx = screenplay.scenes.findIndex((s, i) => (s.id || `scene_${s.number || i + 1}`) === top.scene_id);
+            if (idx >= 0) {
+              const sc = screenplay.scenes[idx];
+              resolvedScene = { scene: sc, sceneId: top.scene_id, sceneNumber: Number(sc.number || idx + 1) };
+              resolvedBlockId = Array.isArray(top.block_ids) && top.block_ids.length > 0 ? top.block_ids[0] : null;
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    // Build targeted context strictly from resolved scene (or retrieved scenes) — never invent a source!
+    let targetContext = '';
+    if (resolvedScene) {
+      const blocks = Array.isArray(resolvedScene.scene.blocks) ? resolvedScene.scene.blocks : [];
+      const body = blocks.map((b, bi) => `[block_id=${b.id || `${resolvedScene.sceneId}_blk_${bi + 1}`} type=${b.type || 'action'}] ${String(b.content || b.text || '').trim()}`).filter(l => !l.endsWith('] ')).join('\n');
+      targetContext = `TARGET SCENE ${resolvedScene.sceneNumber} (scene_id=${resolvedScene.sceneId}, heading="${resolvedScene.scene.slugline || resolvedScene.scene.heading || ''}"):\n${body.slice(0, 3500)}`;
+    } else if (retrievedContextChunks.length > 0) {
+      targetContext = retrievedContextChunks.map(c => `SCENE ${c.scene_number} (scene_id=${c.scene_id}):\n${String(c.text || '').slice(0, 1200)}`).join('\n\n');
+    } else {
+      targetContext = 'NO SPECIFIC SCENE OR BLOCK COULD BE CONFIDENTLY RESOLVED FOR THIS LIMITATION. Do NOT invent a scene number, block ID, or quotation.';
+    }
 
     const systemPrompt = [
-      'You are SCRIPTORA Script Coach. Suggest a concrete, screenplay-grounded solution for the stated limitation.',
-      'Do NOT invent new plot events or claim to modify the screenplay automatically.',
-      'Respond strictly as JSON: {"solution":"concise actionable suggestion referencing actual scene number(s)"}.',
+      'You are SCRIPTORA Script Coach. Provide a concrete, actionable solution grounded strictly in the provided screenplay context.',
+      'Do NOT invent plot events, scene numbers, block IDs, or quotations. Do NOT claim to modify the screenplay automatically.',
+      'Respond strictly as JSON: {"solution":"concise actionable suggestion","scene_id":null,"block_id":null}.',
     ].join('\n');
 
     const llmRes = await generateGroundedCompletion({
       systemPrompt,
-      userPrompt: `MODULE: ${moduleKey}\nLIMITATION: ${limitationText}\n\nSCREENPLAY EXCERPTS:\n${sceneExcerpt}`,
+      userPrompt: `MODULE: ${moduleKey}\nLIMITATION: ${limitationText}\n${evidenceQuote ? `EVIDENCE QUOTE: ${evidenceQuote}\n` : ''}\n${targetContext}`,
       consentGranted,
       fetchImpl,
     });
@@ -1367,11 +1556,24 @@ export async function generateModuleSolution({
       return { available: false, reason: llmRes.reason || 'llm_failed', text: formatSafeLlmErrorMessage(llmRes.reason) };
     }
 
+    // Validate returned scene/block references against canonical screenplay (never trust unverified refs).
+    const validSceneIds = new Set((canonical.chunks || []).map(c => c.scene_id));
+    const retSceneId = llmRes.parsed.scene_id && validSceneIds.has(String(llmRes.parsed.scene_id))
+      ? String(llmRes.parsed.scene_id)
+      : (resolvedScene ? resolvedScene.sceneId : null);
+    const retBlockId = llmRes.parsed.block_id && canonical.blocksById?.has(String(llmRes.parsed.block_id))
+      ? String(llmRes.parsed.block_id)
+      : resolvedBlockId;
+
     const payload = {
       available: true,
       module: moduleKey,
       limitation_id: limId,
       solution: String(llmRes.parsed.solution).trim(),
+      target_resolved: Boolean(resolvedScene || retrievedContextChunks.length > 0),
+      scene_id: retSceneId,
+      scene_number: resolvedScene ? resolvedScene.sceneNumber : null,
+      block_id: retBlockId,
       canonical_content_sha256: canonicalSha,
       provider: llmRes.provider,
       model: llmRes.model,
@@ -1381,8 +1583,8 @@ export async function generateModuleSolution({
       const saveOpts = { userId, scriptId, moduleKey, canonicalContentSha256: canonicalSha, isE2ee, kind: 'solution', limitationId: limId, payload };
       if (saveShardFn) saveOpts.saveShardFn = saveShardFn;
       const savedMeta = await saveCachedAiRecord(saveOpts);
-      return { ...payload, cached: false, persisted: savedMeta.persisted, persistence_error: savedMeta.persistence_error };
+      return { ...payload, cached: false, persisted: savedMeta.persisted, persistence_error: savedMeta.persistence_error, storage_scope: savedMeta.storage_scope };
     }
-    return { ...payload, cached: false, persisted: false };
+    return { ...payload, cached: false, persisted: false, persistence_error: null, storage_scope: 'ephemeral' };
   });
 }

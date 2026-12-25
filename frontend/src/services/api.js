@@ -3045,7 +3045,7 @@ export async function fetchDialogueAudit(scriptId) {
   return { available: false, reason: 'unexpected_response', findings: [] };
 }
 
-export async function fetchModuleSolution(scriptId, { module, limitationId, limitationText }) {
+export async function fetchModuleSolution(scriptId, { module, limitationId, limitationText, targetSceneId = null, targetSceneNumber = null, targetBlockId = null, evidenceQuote = null }) {
   if (!scriptId || !module) return { available: false, reason: 'missing_script', text: 'Select a screenplay first.' };
   if (isLocalMode()) {
     return { available: false, reason: 'local_mode', text: 'External AI solutions require a cloud-connected screenplay.' };
@@ -3053,7 +3053,7 @@ export async function fetchModuleSolution(scriptId, { module, limitationId, limi
   try {
     const data = await request(`/intelligence/${scriptId}/module-solution`, {
       method: 'POST',
-      body: JSON.stringify({ module, limitationId, limitationText })
+      body: JSON.stringify({ module, limitationId, limitationText, targetSceneId, targetSceneNumber, targetBlockId, evidenceQuote })
     });
     if (data && typeof data === 'object') return data;
   } catch (err) {

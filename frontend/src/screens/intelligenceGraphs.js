@@ -3,7 +3,8 @@ import { renderBottomNav } from '../components/bottomNav.js';
 import { store } from '../state/store.js';
 import * as api from '../services/api.js';
 import { resolveScreenplaySync, resolveAnalysisSync } from '../utils/intelligenceClient.js';
-import { readCachedAiInsight, getActiveOwnerScope } from '../utils/aiInsightCache.js';
+import { isLocalMode } from '../services/dataMode.js';
+import { readCachedAiInsight, readServerAiSummary, hydrateServerAiCacheSummary, getActiveOwnerScope } from '../utils/aiInsightCache.js';
 import { renderRadarChartSvg } from '../utils/radarChart.js';
 
 function aiBreakdownToAxes(cached, spec) {
@@ -43,9 +44,16 @@ export function renderIntelligenceGraphsScreen(scriptIdParam = null) {
   const ownerId = getActiveOwnerScope(store);
   const hasContent = (analysis?.summary?.wordCount || 0) > 0;
 
-  const emotionCache = hasContent ? readCachedAiInsight({ ownerId, scriptId, moduleKey: 'emotion', clientRevisionHash: clientHash }) : null;
-  const themeCache = hasContent ? readCachedAiInsight({ ownerId, scriptId, moduleKey: 'theme', clientRevisionHash: clientHash }) : null;
-  const cinemaCache = hasContent ? readCachedAiInsight({ ownerId, scriptId, moduleKey: 'cinema', clientRevisionHash: clientHash }) : null;
+  const serverSummary = hasContent ? readServerAiSummary({ ownerId, scriptId, clientRevisionHash: clientHash }) : null;
+  const resolveModCache = (modKey) => {
+    const localFull = hasContent ? readCachedAiInsight({ ownerId, scriptId, moduleKey: modKey, clientRevisionHash: clientHash }) : null;
+    if (localFull) return localFull;
+    if (serverSummary && serverSummary[modKey]?.available) return serverSummary[modKey];
+    return null;
+  };
+  const emotionCache = resolveModCache('emotion');
+  const themeCache = resolveModCache('theme');
+  const cinemaCache = resolveModCache('cinema');
 
   const overallAxes = [
     { label: 'Pacing', value: hasContent ? (scores.pacing ?? null) : null },
@@ -227,6 +235,25 @@ export function attachIntelligenceGraphsEvents(navigate) {
     api.getScreenplay(scriptId).then(sp => {
       if (sp && Array.isArray(sp.scenes)) {
         store.setState({ screenplay: sp });
+        navigate('/intelligence/graphs', true);
+      }
+    }).catch(() => {});
+  } else if (scriptId && !isLocalMode()) {
+    const spNow = resolveScreenplaySync(scriptId);
+    const scrNow = store.state.scripts?.find(s => s.id === scriptId) || null;
+    const anNow = resolveAnalysisSync(scrNow, spNow);
+    const expectedScriptId = scriptId;
+    const expectedRev = anNow?.contentSha256 || 'default';
+    hydrateServerAiCacheSummary({
+      ownerId: getActiveOwnerScope(store),
+      scriptId: expectedScriptId,
+      clientRevisionHash: expectedRev,
+      fetchSummaryFn: api.fetchAiCacheSummary,
+    }).then(({ updated }) => {
+      if (!updated) return;
+      if (store.state.selectedScriptId && store.state.selectedScriptId !== expectedScriptId) return;
+      const curPath = window.scriptoraRouter?.normalizePath(window.location.hash.slice(1) || window.location.pathname);
+      if (curPath === '/intelligence/graphs') {
         navigate('/intelligence/graphs', true);
       }
     }).catch(() => {});

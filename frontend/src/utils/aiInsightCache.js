@@ -138,3 +138,47 @@ export function readCachedSolution({ ownerId = 'anon', scriptId, moduleKey, clie
 export function getActiveOwnerScope(store) {
   return store?.state?.user?.id || store?.state?.user?.uid || store?.state?.user?.email || 'local';
 }
+
+const serverSummaryCache = new Map(); // `${ownerId}:${scriptId}:${clientRevisionHash}` -> modules map
+
+export function readServerAiSummary({ ownerId = 'anon', scriptId, clientRevisionHash }) {
+  if (!scriptId || !clientRevisionHash) return null;
+  const k = `${String(ownerId || 'anon')}:${String(scriptId)}:${String(clientRevisionHash)}`;
+  return serverSummaryCache.get(k) || null;
+}
+
+/**
+ * Hydrate lightweight current-revision AI scores & breakdowns from the durable server cache.
+ * NEVER triggers AI generation; NEVER merges summaries into full answers or evidence reports.
+ */
+export async function hydrateServerAiCacheSummary({ ownerId = 'anon', scriptId, clientRevisionHash, fetchSummaryFn }) {
+  if (!scriptId || !clientRevisionHash || typeof fetchSummaryFn !== 'function') return { updated: false, modules: null };
+  const data = await fetchSummaryFn(scriptId);
+  if (!data || typeof data !== 'object' || !data.modules || typeof data.modules !== 'object') {
+    return { updated: false, modules: null };
+  }
+  const canonicalSha = data.canonical_content_sha256 || null;
+  const cleanModules = {};
+  for (const [modKey, entry] of Object.entries(data.modules)) {
+    if (!entry || entry.available !== true) continue;
+    if (canonicalSha && entry.canonical_content_sha256 && entry.canonical_content_sha256 !== canonicalSha) continue;
+    const scoreVal = (typeof entry.score === 'number' && Number.isFinite(entry.score) && entry.score >= 0 && entry.score <= 100)
+      ? Math.round(entry.score)
+      : null;
+    cleanModules[modKey] = {
+      available: true,
+      module_key: modKey,
+      canonical_content_sha256: entry.canonical_content_sha256 || canonicalSha,
+      score: scoreVal,
+      score_breakdown: entry.score_breakdown && typeof entry.score_breakdown === 'object' ? entry.score_breakdown : {},
+      persisted: Boolean(entry.persisted),
+      storage_scope: entry.storage_scope || 'memory_fallback',
+      summary_only: true,
+    };
+  }
+  const k = `${String(ownerId || 'anon')}:${String(scriptId)}:${String(clientRevisionHash)}`;
+  const prev = serverSummaryCache.get(k);
+  const changed = JSON.stringify(prev || {}) !== JSON.stringify(cleanModules);
+  serverSummaryCache.set(k, cleanModules);
+  return { updated: changed && Object.keys(cleanModules).length > 0, modules: cleanModules };
+}

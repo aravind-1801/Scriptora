@@ -9,17 +9,8 @@
  * - Preserves existing manual additions, user corrections, and confirmed records.
  */
 
-import { cleanCharacterCue, parseSluglineParts } from './screenplayAnalytics.js';
-
-export const SUPPORTED_PRODUCTION_CATEGORIES = Object.freeze([
-  'Cast',
-  'Locations',
-  'Props',
-  'Vehicles',
-  'Costumes',
-  'Practical FX',
-  'Animals'
-]);
+import { cleanCharacterCue, parseSluglineParts, SUPPORTED_PRODUCTION_CATEGORIES } from './screenplayAnalytics.js';
+export { SUPPORTED_PRODUCTION_CATEGORIES };
 
 const GAZETTEERS = Object.freeze({
   Vehicles: [

@@ -452,6 +452,7 @@ function buildAiModuleFindings(moduleKey, result = null, state = 'ready') {
   const hasScriptCorrectable = scriptCorrectablePoints.length > 0;
 
   if (limPoints.length > 0 || sourceLine) {
+    const firstEv = evList.find(e => e && (e.scene_id || e.scene_number)) || null;
     findings.push({
       scene: 'Limitations',
       tag: hasTechnicalValidationNote && !hasScriptCorrectable ? 'Technical Note' : 'Limitations',
@@ -463,6 +464,10 @@ function buildAiModuleFindings(moduleKey, result = null, state = 'ready') {
       canGetSolution: hasScriptCorrectable,
       limitationId: `${moduleKey}:${limPoints.slice(0, 2).join('|').slice(0, 60)}`,
       solutionPrompt: scriptCorrectablePoints.join('; '),
+      targetSceneId: firstEv?.scene_id || null,
+      targetSceneNumber: firstEv?.scene_number ? Number(firstEv.scene_number) : null,
+      targetBlockId: Array.isArray(firstEv?.block_ids) && firstEv.block_ids.length > 0 ? firstEv.block_ids[0] : null,
+      evidenceQuote: firstEv?.quote || null,
       targetScene: null,
       hideEditorButton: true,
     });
@@ -1491,7 +1496,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
             <p class="text-xs text-slate-600 mt-1 leading-relaxed whitespace-pre-line">${escapeHtml(f.desc)}</p>
             ${f.isLimitationsCard && f.canGetSolution ? `
             <div class="mt-3 flex flex-col gap-2">
-              <button type="button" class="btn-get-limitation-solution self-start inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer" data-limitation-id="${escapeHtml(f.limitationId || '')}" data-solution-prompt="${escapeHtml(f.solutionPrompt || '')}">
+              <button type="button" class="btn-get-limitation-solution self-start inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold cursor-pointer" data-limitation-id="${escapeHtml(f.limitationId || '')}" data-solution-prompt="${escapeHtml(f.solutionPrompt || '')}" data-target-scene-id="${escapeHtml(f.targetSceneId || '')}" data-target-scene-num="${f.targetSceneNumber ?? ''}" data-target-block-id="${escapeHtml(f.targetBlockId || '')}" data-evidence-quote="${escapeHtml(f.evidenceQuote || '')}">
                 <span class="material-symbols-outlined text-[15px]">auto_fix_high</span>
                 <span>Get Solution</span>
               </button>
@@ -1557,7 +1562,11 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
           const solRes = await api.fetchModuleSolution(scriptId, {
             module: type,
             limitationId: limId,
-            limitationText: btn.getAttribute('data-solution-prompt') || ''
+            limitationText: btn.getAttribute('data-solution-prompt') || '',
+            targetSceneId: btn.getAttribute('data-target-scene-id') || null,
+            targetSceneNumber: btn.getAttribute('data-target-scene-num') ? Number(btn.getAttribute('data-target-scene-num')) : null,
+            targetBlockId: btn.getAttribute('data-target-block-id') || null,
+            evidenceQuote: btn.getAttribute('data-evidence-quote') || null,
           });
           const solText = String(solRes?.solution || '').trim();
           if (solRes?.available && solText) {
