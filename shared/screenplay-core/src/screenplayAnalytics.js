@@ -821,18 +821,61 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     ? Math.max(20, Math.min(90, concisenessPts + balancePts))
     : null;
 
-  // 4. Continuity cleanliness: only checks real character/prefix/time issues (missing DAY/NIGHT NOT penalized)
+  // 4. Continuity — authoritative per-dimension evaluation records (single source of truth for scores, radar, and coverage)
   const continuityWarnings = continuityIssues.filter(i => i.severity === 'WARNING').length;
   const continuityInfos = continuityIssues.filter(i => i.severity === 'INFO').length;
-  const continuityIndicatorScore = totalScenes >= 2
-    ? Math.max(25, Math.min(90, 88 - (continuityWarnings * 10) - (continuityInfos * 3)))
+  const charContEvaluated = characterStats.size >= 2;
+  const locContEvaluated = (standardHeadings + nonStandardHeadings) >= 1;
+  const scenesWithLocAndTod = sceneWordCounts.filter(s => s.location && s.location !== 'UNSPECIFIED' && s.todBucket && s.todBucket !== 'UNSPECIFIED').length;
+  const timeContEvaluated = totalScenes >= 2 && scenesWithLocAndTod >= 2;
+  const storyActionContEvaluated = false; // No deterministic story/action continuity detector executed
+
+  const buildContDim = (catKey, isEval, method, evidenceCount) => {
+    const catIssues = continuityIssues.filter(i => (i.category || 'story_action') === catKey);
+    const wCnt = catIssues.filter(i => i.severity === 'WARNING').length;
+    const iCnt = catIssues.filter(i => i.severity === 'INFO').length;
+    const dimScore = isEval ? Math.max(0, Math.min(90, 88 - (wCnt * 10) - (iCnt * 3))) : null;
+    return {
+      evaluation_status: isEval ? 'FULLY_EVALUATED' : 'NOT_EVALUATED',
+      evaluated: isEval,
+      coverage_percentage: isEval ? 100 : 0,
+      score: dimScore,
+      findings_count: catIssues.length,
+      method,
+      evidence_count: evidenceCount,
+    };
+  };
+
+  const continuityDimensionRecords = {
+    character: buildContDim('character', charContEvaluated, 'levenshtein_name_variant', characterStats.size),
+    location: buildContDim('location', locContEvaluated, 'scene_heading_int_ext_prefix', standardHeadings + nonStandardHeadings),
+    time: buildContDim('time', timeContEvaluated, 'same_location_day_night_transition', scenesWithLocAndTod),
+    story_action: buildContDim('story_action', storyActionContEvaluated, 'none', 0),
+  };
+  const evaluatedContDims = Object.values(continuityDimensionRecords).filter(d => d.evaluated && typeof d.score === 'number');
+  const continuityIndicatorScore = evaluatedContDims.length > 0
+    ? Math.round(evaluatedContDims.reduce((sum, d) => sum + d.score, 0) / evaluatedContDims.length)
     : null;
 
-  // 5. Production heading clarity: ratio of parseable INT./EXT. headings & identified locations (NOT scene count)
+  // 5. Production — explicit extraction status + heading/location clarity (single source of truth)
   const headingCoverage = totalScenes > 0 ? standardHeadings / totalScenes : 0;
   const locClarityRatio = totalScenes > 0
     ? sceneWordCounts.filter(s => s.location && s.location !== 'UNSPECIFIED').length / totalScenes
     : 0;
+  const rawProdStatus = productionExtraction && typeof productionExtraction === 'object'
+    ? String(productionExtraction.status || '').trim().toLowerCase()
+    : '';
+  const prodItemsArr = Array.isArray(productionExtraction?.items) ? productionExtraction.items : null;
+  const prodItemsFound = prodItemsArr ? prodItemsArr.length : null;
+  const prodStatusCode = rawProdStatus === 'completed' || rawProdStatus === 'complete' || rawProdStatus === 'success'
+    ? ((prodItemsFound !== null && prodItemsFound > 0) ? 'COMPLETED_WITH_RESULTS' : 'COMPLETED_EMPTY')
+    : (rawProdStatus === 'partial'
+        ? 'PARTIAL'
+        : (rawProdStatus === 'failed' || rawProdStatus === 'error' ? 'FAILED' : 'NOT_RUN'));
+  const prodExtractionCompleted = prodStatusCode === 'COMPLETED_WITH_RESULTS' || prodStatusCode === 'COMPLETED_EMPTY';
+  const prodExtractionPartial = prodStatusCode === 'PARTIAL';
+  const prodCatCovComp = buildProductionCategoryCoverageComp(productionExtraction);
+
   const productionReadinessScore = totalScenes > 0
     ? Math.max(20, Math.min(88, Math.round(headingCoverage * 48 + locClarityRatio * 40)))
     : null;
@@ -1085,13 +1128,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     return (wa * 0.65 + sa * 0.35) * 100;
   };
 
-  const contCatScore = (catKey) => {
-    if (totalScenes < 2) return null;
-    const catIssues = continuityIssues.filter(i => (i.category || 'story_action') === catKey);
-    const wCnt = catIssues.filter(i => i.severity === 'WARNING').length;
-    const iCnt = catIssues.filter(i => i.severity === 'INFO').length;
-    return Math.max(0, 100 - wCnt * 10 - iCnt * 3);
-  };
+  const contCatScore = (catKey) => continuityDimensionRecords[catKey]?.score ?? null;
 
   const radarProfiles = {
     pacing: hasMinScenesForPacing ? [
@@ -1122,11 +1159,11 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     production: totalScenes > 0 ? [
       makeComp('heading_coverage', 'Heading Coverage', headingCoverage * 100, `${standardHeadings}/${totalScenes}`, 'ratio', 'deterministic', 'standardHeadings / totalScenes × 100'),
       makeComp('location_clarity', 'Location Clarity', locClarityRatio * 100, Math.round(locClarityRatio * 100), '%', 'deterministic', 'clearLocations / totalScenes × 100'),
-      buildProductionCategoryCoverageComp(productionExtraction),
+      prodCatCovComp,
     ] : [
       makeComp('heading_coverage', 'Heading Coverage', null, '0/0', 'ratio', 'deterministic', 'standardHeadings / totalScenes × 100'),
       makeComp('location_clarity', 'Location Clarity', null, '0%', '%', 'deterministic', 'clearLocations / totalScenes × 100'),
-      buildProductionCategoryCoverageComp(productionExtraction),
+      prodCatCovComp,
     ],
     characterArc: (speakingCharCount >= 1 && totalScenes >= 1) ? [
       makeComp('lead_spread', 'Lead Spread', (spreadPtsRadar / 45) * 100, leadProgRadar.filter(c => c > 0).length, 'quarters', 'deterministic', 'spreadPts / 45 × 100'),
@@ -1159,46 +1196,28 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     ? 'NOT_EVALUATED'
     : (fmtEvaluated === fmtTotalApplicable ? 'FULLY_EVALUATED' : 'PARTIALLY_EVALUATED');
 
-  // Continuity coverage computed independently per dimension — NEVER assume 2 scenes = all 4 evaluated.
-  const charContEvaluated = characterStats.size >= 2;
-  const locContEvaluated = (standardHeadings + nonStandardHeadings) >= 1;
-  const scenesWithLocAndTod = sceneWordCounts.filter(s => s.location && s.location !== 'UNSPECIFIED' && s.todBucket && s.todBucket !== 'UNSPECIFIED').length;
-  const timeContEvaluated = totalScenes >= 2 && scenesWithLocAndTod >= 2;
-  const storyActionContEvaluated = false; // No deterministic story/action continuity detector executed here
-
-  const contDimensions = {
-    character: charContEvaluated ? 'EVALUATED' : 'NOT_EVALUATED',
-    location: locContEvaluated ? 'EVALUATED' : 'NOT_EVALUATED',
-    time: timeContEvaluated ? 'EVALUATED' : 'NOT_EVALUATED',
-    story_action: storyActionContEvaluated ? 'EVALUATED' : 'NOT_EVALUATED',
-  };
+  // Continuity & Production coverage derived directly from authoritative records above
   const contTotal = 4;
-  const contEvaluated = [charContEvaluated, locContEvaluated, timeContEvaluated, storyActionContEvaluated].filter(Boolean).length;
+  const contEvaluated = evaluatedContDims.length;
   const contCovPct = Math.round((contEvaluated / contTotal) * 100);
   const contEvalStatus = totalScenes === 0
     ? 'NOT_EVALUATED'
     : (contEvaluated === 0
         ? 'INSUFFICIENT_EVIDENCE'
         : (contEvaluated === contTotal ? 'FULLY_EVALUATED' : 'PARTIALLY_EVALUATED'));
+  const contDimensions = Object.fromEntries(
+    Object.entries(continuityDimensionRecords).map(([k, rec]) => [k, rec.evaluated ? 'EVALUATED' : 'NOT_EVALUATED'])
+  );
 
-  // Explicit production extraction completion status (non-null object alone is NOT sufficient!)
-  const rawProdStatus = productionExtraction && typeof productionExtraction === 'object'
-    ? String(productionExtraction.status || '').trim().toLowerCase()
-    : '';
-  const prodItemsFound = Array.isArray(productionExtraction?.items) ? productionExtraction.items.length : null;
-  const prodStatusNormalized = rawProdStatus === 'completed' || rawProdStatus === 'complete' || rawProdStatus === 'success'
-    ? 'completed'
-    : (rawProdStatus === 'partial'
-        ? 'partial'
-        : (rawProdStatus === 'failed' || rawProdStatus === 'error' ? 'failed' : 'not_run'));
-  const prodExtractionCompleted = prodStatusNormalized === 'completed';
-  const prodExtractionPartial = prodStatusNormalized === 'partial';
   const prodEvaluated = totalScenes === 0 ? 0 : (prodExtractionCompleted ? 2 : 1);
-  const prodTotal = 2; // 1) heading/location clarity, 2) explicit completed production extraction
+  const prodTotal = 2;
   const prodCovPct = totalScenes === 0 ? 0 : Math.round((prodEvaluated / prodTotal) * 100);
   const prodEvalStatus = totalScenes === 0
     ? 'NOT_EVALUATED'
     : (prodExtractionCompleted ? 'FULLY_EVALUATED' : 'PARTIALLY_EVALUATED');
+  const prodStatusNormalized = prodStatusCode === 'COMPLETED_WITH_RESULTS' || prodStatusCode === 'COMPLETED_EMPTY'
+    ? 'completed'
+    : prodStatusCode.toLowerCase();
 
   const makeCov = (status, evaluated, total, score) => ({
     evaluation_status: status,
@@ -1222,6 +1241,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       evaluated_components: contEvaluated,
       total_applicable_components: contTotal,
       dimensions: contDimensions,
+      dimension_records: continuityDimensionRecords,
       score: contEvalStatus === 'NOT_EVALUATED' || contEvalStatus === 'INSUFFICIENT_EVIDENCE' ? null : continuityIndicatorScore,
     },
     production: {
@@ -1233,6 +1253,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       extraction_completed: prodExtractionCompleted,
       extraction_partial: prodExtractionPartial,
       extraction_status: prodStatusNormalized,
+      extraction_status_code: prodStatusCode,
       items_found_count: prodItemsFound,
     },
     pacing: makeCov(hasMinScenesForPacing ? 'FULLY_EVALUATED' : 'INSUFFICIENT_EVIDENCE', hasMinScenesForPacing ? 3 : 0, 3, pacingTelemetryScore),
