@@ -309,10 +309,10 @@ try {
     assert.equal(out.scoreCoverage.evaluatedCount, 5, 'Without extraction or 4-dim continuity AI audit, exactly 5 deterministic categories are evaluated');
     const outWithExt = analyzeScreenplayDeterministic(db.screenplays[TEST_SCRIPT_ID], {
       script: { id: TEST_SCRIPT_ID },
-      productionExtraction: { status: 'completed', items: [] },
+      productionExtraction: { status: 'completed', items: [], constraints: { shootDays: 5, budgetInr: 250000 } },
     });
-    assert(typeof outWithExt.scores.production === 'number', 'Completed extraction unlocks deterministic production score');
-    assert.equal(outWithExt.scoreCoverage.evaluatedCount, 6, 'With completed extraction, 6 categories are evaluated (continuity still awaits 4-dim AI audit)');
+    assert(typeof outWithExt.scores.production === 'number' && outWithExt.scores.production < 100, 'Completed extraction + both inputs unlocks deterministic production score < 100');
+    assert.equal(outWithExt.scoreCoverage.evaluatedCount, 6, 'With completed extraction + both inputs, 6 categories are evaluated (continuity still awaits 4-dim AI audit)');
     assert(out.scoreRubrics.pacing.method && out.scoreRubrics.pacing.evidence && out.scoreRubrics.pacing.limitations && out.scoreRubrics.pacing.improve);
     assert.equal(out.vectorStatus.emotion.status, 'llm_assisted_no_ml');
     assert.equal(out.vectorStatus.theme.status, 'llm_assisted_no_ml');

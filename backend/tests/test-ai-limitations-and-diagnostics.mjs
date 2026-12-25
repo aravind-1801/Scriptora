@@ -253,7 +253,7 @@ await test('13. Backend and frontend AI cache schema versions bumped to invalida
   assert.equal(AI_CACHE_SCHEMA_VERSION, '6.0.0');
   assert.equal(AI_PROMPT_VERSION, '5.0.0');
   const feCache = fs.readFileSync(path.join(repoRoot, 'frontend/src/utils/aiInsightCache.js'), 'utf8');
-  assert.ok(feCache.includes("CACHE_SCHEMA_VERSION = '6.0.0'"));
+  assert.ok(feCache.includes("CACHE_SCHEMA_VERSION = '7.0.0'"));
   assert.ok(feCache.includes('technical_diagnostics:'));
   assert.ok(feCache.includes('verification_notice:'));
 

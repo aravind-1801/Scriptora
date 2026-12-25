@@ -838,36 +838,39 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
   const hasDialogueEvidence = totalDialogueBlocks >= 1;
   const hasActionEvidence = totalActionBlocks >= 1;
 
-  // 1. Formatting conformance: directly tied to actual P2 rule violations (true 0–100 scale, no artificial 90 ceiling)
-  const formattingBase = Math.round(conformanceRate * 100);
+  // 1. Formatting conformance: calibrated rule-compliance index (clean parser != perfect 100 screenplay quality)
+  const formattingBase = Math.round(conformanceRate * 94);
   const formattingScore = totalScenes > 0 && p2Parsed.elements.length > 0
-    ? Math.max(0, Math.min(100, formattingBase))
+    ? Math.max(0, Math.min(96, formattingBase))
     : null;
 
-  // 2. Pacing balance: evaluates scene-length rhythm (CV) and dialogue/action interplay (true 0–100 scale)
+  // 2. Pacing balance: evaluates scene-length rhythm (CV) and dialogue/action interplay (calibrated 0–96 ceiling)
   const cv = sceneLengthStats.coefficientOfVariation || 0;
   const dRatio = dialogueDensity;
-  const pacingRhythmPts = (cv >= 0.2 && cv <= 0.9) ? 55 : (cv > 0 ? 36 : 20);
-  const pacingBalancePts = (dRatio >= 0.2 && dRatio <= 0.75) ? 45 : (hasDialogueEvidence && hasActionEvidence ? 30 : 18);
+  const pacingRhythmPts = (cv >= 0.2 && cv <= 0.9) ? 52 : (cv > 0 ? 35 : 20);
+  const pacingBalancePts = (dRatio >= 0.2 && dRatio <= 0.75) ? 44 : (hasDialogueEvidence && hasActionEvidence ? 29 : 18);
   const runPenalty = Math.min(24, (consecutiveLongSceneRuns.length + consecutiveShortSceneRuns.length) * 6);
   const pacingTelemetryScore = hasMinScenesForPacing
-    ? Math.max(0, Math.min(100, pacingRhythmPts + pacingBalancePts - runPenalty))
+    ? Math.max(0, Math.min(96, pacingRhythmPts + pacingBalancePts - runPenalty))
     : null;
 
-  // 3. Dialogue craft indicator: evaluates line conciseness, speaker balance, AND actual dialogue findings (true 0–100 scale)
-  // Preserves all existing dialogueEvidence & dialogueIssues untouched!
+  // 3. Dialogue craft indicator: calibrated deterministic finding rubric (only Extend Dialogue & Delivery Clarification)
+  // Clean passages alone do NOT imply perfection — max earned score is 96.
   const avgW = averageDialogueLength.wordsPerDialogueBlock || 0;
   const topSpeakerShare = characterDialogueDistribution[0]?.sharePct || 0;
-  const concisenessPts = avgW <= 22 ? 55 : (avgW <= 35 ? 44 : (avgW <= 55 ? 28 : 16));
+  const concisenessPts = avgW <= 22 ? 45 : (avgW <= 35 ? 36 : (avgW <= 55 ? 24 : 14));
   const balancePts = speakingCharCount >= 2
     ? (topSpeakerShare <= 75 ? 45 : (topSpeakerShare <= 90 ? 32 : 20))
     : 25;
+  const dlgExtCount = dialogueIssues.filter(i => i.type === 'extended_dialogue').length;
+  const dlgDelivCount = dialogueIssues.filter(i => i.type === 'delivery_clarification').length;
   const dlgErrors = dialogueIssues.filter(i => i.severity === 'ERROR').length;
   const dlgWarnings = dialogueIssues.filter(i => i.severity === 'WARNING').length;
   const dlgInfos = dialogueIssues.filter(i => i.severity === 'INFO').length;
   const dlgIssuePenalty = (dlgErrors * 12) + (dlgWarnings * 8) + (dlgInfos * 4);
+  const dlgBase = hasDialogueEvidence ? Math.min(96, 86 + (dlgExtCount === 0 ? 5 : 0) + (dlgDelivCount === 0 ? 5 : 0)) : 0;
   const dialogueTelemetryScore = hasDialogueEvidence
-    ? Math.max(0, Math.min(100, concisenessPts + balancePts - dlgIssuePenalty))
+    ? Math.max(0, Math.min(96, dlgBase - dlgIssuePenalty))
     : null;
 
   // 4. Continuity — authoritative per-dimension evaluation records (NO hardcoded 88 baseline!)
@@ -929,76 +932,97 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
   const prodExtractionPartial = prodStatusCode === 'PARTIAL';
   const prodCatCovComp = buildProductionCategoryCoverageComp(productionExtraction);
 
-  // Do NOT compute a Production readiness score before extraction has genuinely completed.
-  // When user-provided Shoot Days / Budget (INR) are present, evaluate feasibility against extracted items.
+  // Do NOT compute a Production readiness score before extraction completes AND BOTH user inputs are provided!
   const prodConstraints = productionExtraction?.constraints || null;
-  const userShootDays = Number(prodConstraints?.shootDays) > 0 ? Math.floor(Number(prodConstraints.shootDays)) : null;
-  const userBudgetInr = Number(prodConstraints?.budgetInr) > 0 ? Math.floor(Number(prodConstraints.budgetInr)) : null;
+  const userShootDays = (prodConstraints?.shootDays !== null && prodConstraints?.shootDays !== undefined && Number.isSafeInteger(Number(prodConstraints.shootDays)) && Number(prodConstraints.shootDays) > 0)
+    ? Number(prodConstraints.shootDays)
+    : null;
+  const userBudgetInr = (prodConstraints?.budgetInr !== null && prodConstraints?.budgetInr !== undefined && Number.isSafeInteger(Number(prodConstraints.budgetInr)) && Number(prodConstraints.budgetInr) >= 0)
+    ? Number(prodConstraints.budgetInr)
+    : null;
+  const hasBothProdInputs = userShootDays !== null && userBudgetInr !== null;
   const prodItemsCount = Array.isArray(prodItemsArr) ? prodItemsArr.length : 0;
   const prodUnconfirmedCount = Array.isArray(prodItemsArr)
     ? prodItemsArr.filter(it => String(it?.status || 'Needs Review').toLowerCase().includes('review')).length
     : 0;
-  const prodReviewPenalty = prodItemsCount > 0 ? Math.round((prodUnconfirmedCount / prodItemsCount) * 18) : 0;
+  const prodReviewPenalty = prodItemsCount > 0 ? Math.round((prodUnconfirmedCount / prodItemsCount) * 14) : 0;
+
+  // Format-aware planning budget profiles (Short Film supports ₹0–₹5,000, Pilot mid-scale, Feature lakh-level)
+  const rawFormat = String(context?.format || script?.format || 'Feature').toLowerCase();
+  const budgetProfile = rawFormat.includes('short')
+    ? { key: 'short', label: 'Short Film', locBase: 1000, highCostUnit: 1500, itemUnit: 200, minFloor: 0 }
+    : (rawFormat.includes('pilot') || rawFormat.includes('tv')
+        ? { key: 'pilot', label: 'TV Pilot', locBase: 25000, highCostUnit: 40000, itemUnit: 2500, minFloor: 15000 }
+        : { key: 'feature', label: 'Feature Film', locBase: 50000, highCostUnit: 75000, itemUnit: 5000, minFloor: 100000 });
 
   let productionFeasibility = null;
-  if (totalScenes > 0 && prodExtractionCompleted) {
-    const baseClarity = headingCoverage * 50 + locClarityRatio * 50;
+  if (totalScenes > 0 && prodExtractionCompleted && hasBothProdInputs) {
     const uniqueLocsCount = Math.max(1, locationCounts.size);
+    const byCat = productionExtraction?.byCategory || {};
+    const highCostCount = (byCat.Vehicles || 0) + (byCat['Practical FX'] || 0) + (byCat.Animals || 0);
+    const scenesPerDay = totalScenes / userShootDays;
+    const locsPerDay = uniqueLocsCount / userShootDays;
     let scheduleAdj = 0;
+    if (scenesPerDay > 8) scheduleAdj -= 18;
+    else if (scenesPerDay > 5) scheduleAdj -= 10;
+    else if (scenesPerDay > 3) scheduleAdj -= 4;
+    if (locsPerDay > 3) scheduleAdj -= 14;
+    else if (locsPerDay > 2) scheduleAdj -= 8;
+
     let budgetAdj = 0;
-    if (userShootDays !== null) {
-      const scenesPerDay = totalScenes / userShootDays;
-      const locsPerDay = uniqueLocsCount / userShootDays;
-      if (scenesPerDay > 8) scheduleAdj -= 18;
-      else if (scenesPerDay > 5) scheduleAdj -= 10;
-      else if (scenesPerDay > 3) scheduleAdj -= 4;
-      if (locsPerDay > 3) scheduleAdj -= 14;
-      else if (locsPerDay > 2) scheduleAdj -= 8;
+    const estBaseline = Math.max(
+      budgetProfile.minFloor,
+      (uniqueLocsCount * budgetProfile.locBase) + (highCostCount * budgetProfile.highCostUnit) + (prodItemsCount * budgetProfile.itemUnit)
+    );
+    if (budgetProfile.key === 'short' && userBudgetInr <= 5000) {
+      // Short Film ₹0–₹5,000 minimum-budget planning range: feasible for simple 1–2 loc scripts, tighter with high-cost items
+      if (highCostCount > 0) budgetAdj -= Math.min(18, highCostCount * 6);
+      if (uniqueLocsCount > 3) budgetAdj -= 8;
+    } else if (estBaseline > 0 && userBudgetInr < estBaseline * 0.5) {
+      budgetAdj -= 20;
+    } else if (estBaseline > 0 && userBudgetInr < estBaseline) {
+      budgetAdj -= 10;
     }
-    if (userBudgetInr !== null) {
-      const byCat = productionExtraction?.byCategory || {};
-      const highCostCount = (byCat.Vehicles || 0) + (byCat['Practical FX'] || 0) + (byCat.Animals || 0);
-      const minComfortBudget = Math.max(1, uniqueLocsCount) * 50000 + highCostCount * 75000 + Math.max(0, prodItemsCount) * 5000;
-      if (userBudgetInr < minComfortBudget * 0.5) budgetAdj -= 20;
-      else if (userBudgetInr < minComfortBudget) budgetAdj -= 10;
-    }
+
     productionFeasibility = {
+      formatProfile: budgetProfile.key,
+      formatLabel: budgetProfile.label,
       shootDays: userShootDays,
       budgetInr: userBudgetInr,
       uniqueLocations: uniqueLocsCount,
-      scenesPerDay: userShootDays ? Number((totalScenes / userShootDays).toFixed(1)) : null,
-      locationsPerDay: userShootDays ? Number((uniqueLocsCount / userShootDays).toFixed(1)) : null,
+      scenesPerDay: Number(scenesPerDay.toFixed(1)),
+      locationsPerDay: Number(locsPerDay.toFixed(1)),
       unconfirmedItemsCount: prodUnconfirmedCount,
       totalExtractedItems: prodItemsCount,
       scheduleAdjustment: scheduleAdj,
       budgetAdjustment: budgetAdj,
       reviewPenalty: prodReviewPenalty,
-      constraintsApplied: Boolean(userShootDays || userBudgetInr),
+      constraintsApplied: true,
     };
   }
-  const productionReadinessScore = (totalScenes > 0 && prodExtractionCompleted)
-    ? Math.max(0, Math.min(100, Math.round(
-        (headingCoverage * 50 + locClarityRatio * 50)
+  const productionReadinessScore = (totalScenes > 0 && prodExtractionCompleted && hasBothProdInputs)
+    ? Math.max(0, Math.min(96, Math.round(
+        (headingCoverage * 48 + locClarityRatio * 48)
         + (productionFeasibility?.scheduleAdjustment || 0)
         + (productionFeasibility?.budgetAdjustment || 0)
         - (productionFeasibility?.reviewPenalty || 0)
       )))
     : null;
 
-  // 6. Character Distribution index (0-100): measures presence spread across positional quarters
-  //    & dialogue share balance (true 0–100 scale, no automatic 100 saturation)
+  // 6. Character Distribution index (0-96): measures presence spread across positional quarters
+  //    & dialogue share balance (calibrated ceiling 96, never 100)
   let characterDistributionScore = null;
   if (speakingCharCount >= 1 && totalScenes >= 2) {
     const leadProg = characterPresenceProgression[0]?.quartileScenes || [0, 0, 0, 0];
     const leadQuartersPresent = leadProg.filter(c => c > 0).length;
     const expectedQuarters = Math.min(4, totalScenes);
-    const spreadPts = Math.round((leadQuartersPresent / Math.max(1, expectedQuarters)) * 45);
+    const spreadPts = Math.round((leadQuartersPresent / Math.max(1, expectedQuarters)) * 42);
     const shareBalancePts = speakingCharCount >= 2
-      ? (topSpeakerShare <= 55 ? 35 : (topSpeakerShare <= 75 ? 28 : (topSpeakerShare <= 90 ? 20 : 12)))
+      ? (topSpeakerShare <= 55 ? 34 : (topSpeakerShare <= 75 ? 27 : (topSpeakerShare <= 90 ? 19 : 12)))
       : 22;
     const multiSceneChars = characterDialogueDistribution.filter(c => c.sceneCount >= 2).length;
     const ensemblePts = Math.round((multiSceneChars / Math.max(1, speakingCharCount)) * 20);
-    characterDistributionScore = Math.max(0, Math.min(100, spreadPts + shareBalancePts + ensemblePts));
+    characterDistributionScore = Math.max(0, Math.min(96, spreadPts + shareBalancePts + ensemblePts));
   }
 
   // 7. Segment Balance index (0-100): measures BOTH word & scene distribution evenness across Q1-Q4.
@@ -1036,8 +1060,8 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     ...categoryEntries.filter(([, v]) => v === null).map(([k]) => k),
     'emotion', 'theme', 'cinema'
   ];
-  const overallTelemetryIndex = evaluatedEntries.length > 0
-    ? Math.round(evaluatedEntries.reduce((a, [, v]) => a + v, 0) / evaluatedEntries.length)
+  const overallTelemetryIndex = evaluatedEntries.length === 10
+    ? Math.min(96, Math.round(evaluatedEntries.reduce((a, [, v]) => a + v, 0) / 10))
     : null;
 
   const scoreRubrics = {
@@ -1387,7 +1411,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
   };
 
   return {
-    analysisVersion: 'phase5.2-deterministic-3.0.0',
+    analysisVersion: 'phase6.0-deterministic-4.0.0',
     evidenceModel: 'deterministic_telemetry_only',
     contentSha256,
     analyzedAt: new Date().toISOString(),

@@ -169,11 +169,11 @@ await test('3. Deterministic coverage achieves 100% via intelligenceService (no 
     assert.equal(out.evaluationCoverage.continuity.dimension_records.story_action.method, 'ai_continuity_audit_required');
     assert.equal(out.scores.continuity, null, 'Partial 3/4 deterministic continuity MUST return null (never 100 while story_action is NOT_EVALUATED)');
 
-    // Production: intelligenceService passes completed extraction -> 100% coverage; unconfirmed Needs Review items prevent blind 100!
+    // Production: intelligenceService passes completed extraction -> 100% coverage; score remains null until BOTH Shoot Days & Budget are provided
     assert.equal(out.evaluationCoverage.production.evaluation_status, 'FULLY_EVALUATED');
     assert.equal(out.evaluationCoverage.production.coverage_percentage, 100);
     assert.equal(out.evaluationCoverage.production.extraction_completed, true);
-    assert.ok(typeof out.scores.production === 'number' && out.scores.production > 0 && out.scores.production < 100, `Expected honest score < 100 with unconfirmed Needs Review items, got ${out.scores.production}`);
+    assert.equal(out.scores.production, null, 'Production score MUST remain null until BOTH Shoot Days and Budget are entered');
 
     // Dialogue with real findings MUST deduct from score (never blindly award 100)
     const longDlgSp = {
@@ -190,7 +190,24 @@ await test('3. Deterministic coverage achieves 100% via intelligenceService (no 
     assert.ok(longDlgOut.dialogueIssues.length >= 1, 'Expected real dialogue issue on 37-word speech');
     assert.ok(longDlgOut.scores.dialogue < 100, `Dialogue with genuine findings must score < 100, got ${longDlgOut.scores.dialogue}`);
 
-    // Production constraints (Shoot Days + INR Budget) adjust feasibility score honestly
+    // Production constraints (Shoot Days + INR Budget) — Short Film allows ₹0–₹5,000; Feature uses lakh-level profile
+    const oneInputOnly = analyzeScreenplayDeterministic(longDlgSp, {
+      productionExtraction: {
+        status: 'completed', items: [], byCategory: {},
+        constraints: { shootDays: 3, budgetInr: null },
+      },
+    });
+    assert.equal(oneInputOnly.scores.production, null, 'Only Shoot Days entered must keep Production score null');
+
+    const shortZeroBudget = analyzeScreenplayDeterministic(longDlgSp, {
+      context: { format: 'Short' },
+      productionExtraction: {
+        status: 'completed', items: [], byCategory: {},
+        constraints: { shootDays: 2, budgetInr: 0 },
+      },
+    });
+    assert.ok(typeof shortZeroBudget.scores.production === 'number' && shortZeroBudget.scores.production < 100, 'Short Film ₹0 budget must be accepted cleanly and score < 100');
+
     const tightProd = analyzeScreenplayDeterministic(longDlgSp, {
       productionExtraction: {
         status: 'completed',
@@ -369,7 +386,7 @@ await test('6. Schema versions bumped to 6.0.0 and technical citation notice sta
   const ia = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');
   assert.ok(!ia.includes('data-verification-notice="true"'));
   const feCache = fs.readFileSync(path.join(repoRoot, 'frontend/src/utils/aiInsightCache.js'), 'utf8');
-  assert.ok(feCache.includes("CACHE_SCHEMA_VERSION = '6.0.0'"));
+  assert.ok(feCache.includes("CACHE_SCHEMA_VERSION = '7.0.0'"));
 });
 
 console.log(`\nALL ${passed} COMPLETE COVERAGE & EVIDENCE SCORING TESTS PASSED.`);

@@ -14,10 +14,50 @@ import { ensureUnifiedAiConsent } from '../services/intelligenceRagClient.js';
 import { readCachedAiInsight, writeCachedAiInsight, getActiveOwnerScope } from './aiInsightCache.js';
 
 export const AI_ANALYSIS_MODULES = Object.freeze(['emotion', 'theme', 'cinema']);
-// Dialogue is strictly deterministic (no separate AI/LLM audit request).
-export const ALL_AI_AUDIT_MODULES = Object.freeze(['emotion', 'theme', 'cinema', 'continuity']);
-const MAX_CONCURRENT_REQUESTS = 2;
+// Sequential central pipeline order (Dialogue is strictly deterministic — never calls AI).
+export const ALL_AI_AUDIT_MODULES = Object.freeze(['emotion', 'theme', 'continuity', 'cinema']);
+const MAX_CONCURRENT_REQUESTS = 1;
 const MAX_ATTEMPTS = 3;
+const ESTIMATED_SECONDS_PER_TASK = 15;
+
+let activePipelineState = null; // { ownerId, scriptId, clientRevisionHash, running, currentTask, completedCount, totalCount, startedAt, estimatedTotalSeconds, remainingSeconds, exceededEstimate }
+let countdownTimer = null;
+
+export function getPipelineProgress() {
+  return activePipelineState ? { ...activePipelineState } : null;
+}
+
+function emitPipelineProgress() {
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('scriptora:pipeline-progress', { detail: getPipelineProgress() }));
+    }
+  } catch (_) {}
+}
+
+function stopCountdownTimer() {
+  if (countdownTimer) {
+    clearInterval(countdownTimer);
+    countdownTimer = null;
+  }
+}
+
+function startCountdownTimer(state) {
+  stopCountdownTimer();
+  activePipelineState = state;
+  emitPipelineProgress();
+  countdownTimer = setInterval(() => {
+    if (!activePipelineState || !activePipelineState.running) {
+      stopCountdownTimer();
+      return;
+    }
+    const elapsed = Math.floor((Date.now() - activePipelineState.startedAt) / 1000);
+    const rem = Math.max(0, activePipelineState.estimatedTotalSeconds - elapsed);
+    activePipelineState.remainingSeconds = rem;
+    activePipelineState.exceededEstimate = elapsed >= activePipelineState.estimatedTotalSeconds;
+    emitPipelineProgress();
+  }, 1000);
+}
 
 const moduleStatusMap = new Map(); // `${ownerId}:${scriptId}:${clientRevHash}:${moduleKey}` -> { status, error, result }
 const inFlightModules = new Map(); // key -> Promise
@@ -290,21 +330,49 @@ export function startAutoAiModuleAnalysis({
       return getAllAutoAiModuleStatuses({ ownerId, scriptId, clientRevisionHash });
     }
 
-    // Bounded concurrency worker pool (max 2 simultaneous AI requests)
-    const queue = [...needed];
-    const workerCount = Math.max(1, Math.min(maxConcurrent, queue.length));
-    const workers = Array.from({ length: workerCount }, async () => {
-      while (queue.length > 0) {
-        const mod = queue.shift();
+    // Start shared 1-second countdown (never resets on navigation, never marks complete at 0)
+    const estimatedTotalSeconds = needed.length * ESTIMATED_SECONDS_PER_TASK;
+    startCountdownTimer({
+      ownerId,
+      scriptId,
+      clientRevisionHash,
+      running: true,
+      currentTask: needed[0],
+      completedCount: targetModules.length - needed.length,
+      totalCount: targetModules.length,
+      startedAt: Date.now(),
+      estimatedTotalSeconds,
+      remainingSeconds: estimatedTotalSeconds,
+      exceededEstimate: false,
+    });
+
+    // Strict sequential execution (max 1 external AI/RAG request at a time)
+    try {
+      for (const mod of needed) {
+        if (activePipelineState && activePipelineState.scriptId === scriptId && activePipelineState.clientRevisionHash === clientRevisionHash) {
+          activePipelineState.currentTask = mod;
+          emitPipelineProgress();
+        }
         const k = statusKey(ownerId, scriptId, clientRevisionHash, mod);
         try {
           await runSingleModule(mod);
         } finally {
           inFlightModules.delete(k);
         }
+        if (activePipelineState && activePipelineState.scriptId === scriptId && activePipelineState.clientRevisionHash === clientRevisionHash) {
+          activePipelineState.completedCount += 1;
+          emitPipelineProgress();
+        }
       }
-    });
-    await Promise.allSettled(workers);
+    } finally {
+      if (activePipelineState && activePipelineState.scriptId === scriptId && activePipelineState.clientRevisionHash === clientRevisionHash) {
+        activePipelineState.running = false;
+        activePipelineState.currentTask = null;
+        activePipelineState.remainingSeconds = 0;
+        stopCountdownTimer();
+        emitPipelineProgress();
+      }
+    }
     return getAllAutoAiModuleStatuses({ ownerId, scriptId, clientRevisionHash });
   })();
 
@@ -326,6 +394,8 @@ export function retrySingleAutoAiModule(opts = {}) {
 }
 
 export function clearAutoAiStatusForTest() {
+  stopCountdownTimer();
+  activePipelineState = null;
   moduleStatusMap.clear();
   inFlightModules.clear();
 }

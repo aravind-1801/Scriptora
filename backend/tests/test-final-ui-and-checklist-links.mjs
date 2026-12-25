@@ -113,10 +113,8 @@ await test('3. intelligenceDashboard cleans up heading, metadata, and sparkle ic
   assert.ok(!dashboardSrc.includes('INTELLIGENCE OVERVIEW'), 'Uppercase heading must be removed');
   assert.ok(!dashboardSrc.includes('Evaluated · 3 AI-Assisted'), 'Evaluated metadata must be removed');
   assert.ok(!dashboardSrc.includes('auto_awesome'), 'auto_awesome sparkle icon must be removed');
-  assert.ok(
-    dashboardSrc.includes('btn-retry-ai-module') || dashboardSrc.includes('Retry'),
-    'Single-module Retry button must remain',
-  );
+  assert.ok(!dashboardSrc.includes('btn-retry-ai-module'), 'Manual Retry button must NOT be exposed');
+  assert.ok(dashboardSrc.includes('Estimated time remaining:'), 'Dashboard must show shared countdown while pipeline runs');
 });
 
 // 4. Simplified Limitations card — single heading, numbered list, distinct blue Suggested Solutions box, clean no-limitations state

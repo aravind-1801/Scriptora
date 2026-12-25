@@ -660,18 +660,18 @@ function buildVectorFindings(type, analysis, extraction, currentSceneData, curre
   }
 
   if (type === 'dialogue') {
-    const issues = Array.isArray(analysis?.dialogueIssues) ? analysis.dialogueIssues : [];
-    const issueCards = issues.map(di => ({
+    // Only two visible tracked finding types: Extend the Dialogue & Delivery Clarification
+    const issues = (Array.isArray(analysis?.dialogueIssues) ? analysis.dialogueIssues : [])
+      .filter(di => di.type === 'extended_dialogue' || di.type === 'delivery_clarification');
+    return issues.map(di => ({
       findingId: di.id || null,
       blockId: di.blockId || null,
       scene: `Scene ${String(di.sceneNumber || 1).padStart(2, '0')}`,
-      tag: di.type === 'extended_dialogue'
-        ? 'Finding · Extended Dialogue'
-        : (di.type === 'delivery_clarification' ? 'Finding · Delivery Clarification' : (di.type === 'orphan_cue' ? 'Finding · Orphan Cue' : 'Finding · Dialogue Review')),
+      tag: di.type === 'extended_dialogue' ? 'Extend the Dialogue' : 'Delivery Clarification',
       tagClass: di.severity === 'WARNING'
         ? 'bg-amber-50 text-amber-700 border border-amber-200'
         : 'bg-sky-50 text-sky-700 border border-sky-200',
-      title: di.title || `Dialogue Review — Scene ${di.sceneNumber || 1}`,
+      title: di.title || (di.type === 'extended_dialogue' ? `Extend the Dialogue — Scene ${di.sceneNumber || 1}` : `Delivery Clarification — Scene ${di.sceneNumber || 1}`),
       desc: [
         di.quote ? `"${String(di.quote).trim()}"` : '',
         di.reason ? di.reason : '',
@@ -680,32 +680,6 @@ function buildVectorFindings(type, analysis, extraction, currentSceneData, curre
       targetScene: di.sceneNumber || 1,
       hideEditorButton: !di.sceneNumber
     }));
-    const rawEvidence = Array.isArray(analysis?.dialogueEvidence) && analysis.dialogueEvidence.length > 0
-      ? analysis.dialogueEvidence
-      : buildDialogueEvidenceFromScreenplay(screenplay);
-    const evidenceCards = rawEvidence.map(ev => {
-      const speakerLabel = ev.speaker || 'Unattributed Speaker';
-      const metaBadges = [
-        ev.extension ? ev.extension : null,
-        ev.isContinued ? "CONT'D" : null,
-        ev.isDualDialogue ? 'DUAL' : null,
-      ].filter(Boolean).join(' · ');
-      return {
-        findingId: ev.id || null,
-        blockId: ev.blockId || null,
-        scene: `Scene ${String(ev.sceneNumber || 1).padStart(2, '0')}`,
-        tag: metaBadges ? `Evidence · ${metaBadges}` : 'Tracked Evidence',
-        tagClass: 'bg-slate-100 text-slate-700 border border-slate-200',
-        title: `${speakerLabel}${ev.wordCount ? ` · ${ev.wordCount}w` : ''}`,
-        desc: [
-          ev.parenthetical ? `${ev.parenthetical}` : '',
-          `"${String(ev.text || '').trim()}"`,
-        ].filter(Boolean).join('\n'),
-        targetScene: ev.sceneNumber || 1,
-        hideEditorButton: !ev.sceneNumber
-      };
-    });
-    return [...issueCards, ...evidenceCards];
   }
 
   if (type === 'production') {
@@ -1310,9 +1284,6 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
     case 'production': {
       const bc = extraction?.byCategory || {};
       const scriptId = analysis?.script?.id || '';
-      const ownerIdProd = getActiveOwnerScope(store);
-      const revHashProd = analysis?.contentSha256 || 'default';
-      const savedConstraints = readProductionConstraints({ ownerId: ownerIdProd, scriptId, revisionHash: revHashProd });
       return `
         <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
           <div class="flex items-center justify-between">
@@ -1330,21 +1301,8 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
               </div>
             `).join('')}
           </div>
-          <div class="grid grid-cols-2 gap-2 w-full">
-            <label class="flex flex-col gap-1 min-w-0">
-              <span class="text-[11px] font-semibold text-slate-600">Shoot Days</span>
-              <input id="prod-shoot-days-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="Enter number..." value="${savedConstraints.shootDays ?? ''}" class="w-full min-w-0 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 transition-colors" aria-label="Shoot Days" />
-            </label>
-            <label class="flex flex-col gap-1 min-w-0">
-              <span class="text-[11px] font-semibold text-slate-600">Production Budget</span>
-              <div class="relative flex items-center w-full min-w-0">
-                <span class="absolute left-2.5 text-xs font-semibold text-slate-500 pointer-events-none">₹</span>
-                <input id="prod-budget-inr-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="Enter amount..." value="${savedConstraints.budgetInr ?? ''}" class="w-full min-w-0 pl-6 pr-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 transition-colors" aria-label="Production Budget in Indian Rupees" />
-              </div>
-            </label>
-          </div>
           <div class="flex items-center justify-start">
-            <a href="/production/breakdown?scriptId=${encodeURIComponent(scriptId)}" class="inline-flex items-center px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold no-underline">Open Breakdown</a>
+            <a id="btn-conditional-open-breakdown" href="/production/breakdown?scriptId=${encodeURIComponent(scriptId)}" class="hidden inline-flex items-center px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold no-underline">Open Breakdown</a>
           </div>
         </section>
       `;
@@ -1652,6 +1610,10 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     if (selectAllCb) {
       selectAllCb.checked = state.selectAllChecked;
       selectAllCb.disabled = !state.visible;
+    }
+    const openBreakdownBtn = document.getElementById('btn-conditional-open-breakdown');
+    if (openBreakdownBtn) {
+      openBreakdownBtn.classList.toggle('hidden', selectedIds.length === 0);
     }
   }
 

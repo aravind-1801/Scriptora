@@ -226,19 +226,23 @@ await test('C.segmentBalance: positional quarter allocation sums EXACTLY across 
   assert.equal(formatSceneListLabel([5, 6, 7]), 'Scenes 5, 6, 7');
 });
 
-// D. Production Extraction Preview replaces yellow notice with two compact side-by-side inputs
-await test('D.productionInputs: yellow notice removed and replaced with two side-by-side Shoot Days & Budget (₹) inputs', () => {
+// D. Production inputs live on initial setup screen; Open Breakdown is conditional on selection
+await test('D.productionInputs: blue Production inputs live on Context Calibration & Open Breakdown is conditional on selection', () => {
+  const ctx = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceContext.js'), 'utf8');
+  assert(ctx.includes('id="ctx-production-section"'), 'Compact blue Production section must live on Context Calibration');
+  assert(ctx.includes('id="ctx-shoot-days-input"'), 'Planned Shoot Days input must appear on initial setup screen');
+  assert(ctx.includes('id="ctx-budget-inr-input"'), 'Estimated Production Budget INR input must appear on initial setup screen');
+  assert(ctx.includes('₹'), 'INR rupee symbol must be shown');
+
   const ia = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');
   const start = ia.indexOf("case 'production':");
   const end = ia.indexOf("case 'scene':");
   const block = ia.slice(start, end);
   assert(!block.includes('Extracted items carry originating scene snippets'), 'Yellow info box message must be removed');
-  assert(block.includes('id="prod-shoot-days-input"'), 'Shoot Days input must be rendered');
-  assert(block.includes('id="prod-budget-inr-input"'), 'Production Budget INR input must be rendered');
-  assert(block.includes('grid grid-cols-2 gap-2'), 'Two inputs must stay side by side on mobile');
-  assert(block.includes('₹'), 'INR rupee symbol must be shown');
+  assert(!block.includes('id="prod-shoot-days-input"'), 'Production inputs must NOT be duplicated on Production screen');
+  assert(block.includes('id="btn-conditional-open-breakdown"'), 'Open Breakdown button must have conditional ID');
+  assert(block.includes('class="hidden '), 'Open Breakdown button must start hidden until tracked evidence is selected');
   assert(block.includes('/production/breakdown?scriptId=${encodeURIComponent(scriptId)}'), 'Open Breakdown link destination must remain intact');
-  assert(block.includes('Open Breakdown'), 'Open Breakdown button must remain intact');
 });
 
 console.log(`\nALL ${passed} INTELLIGENCE EVIDENCE & OVERVIEW TESTS PASSED`);

@@ -378,7 +378,8 @@ await test('4. Simplified findings UI, Dashboard Retry button, Enter Analysis ha
   const dash = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceDashboard.js'), 'utf8');
   assert(dash.includes('scriptora:ai-module-status'), 'Dashboard must listen for live AI module updates');
   assert(dash.includes('animate-spin'), 'Dashboard must display per-module loading spinner');
-  assert(dash.includes('btn-retry-ai-module') && dash.includes('retrySingleAutoAiModule('), 'Dashboard must wire single-module Retry action');
+  assert(!dash.includes('btn-retry-ai-module'), 'Dashboard must NOT expose manual Retry buttons');
+  assert(dash.includes('scriptora:pipeline-progress'), 'Dashboard must listen to shared sequential pipeline progress');
 
   const ctx = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceContext.js'), 'utf8');
   assert(ctx.includes('computeScreenplayHashSync(') && !ctx.includes("|| 'default'"), 'Enter Analysis must use real fingerprint without default fallback');

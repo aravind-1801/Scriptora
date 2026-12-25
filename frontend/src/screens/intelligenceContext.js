@@ -6,6 +6,8 @@ import { showToast } from '../components/toast.js';
 import { resolveScreenplaySync, resolveAnalysisSync } from '../utils/intelligenceClient.js';
 import { computeScreenplayHashSync } from '../engine/screenplayAnalytics.js';
 import { startAutoAiModuleAnalysis, ALL_AI_AUDIT_MODULES } from '../utils/autoAiAnalysisRunner.js';
+import { readProductionConstraints, writeProductionConstraints, sanitizePositiveInt, sanitizeBudgetInr, MAX_SHOOT_DAYS, MAX_BUDGET_INR } from '../utils/productionConstraints.js';
+import { getActiveOwnerScope } from '../utils/aiInsightCache.js';
 import { getCanonicalAuthToken } from '../services/aiChatClient.js';
 
 export function renderIntelligenceContextScreen() {
@@ -150,6 +152,34 @@ export function renderIntelligenceContextScreen() {
                 <button type="button" class="stepper-btn w-7 h-7 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center text-xs font-bold" data-unit="sec" data-delta="1">+</button>
               </div>
             </div>
+          </div>
+        </section>
+
+        <!-- Section 4: Production Planning Constraints (compact blue section) -->
+        <section class="flex flex-col gap-2 bg-blue-50/70 border border-blue-200/80 rounded-2xl p-3.5" id="ctx-production-section">
+          <label class="text-xs font-bold text-blue-900 uppercase tracking-wider">Production</label>
+          <div class="grid grid-cols-2 gap-2.5">
+            <label class="flex flex-col gap-1 min-w-0">
+              <span class="text-[11px] font-semibold text-blue-900/90">Planned Shoot Days</span>
+              <input id="ctx-shoot-days-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="e.g. 5" value="${(() => {
+                const spInit = resolveScreenplaySync(scriptId);
+                const revInit = spInit && Array.isArray(spInit.scenes) ? computeScreenplayHashSync(spInit) : 'default';
+                const c = readProductionConstraints({ ownerId: getActiveOwnerScope(store), scriptId, revisionHash: revInit });
+                return c.shootDays ?? '';
+              })()}" class="w-full min-w-0 px-2.5 py-1.5 rounded-lg bg-white border border-blue-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 transition-colors" aria-label="Planned Shoot Days" />
+            </label>
+            <label class="flex flex-col gap-1 min-w-0">
+              <span class="text-[11px] font-semibold text-blue-900/90">Estimated Production Budget (₹)</span>
+              <div class="relative flex items-center w-full min-w-0">
+                <span class="absolute left-2.5 text-xs font-semibold text-blue-700 pointer-events-none">₹</span>
+                <input id="ctx-budget-inr-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="e.g. 5000" value="${(() => {
+                  const spInit = resolveScreenplaySync(scriptId);
+                  const revInit = spInit && Array.isArray(spInit.scenes) ? computeScreenplayHashSync(spInit) : 'default';
+                  const c = readProductionConstraints({ ownerId: getActiveOwnerScope(store), scriptId, revisionHash: revInit });
+                  return c.budgetInr !== null && c.budgetInr !== undefined ? c.budgetInr : '';
+                })()}" class="w-full min-w-0 pl-6 pr-2.5 py-1.5 rounded-lg bg-white border border-blue-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 transition-colors" aria-label="Estimated Production Budget in Indian Rupees" />
+              </div>
+            </label>
           </div>
         </section>
 
@@ -311,12 +341,23 @@ export function attachIntelligenceContextEvents(navigate) {
       };
 
       await api.updateIntelligenceContext(scriptId, contextData);
-      // Automatically kick off Emotion, Theme, and Cinema using the real screenplay revision fingerprint
+      // Persist Production constraints & kick off sequential AI pipeline using the real screenplay revision fingerprint
       try {
         const spNow = resolveScreenplaySync(scriptId);
         const scrNow = store.state.scripts?.find(s => s.id === scriptId) || null;
         const computedHash = spNow && Array.isArray(spNow.scenes) ? computeScreenplayHashSync(spNow) : null;
+        const rawDays = document.getElementById('ctx-shoot-days-input')?.value;
+        const rawBudget = document.getElementById('ctx-budget-inr-input')?.value;
+        const cleanDays = sanitizePositiveInt(rawDays, MAX_SHOOT_DAYS);
+        const cleanBudget = sanitizeBudgetInr(rawBudget, MAX_BUDGET_INR);
         if (computedHash && computedHash !== 'default') {
+          writeProductionConstraints({
+            ownerId: getActiveOwnerScope(store),
+            scriptId,
+            revisionHash: computedHash,
+            shootDays: cleanDays,
+            budgetInr: cleanBudget,
+          });
           startAutoAiModuleAnalysis({
             store,
             scriptId,

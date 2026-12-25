@@ -9,7 +9,7 @@ import { sendAiChatMessage, getCanonicalAuthToken } from '../services/aiChatClie
 import { ensureUnifiedAiConsent } from '../services/intelligenceRagClient.js';
 import { isLocalMode } from '../services/dataMode.js';
 import { readCachedAiInsight as readPersistentAiInsight, readServerAiSummary, hydrateServerAiCacheSummary, getActiveOwnerScope } from '../utils/aiInsightCache.js';
-import { ALL_AI_AUDIT_MODULES, getAutoAiModuleStatus, isModuleComplete, startAutoAiModuleAnalysis, retrySingleAutoAiModule } from '../utils/autoAiAnalysisRunner.js';
+import { ALL_AI_AUDIT_MODULES, getAutoAiModuleStatus, isModuleComplete, startAutoAiModuleAnalysis, getPipelineProgress } from '../utils/autoAiAnalysisRunner.js';
 
 function formatVectorBadge(statusObj) {
   if (!statusObj || statusObj.supported === false) {
@@ -60,7 +60,6 @@ export function renderIntelligenceDashboardScreen() {
   const ie = metrics.interiorExteriorDistribution || {};
   const dn = metrics.dayNightDistribution || {};
   const hasContent = (summary.wordCount || 0) > 0;
-  const overallDisplay = hasContent && scores.overall !== null && scores.overall !== undefined ? scores.overall : (hasContent ? '—' : 0);
   const evalCount = analysis?.scoreCoverage?.evaluatedCount ?? 0;
 
   const ownerId = getActiveOwnerScope(store);
@@ -68,16 +67,39 @@ export function renderIntelligenceDashboardScreen() {
     const clientRevHash = analysis?.contentSha256 || 'default';
     const localRec = readPersistentAiInsight({ ownerId, scriptId, moduleKey, clientRevisionHash: clientRevHash });
     if (localRec && isModuleComplete(moduleKey, localRec) && typeof localRec.score === 'number' && Number.isFinite(localRec.score)) {
-      return Math.round(localRec.score);
+      return Math.min(96, Math.round(localRec.score));
     }
     // Never accept a summary-only server cache record as proof of a completed audit.
     const srv = readServerAiSummary({ ownerId, scriptId, clientRevisionHash: clientRevHash });
     const srvRec = srv && srv[moduleKey];
     if (srvRec && isModuleComplete(moduleKey, srvRec) && typeof srvRec.score === 'number' && Number.isFinite(srvRec.score)) {
-      return Math.round(srvRec.score);
+      return Math.min(96, Math.round(srvRec.score));
     }
     return null;
   };
+
+  const emotionScore = hasContent ? readCachedAiScore('emotion') : null;
+  const themeScore = hasContent ? readCachedAiScore('theme') : null;
+  const cinemaScore = hasContent ? readCachedAiScore('cinema') : null;
+  const contLiveState = hasContent
+    ? getAutoAiModuleStatus({ ownerId, scriptId, clientRevisionHash: analysis?.contentSha256 || 'default', moduleKey: 'continuity' })
+    : null;
+  const contCompleteScore = contLiveState?.status === 'ready' && typeof contLiveState?.result?.score === 'number' && Number.isFinite(contLiveState.result.score)
+    ? Math.min(96, Math.round(contLiveState.result.score))
+    : null;
+
+  // Overall score published ONLY after ALL 10 metrics are validated and non-null
+  const allTenScores = hasContent ? [
+    scores.pacing, scores.dialogue, scores.formatting, contCompleteScore,
+    scores.production, scores.characterArc, scores.storyStructure,
+    emotionScore, themeScore, cinemaScore,
+  ] : [];
+  const allTenReady = allTenScores.length === 10 && allTenScores.every(v => typeof v === 'number' && Number.isFinite(v));
+  const overallDisplay = hasContent
+    ? (allTenReady ? Math.min(96, Math.round(allTenScores.reduce((a, b) => a + b, 0) / 10)) : '—')
+    : 0;
+  const activeProg = getPipelineProgress();
+  const isPipelineActiveForScript = Boolean(activeProg && activeProg.running && activeProg.scriptId === scriptId);
 
   const categories = [
     { name: 'Pacing', key: 'pacing', rubricKey: 'pacing', score: hasContent ? (scores.pacing ?? null) : null, status: vStatus.pacing, icon: 'speed', isAiModule: false },
@@ -219,9 +241,11 @@ export function renderIntelligenceDashboardScreen() {
                 <span class="material-symbols-outlined text-emerald-600 text-[17px]">verified</span>
               </div>
               <p id="dash-overall-summary" class="text-xs text-slate-500 mt-1 leading-relaxed">
-                ${hasContent
-                  ? `Deterministic Structural Coverage Index: Scene depth (${summary.scenesCount ?? metrics.totalScenes ?? 0}/12), Word depth (${summary.wordCount ?? metrics.totalWords ?? 0}/1500), P2 Formatting (${scores.formatting ?? 0}%), Continuity (${scores.continuity ?? 0}%). ${dn.DAY || 0} Day · ${dn.NIGHT || 0} Night scenes.`
-                  : 'Author or expand screenplay scenes in the Editor to compute real screenplay telemetry (no fabricated baseline scores).'}
+                ${isPipelineActiveForScript
+                  ? `Analyzing ${activeProg.currentTask || ''}… (${activeProg.completedCount}/${activeProg.totalCount}) · ${activeProg.exceededEstimate ? 'Analysis continuing, please wait…' : `Estimated time remaining: ${activeProg.remainingSeconds} seconds`}`
+                  : (hasContent
+                      ? `Deterministic Structural Coverage Index: Scene depth (${summary.scenesCount ?? metrics.totalScenes ?? 0}/12), Word depth (${summary.wordCount ?? metrics.totalWords ?? 0}/1500), P2 Formatting (${scores.formatting ?? '—'}), Continuity (${contCompleteScore ?? '—'}). ${dn.DAY || 0} Day · ${dn.NIGHT || 0} Night scenes.`
+                      : 'Author or expand screenplay scenes in the Editor to compute real screenplay telemetry (no fabricated baseline scores).')}
               </p>
             </div>
           </div>
@@ -277,9 +301,7 @@ export function renderIntelligenceDashboardScreen() {
                     <div class="h-full ${isUnsupported ? 'bg-slate-200' : 'bg-blue-600'} rounded-full transition-all duration-300" style="width: ${widthPct}%;" data-dash-cat-bar="${m.key}"></div>
                   </div>
                   <span class="text-xs sm:text-sm font-bold ${isUnsupported ? 'text-slate-400' : 'text-slate-900'} w-8 sm:w-10 shrink-0 text-right tabular-nums flex items-center justify-end" data-dash-cat-score="${m.key}">${scoreDisplay}</span>
-                  ${isErrorAi
-                    ? `<button type="button" class="btn-retry-ai-module w-6 h-6 rounded-md text-slate-500 hover:text-blue-600 hover:bg-slate-100 flex items-center justify-center shrink-0 cursor-pointer transition-colors" data-retry-ai-module="${m.key}" aria-label="Retry ${m.name} analysis" title="Retry ${m.name} analysis" ${isLoadingAi || isLoadingAudit ? 'disabled' : ''}>${retryIconSvg}</button>`
-                    : (!isUnsupported ? `<button type="button" class="score-eye-btn w-6 h-6 rounded-md hover:bg-blue-50 text-slate-400 hover:text-blue-600 flex items-center justify-center shrink-0" data-score-key="${m.key}" data-score-name="${m.name}" data-score-val="${effectiveScore}" title="Explain ${m.name} score" aria-label="Explain ${m.name} score"><span class="material-symbols-outlined text-[15px]">visibility</span></button>` : '<span class="w-6 shrink-0"></span>')}
+                  ${!isUnsupported ? `<button type="button" class="score-eye-btn w-6 h-6 rounded-md hover:bg-blue-50 text-slate-400 hover:text-blue-600 flex items-center justify-center shrink-0" data-score-key="${m.key}" data-score-name="${m.name}" data-score-val="${effectiveScore}" title="Explain ${m.name} score" aria-label="Explain ${m.name} score"><span class="material-symbols-outlined text-[15px]">visibility</span></button>` : '<span class="w-6 shrink-0"></span>'}
                 </a>
               `;
             }).join('')}
@@ -406,47 +428,26 @@ export function attachIntelligenceDashboardEvents(navigate) {
           rowScore.textContent = '—';
         }
         if (rowSub) rowSub.innerHTML = '';
-        const rowEl = document.querySelector(`[data-dash-cat-row="${detail.moduleKey}"]`);
-        if (rowEl && !rowEl.querySelector(`[data-retry-ai-module="${detail.moduleKey}"]`)) {
-          const trailing = rowEl.lastElementChild;
-          const modLabel = detail.moduleKey.charAt(0).toUpperCase() + detail.moduleKey.slice(1);
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'btn-retry-ai-module w-6 h-6 rounded-md text-slate-500 hover:text-blue-600 hover:bg-slate-100 flex items-center justify-center shrink-0 cursor-pointer transition-colors';
-          btn.setAttribute('data-retry-ai-module', detail.moduleKey);
-          btn.setAttribute('aria-label', `Retry ${modLabel} analysis`);
-          btn.setAttribute('title', `Retry ${modLabel} analysis`);
-          btn.innerHTML = '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>';
-          if (trailing && trailing.tagName === 'SPAN' && trailing.classList.contains('w-6')) {
-            trailing.replaceWith(btn);
-          } else {
-            rowEl.appendChild(btn);
-          }
-          btn.onclick = (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            const spNow = resolveScreenplaySync(scriptId);
-            const scrNow = store.state.scripts?.find(s => s.id === scriptId) || null;
-            const revNow = analysis?.contentSha256 || (spNow ? resolveAnalysisSync(scrNow, spNow)?.contentSha256 : null);
-            if (!revNow || revNow === 'default') return;
-            btn.disabled = true;
-            retrySingleAutoAiModule({
-              store,
-              scriptId,
-              script: scrNow,
-              clientRevisionHash: revNow,
-              moduleKey: detail.moduleKey,
-              token: getCanonicalAuthToken(),
-            }).catch(() => {});
-          };
-        } else {
-          const retryBtn = document.querySelector(`[data-retry-ai-module="${detail.moduleKey}"]`);
-          if (retryBtn) retryBtn.disabled = false;
-        }
       }
     };
     window.addEventListener('scriptora:ai-module-status', onAiStatus);
-    window.scriptoraRouter?.registerCleanup?.(() => window.removeEventListener('scriptora:ai-module-status', onAiStatus));
+    const onPipelineProgress = (ev) => {
+      const p = ev?.detail;
+      if (!p || p.scriptId !== expectedScriptId) return;
+      const summaryEl = document.getElementById('dash-overall-summary');
+      if (!summaryEl) return;
+      if (p.running) {
+        const msg = p.exceededEstimate
+          ? 'Analysis continuing, please wait…'
+          : `Estimated time remaining: ${p.remainingSeconds} seconds`;
+        summaryEl.textContent = `Analyzing ${p.currentTask || ''}… (${p.completedCount}/${p.totalCount}) · ${msg}`;
+      }
+    };
+    window.addEventListener('scriptora:pipeline-progress', onPipelineProgress);
+    window.scriptoraRouter?.registerCleanup?.(() => {
+      window.removeEventListener('scriptora:ai-module-status', onAiStatus);
+      window.removeEventListener('scriptora:pipeline-progress', onPipelineProgress);
+    });
 
     // Automatically bootstrap or resume any missing/incomplete AI audits on dashboard mount or reload
     // (Listener is registered FIRST above; runner skips complete/in-flight modules automatically!)
@@ -467,32 +468,6 @@ export function attachIntelligenceDashboardEvents(navigate) {
       }
     }
 
-    // Bind single-module Retry buttons (retries ONLY the failed module)
-    document.querySelectorAll('.btn-retry-ai-module').forEach(btn => {
-      btn.onclick = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const modKey = btn.getAttribute('data-retry-ai-module');
-        if (!modKey) return;
-        const spNow = resolveScreenplaySync(scriptId);
-        const scrNow = store.state.scripts?.find(s => s.id === scriptId) || null;
-        const anNow = resolveAnalysisSync(scrNow, spNow);
-        const revHash = anNow?.contentSha256 || null;
-        if (!revHash || revHash === 'default') {
-          showToast('Screenplay revision unavailable. Please reopen the screenplay.', 'error');
-          return;
-        }
-        btn.disabled = true;
-        retrySingleAutoAiModule({
-          store,
-          scriptId,
-          script: scrNow,
-          clientRevisionHash: revHash,
-          moduleKey: modKey,
-          token: getCanonicalAuthToken(),
-        });
-      };
-    });
   }
 
   // Hydrate lightweight durable AI cache summary (cross-browser scores; zero AI generation).

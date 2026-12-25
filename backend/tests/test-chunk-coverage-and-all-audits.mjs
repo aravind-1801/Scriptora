@@ -370,16 +370,16 @@ await test('8. Synthesis failure prevents COMPLETED status in generateModuleInsi
   });
 });
 
-await test('9. Dashboard integrates AI audit loading states, icon-only Retry button (no text/!/yellow box), no Complete badge, and AI Continuity score', () => {
+await test('9. Dashboard integrates sequential progress/countdown, no manual Retry button, no Complete badge, and 10-metric overall gate', () => {
   const dashSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceDashboard.js'), 'utf8');
   assert.ok(dashSrc.includes("m.isAiModule || m.key === 'continuity'"), 'Only Emotion/Theme/Cinema/Continuity run AI audits');
   assert.ok(dashSrc.includes('Analyzing…'));
+  assert.ok(dashSrc.includes('Estimated time remaining:'), 'Overall score area must display countdown while pipeline runs');
+  assert.ok(dashSrc.includes('allTenScores.length === 10'), 'Overall score must require all 10 validated metrics');
   assert.ok(!dashSrc.includes('Complete · 100%'), 'Must NOT display fake Complete · 100% label');
   assert.ok(!dashSrc.includes('>Complete</span>'), 'Must NOT display Complete badge beneath Theme/AI rows');
   assert.ok(!dashSrc.includes('Retry required'), 'Must NOT display Retry required text');
-  assert.ok(!dashSrc.includes('title="Retry required">!'), 'Must NOT display ! warning inside score');
-  assert.ok(!dashSrc.includes('bg-amber-400'), 'Retry button must be clean icon-only outline, not yellow box');
-  assert.ok(dashSrc.includes('aria-label="Retry ${m.name} analysis"'), 'Icon-only retry button must be screen-reader accessible');
+  assert.ok(!dashSrc.includes('btn-retry-ai-module'), 'Must NOT expose individual manual Retry buttons');
   assert.ok(dashSrc.includes('isContinuityComplete ? aiContScore'));
 });
 
@@ -509,10 +509,12 @@ await test('12. Dashboard telemetry, partial score suppression, AI bootstrap, sy
   assert.ok(clientSrc.includes("status: 'completed'"), 'resolveAnalysisSync must set productionExtraction status completed on success');
   assert.ok(clientSrc.includes("status: 'failed'"), 'resolveAnalysisSync must set productionExtraction status failed on exception');
 
-  // 5. AI individual analysis cache reads validate isModuleComplete(); Dialogue is strictly deterministic
+  // 5. AI individual analysis cache reads validate isModuleComplete(); Dialogue is strictly deterministic with 2 finding types only
   assert.ok(indSrc.includes('isModuleComplete(expectedType, rawCached)'), 'Emotion/Theme/Cinema cache read must be gated by isModuleComplete');
   assert.ok(!indSrc.includes('api.fetchDialogueAudit'), 'Dialogue must NOT make a separate AI request');
-  assert.ok(indSrc.includes('analysis?.dialogueEvidence'), 'Dialogue must build tracked evidence from canonical screenplay dialogue blocks');
+  assert.ok(indSrc.includes("'Extend the Dialogue'"), 'Dialogue must show Extend the Dialogue finding type');
+  assert.ok(indSrc.includes("'Delivery Clarification'"), 'Dialogue must show Delivery Clarification finding type');
+  assert.ok(!indSrc.includes('rawEvidence = Array.isArray(analysis?.dialogueEvidence)'), 'Dialogue must NOT render every block as tracked evidence feed');
   assert.ok(indSrc.includes("isModuleComplete('continuity', rawCachedCont)"), 'Continuity cache read must be gated by isModuleComplete');
 });
 
