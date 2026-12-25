@@ -9,7 +9,7 @@ import { sendAiChatMessage, getCanonicalAuthToken } from '../services/aiChatClie
 import { ensureUnifiedAiConsent } from '../services/intelligenceRagClient.js';
 import { isLocalMode } from '../services/dataMode.js';
 import { readCachedAiScore as readPersistentAiScore, readServerAiSummary, hydrateServerAiCacheSummary, getActiveOwnerScope } from '../utils/aiInsightCache.js';
-import { getAutoAiModuleStatus } from '../utils/autoAiAnalysisRunner.js';
+import { getAutoAiModuleStatus, retrySingleAutoAiModule } from '../utils/autoAiAnalysisRunner.js';
 
 function formatVectorBadge(statusObj) {
   if (!statusObj || statusObj.supported === false) {
@@ -248,7 +248,9 @@ export function renderIntelligenceDashboardScreen() {
                     <div class="h-full ${isUnsupported ? 'bg-slate-200' : 'bg-blue-600'} rounded-full transition-all duration-300" style="width: ${widthPct}%;" data-dash-cat-bar="${m.key}"></div>
                   </div>
                   <span class="text-xs sm:text-sm font-bold ${isUnsupported ? 'text-slate-400' : 'text-slate-900'} w-8 sm:w-10 shrink-0 text-right tabular-nums flex items-center justify-end" data-dash-cat-score="${m.key}">${scoreDisplay}</span>
-                  ${!isUnsupported ? `<button type="button" class="score-eye-btn w-6 h-6 rounded-md hover:bg-blue-50 text-slate-400 hover:text-blue-600 flex items-center justify-center shrink-0" data-score-key="${m.key}" data-score-name="${m.name}" data-score-val="${effectiveScore}" title="Explain ${m.name} score" aria-label="Explain ${m.name} score"><span class="material-symbols-outlined text-[15px]">visibility</span></button>` : '<span class="w-6 shrink-0"></span>'}
+                  ${isErrorAi && isUnsupported
+                    ? `<button type="button" class="btn-retry-ai-module px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-[10px] font-semibold shrink-0 cursor-pointer" data-retry-ai-module="${m.key}" ${isLoadingAi ? 'disabled' : ''}>Retry</button>`
+                    : (!isUnsupported ? `<button type="button" class="score-eye-btn w-6 h-6 rounded-md hover:bg-blue-50 text-slate-400 hover:text-blue-600 flex items-center justify-center shrink-0" data-score-key="${m.key}" data-score-name="${m.name}" data-score-val="${effectiveScore}" title="Explain ${m.name} score" aria-label="Explain ${m.name} score"><span class="material-symbols-outlined text-[15px]">visibility</span></button>` : '<span class="w-6 shrink-0"></span>')}
                 </a>
               `;
             }).join('')}
@@ -355,14 +357,45 @@ export function attachIntelligenceDashboardEvents(navigate) {
         rowBar.className = 'h-full bg-blue-600 rounded-full transition-all duration-300';
         rowScore.className = 'text-xs sm:text-sm font-bold text-slate-900 w-8 sm:w-10 shrink-0 text-right tabular-nums flex items-center justify-end';
         rowScore.textContent = String(s);
+        const retryBtn = document.querySelector(`[data-retry-ai-module="${detail.moduleKey}"]`);
+        if (retryBtn) retryBtn.remove();
       } else if (detail.status === 'error' || detail.status === 'consent_required') {
         rowBar.style.width = '0%';
         rowBar.className = 'h-full bg-slate-200 rounded-full transition-all duration-300';
         rowScore.innerHTML = '<span class="text-[11px] font-semibold text-amber-600" title="Unavailable">!</span>';
+        const retryBtn = document.querySelector(`[data-retry-ai-module="${detail.moduleKey}"]`);
+        if (retryBtn) retryBtn.disabled = false;
       }
     };
     window.addEventListener('scriptora:ai-module-status', onAiStatus);
     window.scriptoraRouter?.registerCleanup?.(() => window.removeEventListener('scriptora:ai-module-status', onAiStatus));
+
+    // Bind single-module Retry buttons (retries ONLY the failed module)
+    document.querySelectorAll('.btn-retry-ai-module').forEach(btn => {
+      btn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const modKey = btn.getAttribute('data-retry-ai-module');
+        if (!modKey) return;
+        const spNow = resolveScreenplaySync(scriptId);
+        const scrNow = store.state.scripts?.find(s => s.id === scriptId) || null;
+        const anNow = resolveAnalysisSync(scrNow, spNow);
+        const revHash = anNow?.contentSha256 || null;
+        if (!revHash || revHash === 'default') {
+          showToast('Screenplay revision unavailable. Please reopen the screenplay.', 'error');
+          return;
+        }
+        btn.disabled = true;
+        retrySingleAutoAiModule({
+          store,
+          scriptId,
+          script: scrNow,
+          clientRevisionHash: revHash,
+          moduleKey: modKey,
+          token: getCanonicalAuthToken(),
+        });
+      };
+    });
   }
 
   // Hydrate lightweight durable AI cache summary (cross-browser scores; zero AI generation).

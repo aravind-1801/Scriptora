@@ -52,6 +52,9 @@ jobs:
           VITE_FIREBASE_MEASUREMENT_ID: G-8PM7S7F91C
           VITE_SUPABASE_BUCKET: storyboards
 
+      - name: Run automatic AI analysis regression suite
+        run: node backend/tests/test-auto-ai-analysis-addendum.mjs
+
       - name: Verify build output
         run: |
           test -f frontend/dist/index.html

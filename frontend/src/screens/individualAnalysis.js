@@ -397,17 +397,20 @@ function buildAiModuleFindings(moduleKey, result = null, state = 'ready') {
   }
 
   const rawSolutions = Array.isArray(result.solutions) ? result.solutions : [];
-  const findMatchingSolution = (limText) => {
-    const normLim = limText.toLowerCase();
+  const normLimExact = (txt) => String(txt || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const findMatchingSolution = (limText, idx) => {
+    const normTarget = normLimExact(limText);
+    const expectedId = `lim_${idx + 1}`;
     return rawSolutions.find(s => {
-      if (!s || !s.limitation) return false;
-      const sl = String(s.limitation).toLowerCase();
-      return sl === normLim || sl.includes(normLim.slice(0, 28)) || normLim.includes(sl.slice(0, 28));
+      if (!s) return false;
+      if (s.limitation && normLimExact(s.limitation) === normTarget) return true;
+      if (s.limitation_id && String(s.limitation_id) === expectedId && !s.limitation) return true;
+      return false;
     }) || null;
   };
 
-  const itemsWithSolutions = limPoints.map(pt => {
-    const match = findMatchingSolution(pt);
+  const itemsWithSolutions = limPoints.map((pt, idx) => {
+    const match = findMatchingSolution(pt, idx);
     const isTechnical = Boolean(match?.is_technical) || /unverified citation|filtered|backend verification|no verifiable screenplay quotation/i.test(pt);
     return {
       text: pt,
@@ -1483,7 +1486,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
                                 <p>${escapeHtml(item.suggestion)}</p>
                                 ${item.revisedText ? `<p class="text-[11px] text-slate-600 italic border-l-2 border-blue-300 pl-2 mt-0.5">"${escapeHtml(item.revisedText)}"</p>` : ''}
                               </div>`
-                            : '')}
+                            : `<p class="text-[11px] text-slate-400 pl-3 italic">No validated writing suggestion is available for this limitation.</p>`)}
                     </div>
                   `).join('')}
                 </div>`

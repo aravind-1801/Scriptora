@@ -1,9 +1,12 @@
 /**
- * SCRIPTORA — Orchestrated Automatic AI Module Analysis Runner.
+ * SCRIPTORA — Hardened Orchestrated Automatic AI Module Analysis Runner.
  *
- * Triggered by `Enter Analysis` after Narrative Calibration.
- * Starts Emotion, Theme, and Cinema independently with controlled concurrency,
- * in-flight deduplication, persistent revision caching, and live UI status events.
+ * - Never falls back to a shared `"default"` revision key for real screenplays.
+ * - Max 2 simultaneous AI requests (3rd module stays queued & visibly loading).
+ * - Bounded exponential backoff (max 3 attempts total) respecting Retry-After
+ *   for HTTP 429, temporary network errors, and retryable 5xx failures.
+ * - Never retries 400, 401, 403, unsupported modules, or denied consent.
+ * - Strict per-module in-flight deduplication and single-module retry support.
  */
 import * as api from '../services/api.js';
 import { isLocalMode } from '../services/dataMode.js';
@@ -11,11 +14,46 @@ import { ensureUnifiedAiConsent } from '../services/intelligenceRagClient.js';
 import { readCachedAiInsight, writeCachedAiInsight, getActiveOwnerScope } from './aiInsightCache.js';
 
 export const AI_ANALYSIS_MODULES = Object.freeze(['emotion', 'theme', 'cinema']);
+const MAX_CONCURRENT_REQUESTS = 2;
+const MAX_ATTEMPTS = 3;
+
 const moduleStatusMap = new Map(); // `${ownerId}:${scriptId}:${clientRevHash}:${moduleKey}` -> { status, error, result }
-const inFlightJobs = new Map(); // key -> Promise
+const inFlightModules = new Map(); // key -> Promise
 
 function statusKey(ownerId, scriptId, clientRevHash, moduleKey) {
-  return `${String(ownerId || 'local')}:${String(scriptId || '')}:${String(clientRevHash || 'default')}:${String(moduleKey || '')}`;
+  return `${String(ownerId || 'local')}:${String(scriptId || '')}:${String(clientRevHash || '')}:${String(moduleKey || '')}`;
+}
+
+export function isValidRevisionHash(hash) {
+  return typeof hash === 'string' && hash.trim().length > 0 && hash.trim() !== 'default';
+}
+
+function isRetryableFailure(res, err) {
+  if (err) return true; // network/fetch rejection
+  if (!res || res.available) return false;
+  if (res.source === 'consent_required') return false;
+  const reason = String(res.reason || '').toLowerCase();
+  if (reason.startsWith('http_auth_') || reason === 'missing_script' || reason === 'local_mode' || reason === 'unsupported_module' || reason === 'empty_screenplay' || reason === 'invalid_request') {
+    return false;
+  }
+  return (
+    reason === 'provider_rate_limited' ||
+    reason === 'provider_network_error' ||
+    reason.includes('429') ||
+    reason.includes('rate_limit') ||
+    reason.includes('502') ||
+    reason.includes('503') ||
+    reason.includes('504') ||
+    reason.includes('timeout')
+  );
+}
+
+function computeBackoffMs(attemptIndex, res, baseDelayMs = 350) {
+  const explicitRetry = Number(res?.retryAfterMs ?? res?.retry_after_ms);
+  if (Number.isFinite(explicitRetry) && explicitRetry > 0) {
+    return Math.min(5000, explicitRetry);
+  }
+  return Math.min(4000, baseDelayMs * (2 ** attemptIndex));
 }
 
 function emitModuleStatus(detail) {
@@ -27,6 +65,9 @@ function emitModuleStatus(detail) {
 }
 
 export function getAutoAiModuleStatus({ ownerId, scriptId, clientRevisionHash, moduleKey }) {
+  if (!isValidRevisionHash(clientRevisionHash)) {
+    return { status: 'error', result: null, error: 'missing_revision' };
+  }
   const key = statusKey(ownerId, scriptId, clientRevisionHash, moduleKey);
   const mem = moduleStatusMap.get(key);
   if (mem) return mem;
@@ -46,24 +87,37 @@ export function getAllAutoAiModuleStatuses({ ownerId, scriptId, clientRevisionHa
 }
 
 /**
- * Start all 3 AI module analyses (Emotion, Theme, Cinema) automatically in parallel
- * without blocking navigation. Skips any module already cached or in flight for this revision.
+ * Start specified AI modules (defaults to all 3: Emotion, Theme, Cinema) with
+ * max-2 concurrency, bounded exponential backoff, and strict revision isolation.
  */
 export function startAutoAiModuleAnalysis({
   store,
   scriptId,
   script,
   clientRevisionHash,
+  modules = AI_ANALYSIS_MODULES,
   token = null,
   fetchModuleInsightFn = api.fetchModuleInsight,
   ensureConsentFn = ensureUnifiedAiConsent,
   localMode = isLocalMode(),
+  maxConcurrent = MAX_CONCURRENT_REQUESTS,
+  baseDelayMs = 350,
+  sleepFn = (ms) => new Promise(r => setTimeout(r, ms)),
+  forceRetry = false,
 }) {
-  if (!scriptId || !clientRevisionHash) return Promise.resolve({});
+  const targetModules = (Array.isArray(modules) && modules.length > 0 ? modules : AI_ANALYSIS_MODULES)
+    .filter(m => AI_ANALYSIS_MODULES.includes(m));
   const ownerId = getActiveOwnerScope(store);
 
+  if (!scriptId || !isValidRevisionHash(clientRevisionHash)) {
+    for (const mod of targetModules) {
+      emitModuleStatus({ ownerId, scriptId, clientRevisionHash, moduleKey: mod, status: 'error', result: null, error: 'Screenplay revision unavailable. Please reopen the screenplay.' });
+    }
+    return Promise.resolve(Object.fromEntries(targetModules.map(m => [m, { status: 'error', result: null, error: 'missing_revision' }])));
+  }
+
   if (localMode) {
-    for (const mod of AI_ANALYSIS_MODULES) {
+    for (const mod of targetModules) {
       const k = statusKey(ownerId, scriptId, clientRevisionHash, mod);
       moduleStatusMap.set(k, { status: 'local_mode', result: null, error: null });
       emitModuleStatus({ ownerId, scriptId, clientRevisionHash, moduleKey: mod, status: 'local_mode', result: null });
@@ -72,28 +126,73 @@ export function startAutoAiModuleAnalysis({
   }
 
   // Filter strictly to modules not yet cached or currently in flight for this revision
-  const needed = AI_ANALYSIS_MODULES.filter(mod => {
-    const cached = readCachedAiInsight({ ownerId, scriptId, moduleKey: mod, clientRevisionHash });
-    if (cached) {
-      const k = statusKey(ownerId, scriptId, clientRevisionHash, mod);
-      moduleStatusMap.set(k, { status: 'ready', result: cached, error: null });
-      return false;
+  const needed = targetModules.filter(mod => {
+    const k = statusKey(ownerId, scriptId, clientRevisionHash, mod);
+    if (inFlightModules.has(k)) return false;
+    if (!forceRetry) {
+      const cached = readCachedAiInsight({ ownerId, scriptId, moduleKey: mod, clientRevisionHash });
+      if (cached) {
+        moduleStatusMap.set(k, { status: 'ready', result: cached, error: null });
+        return false;
+      }
     }
-    return !inFlightJobs.has(statusKey(ownerId, scriptId, clientRevisionHash, mod));
+    return true;
   });
 
   if (needed.length === 0) {
     return Promise.resolve(getAllAutoAiModuleStatuses({ ownerId, scriptId, clientRevisionHash }));
   }
 
-  // Mark needed modules as loading immediately so Dashboard shows spinners right away
+  // Mark ALL needed modules (including queued ones) as loading immediately
   for (const mod of needed) {
     const k = statusKey(ownerId, scriptId, clientRevisionHash, mod);
     moduleStatusMap.set(k, { status: 'loading', result: null, error: null });
     emitModuleStatus({ ownerId, scriptId, clientRevisionHash, moduleKey: mod, status: 'loading', result: null });
   }
 
-  const orchestrate = (async () => {
+  const runSingleModule = async (mod) => {
+    const k = statusKey(ownerId, scriptId, clientRevisionHash, mod);
+    let lastRes = null;
+    let lastErr = null;
+
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      try {
+        lastErr = null;
+        lastRes = await fetchModuleInsightFn(scriptId, mod);
+        if (lastRes?.available && lastRes?.answer) {
+          const saved = writeCachedAiInsight({
+            ownerId,
+            scriptId,
+            moduleKey: mod,
+            clientRevisionHash,
+            result: lastRes,
+          }) || lastRes;
+          moduleStatusMap.set(k, { status: 'ready', result: saved, error: null });
+          emitModuleStatus({ ownerId, scriptId, clientRevisionHash, moduleKey: mod, status: 'ready', result: saved });
+          return saved;
+        }
+        if (!isRetryableFailure(lastRes, null) || attempt === MAX_ATTEMPTS - 1) {
+          break;
+        }
+      } catch (err) {
+        lastErr = err;
+        lastRes = null;
+        if (!isRetryableFailure(null, err) || attempt === MAX_ATTEMPTS - 1) {
+          break;
+        }
+      }
+      const delay = computeBackoffMs(attempt, lastRes, baseDelayMs);
+      await sleepFn(delay);
+    }
+
+    const failState = lastRes?.source === 'consent_required' ? 'consent_required' : 'error';
+    const errMsg = lastErr?.message || lastRes?.text || 'Analysis unavailable right now.';
+    moduleStatusMap.set(k, { status: failState, result: lastRes || null, error: errMsg });
+    emitModuleStatus({ ownerId, scriptId, clientRevisionHash, moduleKey: mod, status: failState, result: lastRes || null, error: errMsg });
+    return null;
+  };
+
+  const runPromise = (async () => {
     const consent = await ensureConsentFn({
       scriptId,
       scriptTitle: script?.title || 'Screenplay',
@@ -105,50 +204,47 @@ export function startAutoAiModuleAnalysis({
         const k = statusKey(ownerId, scriptId, clientRevisionHash, mod);
         moduleStatusMap.set(k, { status: 'consent_required', result: null, error: 'consent_required' });
         emitModuleStatus({ ownerId, scriptId, clientRevisionHash, moduleKey: mod, status: 'consent_required', result: null });
+        inFlightModules.delete(k);
       }
       return getAllAutoAiModuleStatuses({ ownerId, scriptId, clientRevisionHash });
     }
 
-    // Run each module independently so one failure NEVER cancels the other two
-    await Promise.allSettled(needed.map(async (mod) => {
-      const k = statusKey(ownerId, scriptId, clientRevisionHash, mod);
-      try {
-        const res = await fetchModuleInsightFn(scriptId, mod);
-        if (res?.available && res?.answer) {
-          const saved = writeCachedAiInsight({
-            ownerId,
-            scriptId,
-            moduleKey: mod,
-            clientRevisionHash,
-            result: res,
-          }) || res;
-          moduleStatusMap.set(k, { status: 'ready', result: saved, error: null });
-          emitModuleStatus({ ownerId, scriptId, clientRevisionHash, moduleKey: mod, status: 'ready', result: saved });
-        } else {
-          const failState = res?.source === 'consent_required' ? 'consent_required' : 'error';
-          const errMsg = res?.text || 'Analysis unavailable right now.';
-          moduleStatusMap.set(k, { status: failState, result: res || null, error: errMsg });
-          emitModuleStatus({ ownerId, scriptId, clientRevisionHash, moduleKey: mod, status: failState, result: res || null, error: errMsg });
+    // Bounded concurrency worker pool (max 2 simultaneous AI requests)
+    const queue = [...needed];
+    const workerCount = Math.max(1, Math.min(maxConcurrent, queue.length));
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (queue.length > 0) {
+        const mod = queue.shift();
+        const k = statusKey(ownerId, scriptId, clientRevisionHash, mod);
+        try {
+          await runSingleModule(mod);
+        } finally {
+          inFlightModules.delete(k);
         }
-      } catch (err) {
-        const errMsg = err?.message || 'Could not reach AI service.';
-        moduleStatusMap.set(k, { status: 'error', result: null, error: errMsg });
-        emitModuleStatus({ ownerId, scriptId, clientRevisionHash, moduleKey: mod, status: 'error', result: null, error: errMsg });
-      } finally {
-        inFlightJobs.delete(k);
       }
-    }));
-
+    });
+    await Promise.allSettled(workers);
     return getAllAutoAiModuleStatuses({ ownerId, scriptId, clientRevisionHash });
   })();
 
   for (const mod of needed) {
-    inFlightJobs.set(statusKey(ownerId, scriptId, clientRevisionHash, mod), orchestrate);
+    inFlightModules.set(statusKey(ownerId, scriptId, clientRevisionHash, mod), runPromise);
   }
-  return orchestrate;
+  return runPromise;
+}
+
+export function retrySingleAutoAiModule(opts = {}) {
+  if (!opts.moduleKey || !AI_ANALYSIS_MODULES.includes(opts.moduleKey)) {
+    return Promise.resolve({});
+  }
+  return startAutoAiModuleAnalysis({
+    ...opts,
+    modules: [opts.moduleKey],
+    forceRetry: true,
+  });
 }
 
 export function clearAutoAiStatusForTest() {
   moduleStatusMap.clear();
-  inFlightJobs.clear();
+  inFlightModules.clear();
 }

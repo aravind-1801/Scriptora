@@ -169,7 +169,7 @@ await test('A.ui: individualAnalysis separates answer from Tracked Evidence, han
   assert(ia.includes("panel.getAttribute('data-module-key') !== expectedType"), 'Must guard against stale async response from another module');
   assert(ia.includes("state === 'loading'") && ia.includes("Collecting screenplay references"), 'Must show meaningful loading state in findings');
   assert(ia.includes("state === 'consent_required'") && ia.includes("state === 'local_mode'"), 'Must handle consent_required and local_mode states');
-  assert(ia.includes('Verified Scenes:') && ia.includes('Limitations'), 'Must render compact combined Limitations card and single source footer');
+  assert(ia.includes('Source: AI') && ia.includes('isSimplifiedLimitationsCard'), 'Must render compact combined Limitations card and single source footer');
 });
 
 // B. Intelligence Overview

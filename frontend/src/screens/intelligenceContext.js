@@ -4,6 +4,7 @@ import { store } from '../state/store.js';
 import * as api from '../services/api.js';
 import { showToast } from '../components/toast.js';
 import { resolveScreenplaySync, resolveAnalysisSync } from '../utils/intelligenceClient.js';
+import { computeScreenplayHashSync } from '../engine/screenplayAnalytics.js';
 import { startAutoAiModuleAnalysis } from '../utils/autoAiAnalysisRunner.js';
 import { getCanonicalAuthToken } from '../services/aiChatClient.js';
 
@@ -310,19 +311,22 @@ export function attachIntelligenceContextEvents(navigate) {
       };
 
       await api.updateIntelligenceContext(scriptId, contextData);
-      // Automatically kick off Emotion, Theme, and Cinema analyses in background without blocking navigation
+      // Automatically kick off Emotion, Theme, and Cinema using the real screenplay revision fingerprint
       try {
         const spNow = resolveScreenplaySync(scriptId);
         const scrNow = store.state.scripts?.find(s => s.id === scriptId) || null;
-        const anNow = resolveAnalysisSync(scrNow, spNow);
-        const revHash = anNow?.contentSha256 || 'default';
-        startAutoAiModuleAnalysis({
-          store,
-          scriptId,
-          script: scrNow,
-          clientRevisionHash: revHash,
-          token: getCanonicalAuthToken(),
-        });
+        const computedHash = spNow && Array.isArray(spNow.scenes) ? computeScreenplayHashSync(spNow) : null;
+        if (computedHash && computedHash !== 'default') {
+          startAutoAiModuleAnalysis({
+            store,
+            scriptId,
+            script: scrNow,
+            clientRevisionHash: computedHash,
+            token: getCanonicalAuthToken(),
+          });
+        } else {
+          showToast('Could not determine screenplay revision; open a screenplay to run AI analysis.', 'warning');
+        }
       } catch (_) {}
       showToast('Narrative parameters calibrated');
       navigate('/intelligence/dashboard');
