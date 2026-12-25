@@ -171,7 +171,15 @@ await test('4. Multi-chunk generateContinuityAudit reports INCOMPLETE on chunk f
       return {
         ok: true, status: 200,
         json: async () => ({
-          choices: [{ message: { content: JSON.stringify({ summary: 'All facts consistent so far.', findings: [] }) } }],
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                summary: 'All facts consistent so far.',
+                dimensions_evaluated: ['character', 'location', 'time', 'story_action'],
+                findings: [],
+              }),
+            },
+          }],
         }),
       };
     };
@@ -227,9 +235,52 @@ await test('5. Enter Analysis runner dispatches all 5 AI audits via dedicated en
     localMode: false,
     maxConcurrent: 2,
     ensureConsentFn: async () => ({ granted: true }),
-    fetchModuleInsightFn: (sid, mod) => track(mod, { available: true, module: mod, answer: `${mod} insight`, score: 75 }),
-    fetchDialogueAuditFn: () => track('dialogue', { available: true, module: 'dialogue_audit', answer_summary: 'All dialogue blocks audited.', findings: [] }),
-    fetchContinuityAuditFn: () => track('continuity', { available: true, module: 'continuity_audit', summary: 'All continuity dimensions audited.', findings: [], score: 92 }),
+    fetchModuleInsightFn: (sid, mod) => track(mod, {
+      available: true,
+      module: mod,
+      answer: `${mod} insight`,
+      score: 75,
+      processing_manifest: {
+        final_status: 'COMPLETED',
+        expected_chunk_ids: ['chunk_1'],
+        processed_chunk_ids: ['chunk_1'],
+        failed_chunk_ids: [],
+        total_expected_scenes: 1,
+        processed_scene_ids: ['sc_1'],
+        synthesis_completed: true,
+      },
+    }),
+    fetchDialogueAuditFn: () => track('dialogue', {
+      available: true,
+      module: 'dialogue_audit',
+      answer_summary: 'All dialogue blocks audited.',
+      findings: [],
+      coverage: {
+        complete: true,
+        failed_batches: 0,
+        dialogue_blocks_eligible: 2,
+        dialogue_blocks_audited: 2,
+        dialogue_chars_eligible: 48,
+        dialogue_chars_audited: 48,
+      },
+    }),
+    fetchContinuityAuditFn: () => track('continuity', {
+      available: true,
+      module: 'continuity_audit',
+      summary: 'All continuity dimensions audited.',
+      dimensions_evaluated: ['character', 'location', 'time', 'story_action'],
+      findings: [],
+      score: 92,
+      processing_manifest: {
+        final_status: 'COMPLETED',
+        expected_chunk_ids: ['chunk_1'],
+        processed_chunk_ids: ['chunk_1'],
+        failed_chunk_ids: [],
+        total_expected_scenes: 1,
+        processed_scene_ids: ['sc_1'],
+        synthesis_completed: true,
+      },
+    }),
   });
 
   assert.deepEqual(dispatched.sort(), ['cinema', 'continuity', 'dialogue', 'emotion', 'theme']);
@@ -249,12 +300,23 @@ await test('5. Enter Analysis runner dispatches all 5 AI audits via dedicated en
   assert.ok(iaSrc.includes("moduleKey: 'dialogue'"));
 });
 
-await test('6. isModuleComplete rejects incomplete Dialogue, Continuity, and Emotion/Theme/Cinema results', () => {
-  assert.equal(isModuleComplete('dialogue', { available: true, coverage: { complete: false, failed_batches: 1, dialogue_blocks_eligible: 10, dialogue_blocks_audited: 8 } }), false);
+await test('6. isModuleComplete fails closed on missing metadata, missing dimensions, failed chunks, and synthesis failure', () => {
+  // Dialogue MUST have real coverage object
+  assert.equal(isModuleComplete('dialogue', { available: true, answer_summary: 'Done' }), false);
+  assert.equal(isModuleComplete('dialogue', { available: true, coverage: { complete: false, failed_batches: 1, dialogue_blocks_eligible: 10, dialogue_blocks_audited: 8, dialogue_chars_eligible: 100, dialogue_chars_audited: 80 } }), false);
   assert.equal(isModuleComplete('dialogue', { available: true, coverage: { complete: true, failed_batches: 0, dialogue_blocks_eligible: 10, dialogue_blocks_audited: 10, dialogue_chars_eligible: 100, dialogue_chars_audited: 100 } }), true);
+
+  // Continuity MUST have all 4 verified dimensions + complete manifest + synthesis_completed === true
+  assert.equal(isModuleComplete('continuity', { available: true, summary: 'Done' }), false);
   assert.equal(isModuleComplete('continuity', { available: true, dimensions_evaluated: ['character', 'location'] }), false);
-  assert.equal(isModuleComplete('continuity', { available: true, dimensions_evaluated: ['character', 'location', 'time', 'story_action'], processing_manifest: { final_status: 'INCOMPLETE', expected_chunk_ids: ['chunk_1'], processed_chunk_ids: [] } }), false);
-  assert.equal(isModuleComplete('emotion', { available: true, answer: 'OK', processing_manifest: { final_status: 'COMPLETED', expected_chunk_ids: ['c1', 'c2'], processed_chunk_ids: ['c1'], failed_chunk_ids: ['c2'] } }), false);
+  assert.equal(isModuleComplete('continuity', { available: true, dimensions_evaluated: ['character', 'location', 'time', 'story_action'], processing_manifest: { final_status: 'INCOMPLETE', expected_chunk_ids: ['chunk_1'], processed_chunk_ids: [], failed_chunk_ids: ['chunk_1'], synthesis_completed: false } }), false);
+  assert.equal(isModuleComplete('continuity', { available: true, dimensions_evaluated: ['character', 'location', 'time', 'story_action'], processing_manifest: { final_status: 'COMPLETED', expected_chunk_ids: ['chunk_1'], processed_chunk_ids: ['chunk_1'], failed_chunk_ids: [], synthesis_completed: true } }), true);
+
+  // Emotion/Theme/Cinema MUST have manifest + synthesis_completed === true
+  assert.equal(isModuleComplete('emotion', { available: true, answer: 'OK' }), false);
+  assert.equal(isModuleComplete('emotion', { available: true, answer: 'OK', processing_manifest: { final_status: 'COMPLETED', expected_chunk_ids: ['c1', 'c2'], processed_chunk_ids: ['c1'], failed_chunk_ids: ['c2'], synthesis_completed: true } }), false);
+  assert.equal(isModuleComplete('emotion', { available: true, answer: 'OK', processing_manifest: { final_status: 'COMPLETED', expected_chunk_ids: ['c1'], processed_chunk_ids: ['c1'], failed_chunk_ids: [], total_expected_scenes: 1, processed_scene_ids: ['s1'], synthesis_completed: false } }), false);
+  assert.equal(isModuleComplete('emotion', { available: true, answer: 'OK', processing_manifest: { final_status: 'COMPLETED', expected_chunk_ids: ['c1'], processed_chunk_ids: ['c1'], failed_chunk_ids: [], total_expected_scenes: 1, processed_scene_ids: ['s1'], synthesis_completed: true } }), true);
 });
 
 await test('7. buildBoundedSceneChunks splits a single oversized scene into overlapping sub-chunks', () => {

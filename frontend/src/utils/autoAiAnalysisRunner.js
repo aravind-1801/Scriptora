@@ -83,39 +83,44 @@ export function isModuleComplete(moduleKey, res) {
   if (!res || typeof res !== 'object' || res.available !== true) return false;
   if (moduleKey === 'dialogue') {
     const cov = res.coverage;
-    if (cov && typeof cov === 'object') {
-      if (cov.complete !== true) return false;
-      if (Number(cov.failed_batches || 0) > 0) return false;
-      if (cov.dialogue_blocks_eligible != null && Number(cov.dialogue_blocks_audited) !== Number(cov.dialogue_blocks_eligible)) return false;
-      if (cov.dialogue_chars_eligible != null && Number(cov.dialogue_chars_audited) !== Number(cov.dialogue_chars_eligible)) return false;
-    }
+    if (!cov || typeof cov !== 'object') return false;
+    if (cov.complete !== true) return false;
+    if (Number(cov.failed_batches || 0) > 0) return false;
+    if (cov.dialogue_blocks_eligible == null || cov.dialogue_blocks_audited == null) return false;
+    if (Number(cov.dialogue_blocks_audited) !== Number(cov.dialogue_blocks_eligible)) return false;
+    if (cov.dialogue_chars_eligible == null || cov.dialogue_chars_audited == null) return false;
+    if (Number(cov.dialogue_chars_audited) !== Number(cov.dialogue_chars_eligible)) return false;
     return true;
   }
   if (moduleKey === 'continuity') {
     const requiredDims = ['character', 'location', 'time', 'story_action'];
-    if (Array.isArray(res.dimensions_evaluated)) {
-      const dimSet = new Set(res.dimensions_evaluated);
-      if (!requiredDims.every(d => dimSet.has(d))) return false;
-    }
+    if (!Array.isArray(res.dimensions_evaluated)) return false;
+    const dimSet = new Set(res.dimensions_evaluated);
+    if (!requiredDims.every(d => dimSet.has(d))) return false;
     const pm = res.processing_manifest;
-    if (pm && typeof pm === 'object') {
-      if (pm.final_status !== 'COMPLETED') return false;
-      if (Array.isArray(pm.failed_chunk_ids) && pm.failed_chunk_ids.length > 0) return false;
-      if (Array.isArray(pm.expected_chunk_ids) && Array.isArray(pm.processed_chunk_ids) && pm.processed_chunk_ids.length !== pm.expected_chunk_ids.length) return false;
-      if (pm.synthesis_completed === false) return false;
-    }
+    if (!pm || typeof pm !== 'object') return false;
+    if (pm.final_status !== 'COMPLETED') return false;
+    if (!Array.isArray(pm.failed_chunk_ids) || pm.failed_chunk_ids.length > 0) return false;
+    if (!Array.isArray(pm.expected_chunk_ids) || !Array.isArray(pm.processed_chunk_ids) || pm.expected_chunk_ids.length === 0) return false;
+    if (pm.processed_chunk_ids.length !== pm.expected_chunk_ids.length) return false;
+    const procSet = new Set(pm.processed_chunk_ids);
+    if (!pm.expected_chunk_ids.every(id => procSet.has(id))) return false;
+    if (pm.synthesis_completed !== true) return false;
     return true;
   }
-  // emotion, theme, cinema
+  // emotion, theme, cinema — strict fail-closed manifest validation
   if (!res.answer) return false;
   const pm = res.processing_manifest;
-  if (pm && typeof pm === 'object') {
-    if (pm.final_status !== 'COMPLETED') return false;
-    if (Array.isArray(pm.failed_chunk_ids) && pm.failed_chunk_ids.length > 0) return false;
-    if (Array.isArray(pm.expected_chunk_ids) && Array.isArray(pm.processed_chunk_ids) && pm.processed_chunk_ids.length !== pm.expected_chunk_ids.length) return false;
-    if (pm.total_expected_scenes != null && Array.isArray(pm.processed_scene_ids) && pm.processed_scene_ids.length !== Number(pm.total_expected_scenes)) return false;
-    if (pm.synthesis_completed === false) return false;
-  }
+  if (!pm || typeof pm !== 'object') return false;
+  if (pm.final_status !== 'COMPLETED') return false;
+  if (!Array.isArray(pm.failed_chunk_ids) || pm.failed_chunk_ids.length > 0) return false;
+  if (!Array.isArray(pm.expected_chunk_ids) || !Array.isArray(pm.processed_chunk_ids) || pm.expected_chunk_ids.length === 0) return false;
+  if (pm.processed_chunk_ids.length !== pm.expected_chunk_ids.length) return false;
+  const procSet = new Set(pm.processed_chunk_ids);
+  if (!pm.expected_chunk_ids.every(id => procSet.has(id))) return false;
+  if (pm.total_expected_scenes == null || !Array.isArray(pm.processed_scene_ids)) return false;
+  if (pm.processed_scene_ids.length !== Number(pm.total_expected_scenes)) return false;
+  if (pm.synthesis_completed !== true) return false;
   return true;
 }
 

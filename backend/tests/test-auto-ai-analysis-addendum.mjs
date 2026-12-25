@@ -87,6 +87,15 @@ await test('1. Enforces max-2 concurrency, rejects "default" revision, recovers 
         limitations: [`${mod} limitation`],
         solutions: [{ limitation_id: 'lim_1', limitation: `${mod} limitation`, is_technical: false, scene_number: 1, suggestion: `Improve ${mod} beat.` }],
         provider: 'groq',
+        processing_manifest: {
+          final_status: 'COMPLETED',
+          expected_chunk_ids: ['chunk_1'],
+          processed_chunk_ids: ['chunk_1'],
+          failed_chunk_ids: [],
+          total_expected_scenes: 1,
+          processed_scene_ids: ['s1'],
+          synthesis_completed: true,
+        },
       };
     } finally {
       inFlight -= 1;
@@ -167,6 +176,15 @@ await test('1. Enforces max-2 concurrency, rejects "default" revision, recovers 
       limitations: [],
       solutions: [],
       provider: 'groq',
+      processing_manifest: {
+        final_status: 'COMPLETED',
+        expected_chunk_ids: ['chunk_1'],
+        processed_chunk_ids: ['chunk_1'],
+        failed_chunk_ids: [],
+        total_expected_scenes: 1,
+        processed_scene_ids: ['s1'],
+        synthesis_completed: true,
+      },
     };
   };
   await startAutoAiModuleAnalysis({

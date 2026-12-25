@@ -1270,6 +1270,7 @@ export async function generateModuleInsight({
     processed_scene_ids: [...processedSceneIdSet],
     total_applicable_blocks: allExpectedBlockIds.length,
     processed_block_ids: [...processedBlockIdSet],
+    synthesis_completed: true,
     coverage_percentage: allExpectedSceneIds.length > 0
       ? Math.round((processedSceneIdSet.size / allExpectedSceneIds.length) * 100)
       : 0,
@@ -2560,6 +2561,19 @@ export async function generateContinuityAudit({
     const failedChunkIds = [];
     const processedSceneIdSet = new Set();
     const processedBlockIdSet = new Set();
+    const validCats = new Set(['character', 'location', 'time', 'story_action']);
+    const seenDims = new Set();
+    let synthCompleted = boundedChunks.length <= 1;
+
+    // Collect actually evaluated dimensions from every successful chunk and synthesis
+    const trackDims = (parsed) => {
+      if (Array.isArray(parsed?.dimensions_evaluated)) {
+        for (const d of parsed.dimensions_evaluated) {
+          const norm = String(d || '').toLowerCase();
+          if (validCats.has(norm)) seenDims.add(norm);
+        }
+      }
+    };
     const allRawFindings = [];
     const summaries = [];
     let lastProvider = null;
@@ -2584,6 +2598,7 @@ export async function generateContinuityAudit({
         ch.block_ids.forEach(id => processedBlockIdSet.add(id));
         lastProvider = chRes.provider || lastProvider;
         lastModel = chRes.model || lastModel;
+        trackDims(chRes.parsed);
         if (chRes.parsed.summary) {
           summaries.push(String(chRes.parsed.summary).trim());
           runningStateContext = summaries.slice(-6).join('\n').slice(0, 1800);
@@ -2619,20 +2634,6 @@ export async function generateContinuityAudit({
         },
       };
     }
-
-    const validCats = new Set(['character', 'location', 'time', 'story_action']);
-    const seenDims = new Set();
-    let synthCompleted = boundedChunks.length <= 1;
-
-    // Collect actually evaluated dimensions from chunk responses
-    const trackDims = (parsed) => {
-      if (Array.isArray(parsed?.dimensions_evaluated)) {
-        for (const d of parsed.dimensions_evaluated) {
-          const norm = String(d || '').toLowerCase();
-          if (validCats.has(norm)) seenDims.add(norm);
-        }
-      }
-    };
 
     // Re-check multi-chunk synthesis pass across all chunks
     if (boundedChunks.length > 1) {
@@ -2680,7 +2681,9 @@ export async function generateContinuityAudit({
       model: lastModel,
       parsed: { summary: summaries.join(' ').trim(), findings: allRawFindings },
     };
-    const finalEvaluatedDims = seenDims.size > 0 ? [...seenDims] : ['character', 'location', 'time', 'story_action'];
+    // Strict: NEVER fabricate all 4 dimensions when seenDims is empty!
+    const finalEvaluatedDims = [...seenDims];
+    const allFourDimsEvaluated = ['character', 'location', 'time', 'story_action'].every(d => seenDims.has(d));
     const rawFindings = Array.isArray(llmRes.parsed.findings) ? llmRes.parsed.findings : [];
     const validatedFindings = [];
     const rejectedFindings = [];
@@ -2747,7 +2750,7 @@ export async function generateContinuityAudit({
       coverage_percentage: expectedSceneIds.length > 0
         ? Math.round((processedSceneIdSet.size / expectedSceneIds.length) * 100)
         : 0,
-      final_status: (synthCompleted && failedChunkIds.length === 0 && processedChunkIds.length === expectedChunkIds.length && expectedChunkIds.length > 0)
+      final_status: (allFourDimsEvaluated && synthCompleted && failedChunkIds.length === 0 && processedChunkIds.length === expectedChunkIds.length && expectedChunkIds.length > 0)
         ? 'COMPLETED'
         : 'INCOMPLETE',
     };
