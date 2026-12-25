@@ -1090,21 +1090,30 @@ export async function generateModuleInsight({
   // 1) Must match an actual returned limitation (exact normalized text or limitation_id).
   // 2) Non-technical solutions MUST reference a real scene_id + matching scene_number + valid block_ids in that scene + exact verbatim source_quote.
   // 3) Technical limitations never receive fabricated screenplay edits.
+  // Assign stable deterministic limitation_id to every resolved limitation
   const normLimText = (t) => String(t || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const limitationItems = resolvedLimitations.map((text, idx) => ({
+    limitation_id: `lim_${idx + 1}`,
+    text,
+  }));
+  const limById = new Map(limitationItems.map(item => [item.limitation_id, item]));
+  const limByNormText = new Map(limitationItems.map(item => [normLimText(item.text), item]));
   const canonicalSceneById = new Map((canonical.chunks || []).map(c => [c.scene_id, c]));
-  const limSetNorm = new Set(resolvedLimitations.map(normLimText));
   const rawSolutions = Array.isArray(llmRes.parsed?.solutions) ? llmRes.parsed.solutions : [];
   const validatedSolutions = [];
   const rejectedSolutions = [];
 
   for (const s of rawSolutions) {
-    const limText = String(s?.limitation || '').trim();
-    const limNorm = normLimText(limText);
-    const limId = String(s?.limitation_id || '').trim() || `lim_${validatedSolutions.length + 1}`;
-    if (!limText || !limSetNorm.has(limNorm)) {
-      rejectedSolutions.push({ reason: 'unmatched_limitation', limitation: limText.slice(0, 80) });
+    const rawLimId = String(s?.limitation_id || '').trim();
+    const rawLimText = String(s?.limitation || '').trim();
+    // Match primarily by stable limitation_id; exact normalized text as controlled fallback only
+    const matchedLim = (rawLimId && limById.get(rawLimId)) || (rawLimText && limByNormText.get(normLimText(rawLimText))) || null;
+    if (!matchedLim) {
+      rejectedSolutions.push({ reason: 'unmatched_limitation', limitation_id: rawLimId || null, limitation: rawLimText.slice(0, 80) });
       continue;
     }
+    const limId = matchedLim.limitation_id;
+    const limText = matchedLim.text;
     const isTech = Boolean(s?.is_technical) || /unverified citation|filtered|backend verification|no verifiable screenplay quotation/i.test(limText);
     if (isTech) {
       validatedSolutions.push({
@@ -1183,6 +1192,7 @@ export async function generateModuleInsight({
     evidence_source: evidenceSource,
     rejected_citations: validated.rejected_citations || [],
     limitations: resolvedLimitations,
+    limitation_items: limitationItems,
     solutions: validatedSolutions,
     rejected_solutions: rejectedSolutions,
   };

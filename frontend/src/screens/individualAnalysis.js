@@ -378,45 +378,48 @@ function buildAiModuleFindings(moduleKey, result = null, state = 'ready') {
   }
 
   const findings = [];
-  // Simplified writer-facing presentation for Emotion, Theme, Cinema:
-  // ONLY one combined Limitations card with automatic light-blue Suggested Solution
-  // subsections beneath each correctable limitation + one compact source footer.
-  // Backend citation validation, canonical evidence checks & provenance remain active internally.
-  const limSet = new Set();
-  const limPoints = [];
-  const addPoint = (txt) => {
-    const clean = String(txt || '').trim();
-    if (!clean) return;
-    const key = clean.toLowerCase();
-    if (limSet.has(key)) return;
-    limSet.add(key);
-    limPoints.push(clean);
-  };
-  for (const lim of (Array.isArray(result.limitations) ? result.limitations : [])) {
-    addPoint(lim);
+  // Build authoritative limitation_items using stable limitation_id (lim_1, lim_2, ...)
+  const normLimExact = (txt) => String(txt || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const rawItems = Array.isArray(result.limitation_items) && result.limitation_items.length > 0
+    ? result.limitation_items
+    : (Array.isArray(result.limitations) ? result.limitations.map((t, i) => ({ limitation_id: `lim_${i + 1}`, text: t })) : []);
+
+  const limSeen = new Set();
+  const canonicalItems = [];
+  for (const raw of rawItems) {
+    const clean = String(raw?.text || '').trim();
+    if (!clean) continue;
+    const key = normLimExact(clean);
+    if (limSeen.has(key)) continue;
+    limSeen.add(key);
+    canonicalItems.push({
+      limitation_id: String(raw?.limitation_id || `lim_${canonicalItems.length + 1}`),
+      text: clean,
+    });
   }
 
   const rawSolutions = Array.isArray(result.solutions) ? result.solutions : [];
-  const normLimExact = (txt) => String(txt || '').trim().replace(/\s+/g, ' ').toLowerCase();
-  const findMatchingSolution = (limText, idx) => {
-    const normTarget = normLimExact(limText);
-    const expectedId = `lim_${idx + 1}`;
-    return rawSolutions.find(s => {
-      if (!s) return false;
-      if (s.limitation && normLimExact(s.limitation) === normTarget) return true;
-      if (s.limitation_id && String(s.limitation_id) === expectedId && !s.limitation) return true;
-      return false;
-    }) || null;
-  };
+  // Match primarily by stable limitation_id; exact normalized text as controlled fallback only.
+  const solById = new Map();
+  const solByNorm = new Map();
+  for (const s of rawSolutions) {
+    if (!s) continue;
+    if (s.limitation_id) solById.set(String(s.limitation_id), s);
+    if (s.limitation) solByNorm.set(normLimExact(s.limitation), s);
+  }
 
-  const itemsWithSolutions = limPoints.map((pt, idx) => {
-    const match = findMatchingSolution(pt, idx);
-    const isTechnical = Boolean(match?.is_technical) || /unverified citation|filtered|backend verification|no verifiable screenplay quotation/i.test(pt);
+  const itemsWithSolutions = canonicalItems.map(item => {
+    const match = solById.get(item.limitation_id) || solByNorm.get(normLimExact(item.text)) || null;
+    const isTechnical = Boolean(match?.is_technical) || /unverified citation|filtered|backend verification|no verifiable screenplay quotation|retrieved screenplay passage/i.test(item.text);
+    const suggestionText = isTechnical
+      ? 'Review the referenced scenes directly in the Editor; this is a coverage/verification note rather than a script defect.'
+      : String(match?.suggestion || '').trim();
     return {
-      text: pt,
+      limitation_id: item.limitation_id,
+      text: item.text,
       isTechnical,
       sceneNumber: !isTechnical && match?.scene_number ? Number(match.scene_number) : null,
-      suggestion: !isTechnical ? String(match?.suggestion || '').trim() : '',
+      suggestion: suggestionText,
       revisedText: !isTechnical ? String(match?.revised_text || '').trim() : '',
     };
   });
@@ -425,35 +428,68 @@ function buildAiModuleFindings(moduleKey, result = null, state = 'ready') {
     ? `Source: ${String(result.provider).charAt(0).toUpperCase()}${String(result.provider).slice(1)}`
     : 'Source: AI';
 
-  if (itemsWithSolutions.length === 0) {
-    findings.push({
-      scene: 'Limitations',
-      tag: 'Limitations',
-      tagClass: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
-      title: 'Limitations',
-      desc: 'No notable screenplay limitations were reported for this revision.',
-      footer: providerLabel,
-      isSimplifiedLimitationsCard: true,
-      limitationItems: [],
-      targetScene: null,
-      hideEditorButton: true,
-    });
-  } else {
-    findings.push({
-      scene: 'Limitations',
-      tag: 'Limitations',
-      tagClass: 'bg-amber-50 text-amber-700 border border-amber-200',
-      title: 'Limitations',
-      desc: '',
-      footer: providerLabel,
-      isSimplifiedLimitationsCard: true,
-      limitationItems: itemsWithSolutions,
-      targetScene: null,
-      hideEditorButton: true,
-    });
-  }
+  findings.push({
+    scene: '',
+    tag: '',
+    title: 'Limitations',
+    desc: itemsWithSolutions.length === 0 ? 'No notable screenplay limitations were reported for this revision.' : '',
+    footer: providerLabel,
+    isSimplifiedLimitationsCard: true,
+    limitationItems: itemsWithSolutions,
+    targetScene: null,
+    hideEditorButton: true,
+  });
 
   return findings;
+}
+
+function renderFindingCardHtml(f, idx) {
+  if (f.isSimplifiedLimitationsCard) {
+    const items = Array.isArray(f.limitationItems) ? f.limitationItems : [];
+    const hasSolutions = items.some(it => it.suggestion);
+    return `
+      <div class="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs flex flex-col gap-3">
+        <div class="flex flex-col gap-2">
+          <h3 class="text-sm font-bold text-slate-900">Limitations</h3>
+          ${items.length === 0
+            ? `<p class="text-xs text-slate-600 leading-relaxed">${escapeHtml(f.desc || 'No notable screenplay limitations were reported for this revision.')}</p>`
+            : `<ol class="list-decimal list-inside flex flex-col gap-1.5 text-xs text-slate-700 leading-relaxed">
+                ${items.map(it => `<li class="pl-0.5">${escapeHtml(it.text)}</li>`).join('')}
+              </ol>`}
+        </div>
+        ${hasSolutions ? `
+        <div class="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200/80 flex flex-col gap-2">
+          <h4 class="text-xs font-bold text-blue-900 tracking-tight">Suggested Solutions</h4>
+          <ol class="list-decimal list-inside flex flex-col gap-2 text-xs text-slate-700 leading-relaxed">
+            ${items.map(it => `<li class="pl-0.5">${escapeHtml(it.suggestion || 'No writing suggestion required for this item.')}${it.revisedText ? `<span class="block text-[11px] text-slate-600 italic border-l-2 border-blue-300 pl-2 mt-1">"${escapeHtml(it.revisedText)}"</span>` : ''}</li>`).join('')}
+          </ol>
+        </div>` : ''}
+        ${f.footer ? `<p class="text-[11px] text-slate-400 pt-2 border-t border-slate-100">${escapeHtml(f.footer)}</p>` : ''}
+      </div>
+    `;
+  }
+  return `
+    <div class="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs flex flex-col gap-2.5"${f.findingId ? ` data-finding-id="${escapeHtml(f.findingId)}"` : ''}${f.checkId ? ` data-check-id="${escapeHtml(f.checkId)}"` : ''}>
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          ${f.productionImportable ? `<input type="checkbox" class="finding-import-cb rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0" data-import-idx="${idx}" data-evidence-id="${escapeHtml(f.evidenceId || f.importItem?.evidenceId || '')}" />` : ''}
+          <span class="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">${escapeHtml(f.scene)}</span>
+        </div>
+        ${f.tag ? `<span class="text-[11px] font-semibold px-2 py-0.5 rounded-md ${f.tagClass || 'bg-slate-100 text-slate-600'} shrink-0">${escapeHtml(f.tag)}</span>` : ''}
+      </div>
+      <div class="flex flex-col">
+        <h3 class="text-xs sm:text-sm font-bold text-slate-900">${escapeHtml(f.title)}</h3>
+        <p class="text-xs text-slate-600 mt-1 leading-relaxed whitespace-pre-line">${escapeHtml(f.desc)}</p>
+      </div>
+      ${!f.hideEditorButton && f.targetScene ? `
+      <div class="pt-2 flex justify-end border-t border-slate-100">
+        <button type="button" class="btn-open-editor-scene px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-medium text-xs flex items-center gap-1.5 shadow-xs transition-all" data-scene="${f.targetScene}">
+          <span class="material-symbols-outlined text-[15px]">edit_note</span>
+          <span>Open in Editor (Scene ${f.targetScene})</span>
+        </button>
+      </div>` : ''}
+    </div>
+  `;
 }
 
 function buildVectorFindings(type, analysis, extraction, currentSceneData, currentCharData) {
@@ -466,6 +502,8 @@ function buildVectorFindings(type, analysis, extraction, currentSceneData, curre
     return (fmt.findings || []).slice(0, 24).map(f => {
       const scNum = f.scene_number ? Number(f.scene_number) : null;
       return {
+        findingId: f.id || `fmt:${f.rule_id || 'RULE'}:${scNum || 0}:${f.line_number || 0}`,
+        checkId: f.check_id || 'general_formatting',
         scene: scNum ? `Scene ${String(scNum).padStart(2, '0')} · Line ${f.line_number ?? '?'}` : `Line ${f.line_number ?? '?'}`,
         tag: `${f.severity} · ${f.rule_id}`,
         tagClass: f.severity === 'ERROR'
@@ -879,15 +917,24 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
             <span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold shrink-0">${fmt.errorCount || 0} Errors · ${fmt.warningCount || 0} Warnings · ${fmt.infoCount || 0} Notes</span>
           </div>
           <div class="divide-y divide-slate-100 rounded-xl border border-slate-200/70 overflow-hidden">
-            ${checks.map(c => `
-              <div class="p-3 bg-white flex items-center justify-between gap-3">
-                <div class="min-w-0">
-                  <div class="text-xs font-semibold text-slate-900">${escapeHtml(c.label)}</div>
-                  <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(c.detail)}</div>
-                </div>
-                ${statusBadge(c.status)}
-              </div>
-            `).join('')}
+            ${checks.map(c => {
+              const isActionable = c.status === 'Needs attention';
+              return isActionable
+                ? `<div class="fmt-check-row p-3 bg-white hover:bg-amber-50/40 flex items-center justify-between gap-3 cursor-pointer transition-colors" role="button" tabindex="0" data-fmt-check-id="${escapeHtml(c.id)}" aria-label="Jump to ${escapeHtml(c.label)} findings">
+                    <div class="min-w-0">
+                      <div class="text-xs font-semibold text-slate-900 flex items-center gap-1">${escapeHtml(c.label)}<span class="material-symbols-outlined text-[14px] text-amber-600">south</span></div>
+                      <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(c.detail)}</div>
+                    </div>
+                    ${statusBadge(c.status)}
+                  </div>`
+                : `<div class="p-3 bg-white flex items-center justify-between gap-3" data-fmt-check-id="${escapeHtml(c.id)}">
+                    <div class="min-w-0">
+                      <div class="text-xs font-semibold text-slate-900">${escapeHtml(c.label)}</div>
+                      <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(c.detail)}</div>
+                    </div>
+                    ${statusBadge(c.status)}
+                  </div>`;
+            }).join('')}
           </div>
           <p class="text-[11px] text-slate-500">Checks evaluate standard screenplay conventions. Items marked "Not checked" require content or export layout inspection.</p>
         </section>
@@ -1284,7 +1331,6 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
               <p id="analysis-header-desc" class="text-xs text-slate-500 mt-0.5 truncate">${escapeHtml(detail.desc)}</p>
             </div>
           </div>
-          <span class="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold shrink-0">${escapeHtml(detail.badge)}</span>
         </div>
 
         <div class="flex flex-col gap-2">
@@ -1331,27 +1377,7 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
           <div id="findings-list" class="flex flex-col gap-3">
             ${detail.findings.length === 0
               ? `<div class="bg-white rounded-xl p-4 border border-slate-200/80 text-xs text-slate-500">No items recorded for this view.</div>`
-              : detail.findings.map((f, idx) => `
-                <div class="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs flex flex-col gap-2.5">
-                  <div class="flex items-center justify-between gap-2">
-                    <div class="flex items-center gap-2 min-w-0">
-                      ${f.productionImportable ? `<input type="checkbox" class="finding-import-cb rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0" data-import-idx="${idx}" data-evidence-id="${escapeHtml(f.evidenceId || f.importItem?.evidenceId || '')}" />` : ''}
-                      <span class="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">${escapeHtml(f.scene)}</span>
-                    </div>
-                    <span class="text-[11px] font-semibold px-2 py-0.5 rounded-md ${f.tagClass || 'bg-slate-100 text-slate-600'} shrink-0">${escapeHtml(f.tag)}</span>
-                  </div>
-                  <div class="flex flex-col">
-                    <h3 class="text-xs sm:text-sm font-bold text-slate-900">${escapeHtml(f.title)}</h3>
-                    <p class="text-xs text-slate-600 mt-1 leading-relaxed whitespace-pre-line">${escapeHtml(f.desc)}</p>
-                  </div>
-                  ${!f.hideEditorButton && f.targetScene ? `
-                  <div class="pt-2 flex justify-end border-t border-slate-100">
-                    <button type="button" class="btn-open-editor-scene px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-medium text-xs flex items-center gap-1.5 shadow-xs transition-all" data-scene="${f.targetScene}">
-                      <span class="material-symbols-outlined text-[15px]">edit_note</span>
-                      <span>Open in Editor (Scene ${f.targetScene})</span>
-                    </button>
-                  </div>` : ''}
-                </div>`).join('')}
+              : detail.findings.map((f, idx) => renderFindingCardHtml(f, idx)).join('')}
           </div>
         </div>
 
@@ -1462,49 +1488,37 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     if (!findingsContainer) return;
     findingsContainer.innerHTML = currentFindings.length === 0
       ? '<div class="bg-white rounded-xl p-4 border border-slate-200/80 text-xs text-slate-500">No items recorded for this view.</div>'
-      : currentFindings.map((f, idx) => `
-        <div class="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs flex flex-col gap-2.5">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2 min-w-0">
-              ${f.productionImportable ? `<input type="checkbox" class="finding-import-cb rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0" data-import-idx="${idx}" data-evidence-id="${escapeHtml(f.evidenceId || f.importItem?.evidenceId || '')}" />` : ''}
-              <span class="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700 shrink-0">${escapeHtml(f.scene)}</span>
-            </div>
-            <span class="text-[11px] font-semibold px-2 py-0.5 rounded-md ${f.tagClass || 'bg-slate-100 text-slate-600'} shrink-0">${escapeHtml(f.tag)}</span>
-          </div>
-          <div class="flex flex-col">
-            <h3 class="text-xs sm:text-sm font-bold text-slate-900">${escapeHtml(f.title)}</h3>
-            ${f.isSimplifiedLimitationsCard && Array.isArray(f.limitationItems) && f.limitationItems.length > 0
-              ? `<div class="mt-2 flex flex-col gap-3">
-                  ${f.limitationItems.map(item => `
-                    <div class="flex flex-col gap-1.5">
-                      <p class="text-xs text-slate-700 leading-relaxed">• ${escapeHtml(item.text)}</p>
-                      ${item.isTechnical
-                        ? `<p class="text-[11px] text-slate-500 pl-3 italic">Technical coverage note — cannot be corrected by editing screenplay text.</p>`
-                        : (item.suggestion
-                            ? `<div class="ml-3 p-2.5 rounded-xl bg-blue-50/70 border border-blue-200/70 text-xs text-slate-700 leading-relaxed flex flex-col gap-1">
-                                <span class="text-[10px] font-bold uppercase tracking-wider text-blue-700">Suggested Solution${item.sceneNumber ? ` · Scene ${item.sceneNumber}` : ''}</span>
-                                <p>${escapeHtml(item.suggestion)}</p>
-                                ${item.revisedText ? `<p class="text-[11px] text-slate-600 italic border-l-2 border-blue-300 pl-2 mt-0.5">"${escapeHtml(item.revisedText)}"</p>` : ''}
-                              </div>`
-                            : `<p class="text-[11px] text-slate-400 pl-3 italic">No validated writing suggestion is available for this limitation.</p>`)}
-                    </div>
-                  `).join('')}
-                </div>`
-              : `<p class="text-xs text-slate-600 mt-1 leading-relaxed whitespace-pre-line">${escapeHtml(f.desc)}</p>`}
-            ${f.footer ? `<p class="text-[11px] text-slate-400 mt-2.5 pt-2 border-t border-slate-100">${escapeHtml(f.footer)}</p>` : ''}
-          </div>
-          ${!f.hideEditorButton && f.targetScene ? `
-          <div class="pt-2 flex justify-end border-t border-slate-100">
-            <button type="button" class="btn-open-editor-scene px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-medium text-xs flex items-center gap-1.5" data-scene="${f.targetScene}">
-              <span class="material-symbols-outlined text-[15px]">edit_note</span>
-              <span>Open in Editor (Scene ${f.targetScene})</span>
-            </button>
-          </div>` : ''}
-        </div>
-      `).join('');
+      : currentFindings.map((f, idx) => renderFindingCardHtml(f, idx)).join('');
     bindEditorButtons();
     bindImportCheckboxes();
     bindSolutionButtons();
+  }
+
+  // Bind clickable & keyboard-accessible Formatting Checklist rows -> scroll & highlight exact findings
+  if (type === 'formatting') {
+    document.querySelectorAll('.fmt-check-row[data-fmt-check-id]').forEach(row => {
+      const jumpToCheck = () => {
+        const checkId = row.getAttribute('data-fmt-check-id');
+        if (!checkId) return;
+        const matches = [...document.querySelectorAll(`#findings-list [data-check-id="${checkId}"]`)];
+        if (matches.length === 0) {
+          showToast('No detailed finding cards are linked to this check yet.', 'info');
+          return;
+        }
+        matches[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
+        matches.forEach(card => {
+          card.classList.add('ring-2', 'ring-blue-500', 'bg-blue-50/40', 'transition-all');
+          setTimeout(() => card.classList.remove('ring-2', 'ring-blue-500', 'bg-blue-50/40'), 2200);
+        });
+      };
+      row.onclick = jumpToCheck;
+      row.onkeydown = (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          jumpToCheck();
+        }
+      };
+    });
   }
 
   function bindSolutionButtons() {

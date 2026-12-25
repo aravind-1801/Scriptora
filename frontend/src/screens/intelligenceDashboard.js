@@ -192,8 +192,7 @@ export function renderIntelligenceDashboardScreen() {
         <!-- 3. Deterministic Telemetry Index Card -->
         <div class="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-xs flex flex-col gap-4">
           <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
-            <span class="text-xs font-bold uppercase tracking-wider text-slate-500 font-heading">INTELLIGENCE OVERVIEW</span>
-            <span class="text-xs font-medium text-slate-400">${evalCount} Evaluated · 3 AI-Assisted</span>
+            <h2 class="text-sm sm:text-base font-bold text-slate-900 font-heading tracking-tight">Intelligence Overview</h2>
           </div>
 
           <div class="flex items-center gap-4 p-4 rounded-xl bg-slate-50 border border-slate-100">
@@ -241,7 +240,6 @@ export function renderIntelligenceDashboardScreen() {
                   <div class="flex items-center gap-2 w-32 sm:w-40 shrink-0">
                     <span class="material-symbols-outlined text-[17px] text-slate-400 group-hover:text-blue-600 transition-colors">${m.icon}</span>
                     <span class="text-xs sm:text-sm font-medium text-slate-700 group-hover:text-slate-900 transition-colors truncate">${m.name}</span>
-                    ${m.isAiModule ? '<span class="material-symbols-outlined text-[14px] text-blue-600 shrink-0" title="AI-Assisted Analysis" aria-label="AI-Assisted Analysis">auto_awesome</span>' : ''}
                   </div>
                   <div class="hidden sm:flex shrink-0">${formatVectorBadge(m.status)}</div>
                   <div class="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">

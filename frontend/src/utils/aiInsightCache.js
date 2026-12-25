@@ -59,6 +59,7 @@ export function writeCachedAiInsight({ ownerId = 'anon', scriptId, moduleKey, cl
     evidence: Array.isArray(result.evidence) ? result.evidence : [],
     evidence_source: result.evidence_source || 'none',
     limitations: Array.isArray(result.limitations) ? result.limitations : [],
+    limitation_items: Array.isArray(result.limitation_items) ? result.limitation_items : [],
     solutions: Array.isArray(result.solutions) ? result.solutions : [],
     rejected_citations: Array.isArray(result.rejected_citations) ? result.rejected_citations : [],
     provider: result.provider || null,

@@ -169,10 +169,6 @@ export function renderIndividualAnalysisSelectorScreen() {
               <p class="text-xs text-slate-500 mt-0.5">Targeted screenplay metrics</p>
             </div>
           </div>
-          <div class="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-50 border border-blue-100 text-blue-700 shrink-0">
-            <span class="w-1.5 h-1.5 rounded-full bg-blue-600"></span>
-            <span class="text-xs font-medium truncate max-w-[140px]">${script.title}</span>
-          </div>
         </div>
 
         <div class="relative w-full">

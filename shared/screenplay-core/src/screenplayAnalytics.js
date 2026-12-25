@@ -918,30 +918,23 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
 
   // 6 explicit writer-friendly formatting checks: 'Correct' | 'Needs attention' | 'Not checked'
   // Authoritative rule-id + parsed element_type mapping (INFO, WARNING, ERROR all prevent a false 'Correct' status)
-  const headingFindings = p2LintFindings.filter(f =>
-    f.rule_id === 'LINT_SH_LOWER' ||
-    f.rule_id === 'LINT_SH_NO_TOD' ||
-    f.element_type === 'Scene Heading'
-  );
-  const charFindings = p2LintFindings.filter(f =>
-    f.rule_id === 'LINT_CHR_EXT' ||
-    f.rule_id === 'LINT_CHR_ORPHAN' ||
-    f.element_type === 'Character'
-  );
-  const dialogueFindings = p2LintFindings.filter(f =>
-    (f.rule_id === 'LINT_LONG_LINE' && f.element_type === 'Dialogue') ||
-    f.element_type === 'Dialogue' ||
-    f.element_type === 'Parenthetical'
-  );
-  const actionFindings = p2LintFindings.filter(f =>
-    (f.rule_id === 'LINT_LONG_LINE' && f.element_type === 'Action') ||
-    (f.element_type === 'Action' && f.rule_id !== 'LINT_CHR_ORPHAN')
-  );
-  const pageLayoutFindings = p2LintFindings.filter(f =>
-    f.rule_id === 'LINT_FDX_XML' ||
-    f.rule_id === 'LINT_FDX_CUSTOM' ||
-    /PAGE|MARGIN|XML|MALFORMED/i.test(`${f.rule_id || ''} ${f.category || ''}`)
-  );
+  // Authoritative rule-id + parsed element_type mapping (shared between checklist statuses AND tracked findings)
+  const classifyFormattingCheckId = (f) => {
+    if (f.rule_id === 'LINT_SH_LOWER' || f.rule_id === 'LINT_SH_NO_TOD' || f.element_type === 'Scene Heading') return 'scene_headings';
+    if (f.rule_id === 'LINT_CHR_EXT' || f.rule_id === 'LINT_CHR_ORPHAN' || f.element_type === 'Character') return 'character_names';
+    if (f.element_type === 'Dialogue' || f.element_type === 'Parenthetical') return 'dialogue';
+    if (f.element_type === 'Action' && f.rule_id !== 'LINT_CHR_ORPHAN') return 'action_lines';
+    if (f.rule_id === 'LINT_FDX_XML' || f.rule_id === 'LINT_FDX_CUSTOM' || /PAGE|MARGIN|XML|MALFORMED/i.test(`${f.rule_id || ''} ${f.category || ''}`)) return 'page_layout';
+    return 'general_formatting';
+  };
+  for (const f of p2LintFindings) {
+    f.check_id = classifyFormattingCheckId(f);
+  }
+  const headingFindings = p2LintFindings.filter(f => f.check_id === 'scene_headings');
+  const charFindings = p2LintFindings.filter(f => f.check_id === 'character_names');
+  const dialogueFindings = p2LintFindings.filter(f => f.check_id === 'dialogue');
+  const actionFindings = p2LintFindings.filter(f => f.check_id === 'action_lines');
+  const pageLayoutFindings = p2LintFindings.filter(f => f.check_id === 'page_layout');
   const inconsistentFindings = continuityIssues.filter(i => i.code === 'CHARACTER_NAME_VARIANT' || i.code === 'UNSPECIFIED_INT_EXT');
 
   const formattingChecks = [

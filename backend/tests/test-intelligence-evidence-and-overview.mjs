@@ -173,7 +173,7 @@ await test('A.ui: individualAnalysis separates answer from Tracked Evidence, han
 });
 
 // B. Intelligence Overview
-await test('B.overview: dashboard binds Character Presence, Segment Balance, current-hash AI cache, and auto_awesome ONLY on AI rows', () => {
+await test('B.overview: dashboard binds Character Presence, Segment Balance, current-hash AI cache, and omits auto_awesome sparkles', () => {
   const dash = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceDashboard.js'), 'utf8');
   assert(dash.includes('scores.characterArc ?? null'), 'Character Presence must read scores.characterArc');
   assert(dash.includes('scores.storyStructure ?? null'), 'Segment Balance must read scores.storyStructure');
@@ -182,7 +182,7 @@ await test('B.overview: dashboard binds Character Presence, Segment Balance, cur
   assert(cacheSrc.includes('parsed.available !== true'), 'Must reject unavailable cache entries');
   assert(cacheSrc.includes('num < 0 || num > 100'), 'Must reject out-of-range AI scores');
   assert(cacheSrc.includes('parsed.client_revision_hash'), 'Must validate client_revision_hash (never comparing FNV to SHA-256)');
-  assert(dash.includes("m.isAiModule ? '<span class=\"material-symbols-outlined text-[14px] text-blue-600 shrink-0\" title=\"AI-Assisted Analysis\""), 'auto_awesome must render only on AI rows');
+  assert(!dash.includes('auto_awesome'), 'auto_awesome sparkle icon must be removed from dashboard rows');
   const detMatches = [...dash.matchAll(/name: '(?:Character Presence|Segment Balance)'.*isAiModule: (true|false)/g)];
   assert.equal(detMatches.length, 2);
   detMatches.forEach(m => assert.equal(m[1], 'false', 'Deterministic categories must NOT be marked as AI'));
