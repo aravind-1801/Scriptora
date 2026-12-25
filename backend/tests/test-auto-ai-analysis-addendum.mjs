@@ -13,6 +13,8 @@ import {
   isValidRevisionHash,
 } from '../../frontend/src/utils/autoAiAnalysisRunner.js';
 import { readCachedAiInsight } from '../../frontend/src/utils/aiInsightCache.js';
+import { computeScreenplayHashSync } from '../../shared/screenplay-core/src/screenplayAnalytics.js';
+import { parseRetryAfterMs } from '../../frontend/src/services/api.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
@@ -144,8 +146,85 @@ await test('1. Enforces max-2 concurrency, rejects "default" revision, recovers 
   });
   assert.equal(attempts.emotion + attempts.theme + attempts.cinema, 0);
 
-  // New revision -> all 3 regenerate fresh
-  assert.equal(getAutoAiModuleStatus({ ownerId: 'user_auto_1', scriptId: 'scr_auto_1', clientRevisionHash: 'sp-rev-B', moduleKey: 'emotion' }).status, 'idle');
+  // Complete all 3 modules on revision A computed with REAL computeScreenplayHashSync
+  const scriptRevA = {
+    id: 'scr_auto_rev',
+    title: 'Rev Test',
+    scenes: [{ id: 's1', number: 1, slugline: 'INT. ROOM - DAY', blocks: [{ id: 'b1', type: 'action', content: 'Quiet morning light fills the room.' }] }],
+  };
+  const revA = computeScreenplayHashSync(scriptRevA);
+  const revCalls = [];
+  let revSeq = 0;
+  const revFetch = async (_sid, mod) => {
+    revCalls.push(mod);
+    revSeq += 1;
+    return {
+      available: true,
+      module: mod,
+      answer: `${mod} result for seq ${revSeq}`,
+      score: 70,
+      score_breakdown: {},
+      limitations: [],
+      solutions: [],
+      provider: 'groq',
+    };
+  };
+  await startAutoAiModuleAnalysis({
+    store: mockStore,
+    scriptId: 'scr_auto_rev',
+    script: scriptRevA,
+    clientRevisionHash: revA,
+    fetchModuleInsightFn: revFetch,
+    ensureConsentFn: async () => ({ granted: true }),
+    localMode: false,
+  });
+  assert.equal(revCalls.length, 3, 'Revision A should call all 3 modules');
+  const revAAnswer = readCachedAiInsight({ ownerId: 'user_auto_1', scriptId: 'scr_auto_rev', moduleKey: 'emotion', clientRevisionHash: revA }).answer;
+
+  // One-word screenplay edit -> compute revision B using real fingerprint function
+  const scriptRevB = structuredClone(scriptRevA);
+  scriptRevB.scenes[0].blocks[0].content = 'Heavy morning light fills the room.';
+  const revB = computeScreenplayHashSync(scriptRevB);
+  assert.notEqual(revA, revB, 'One-word change MUST produce a new revision fingerprint');
+  assert.equal(getAutoAiModuleStatus({ ownerId: 'user_auto_1', scriptId: 'scr_auto_rev', clientRevisionHash: revB, moduleKey: 'emotion' }).status, 'idle');
+
+  // Calling for revision B MUST make exactly 3 fresh requests and NOT reuse revision A results
+  revCalls.length = 0;
+  await startAutoAiModuleAnalysis({
+    store: mockStore,
+    scriptId: 'scr_auto_rev',
+    script: scriptRevB,
+    clientRevisionHash: revB,
+    fetchModuleInsightFn: revFetch,
+    ensureConsentFn: async () => ({ granted: true }),
+    localMode: false,
+  });
+  assert.deepEqual([...revCalls].sort(), ['cinema', 'emotion', 'theme'], 'Revision B must trigger exactly 3 fresh module requests');
+  const revBAnswer = readCachedAiInsight({ ownerId: 'user_auto_1', scriptId: 'scr_auto_rev', moduleKey: 'emotion', clientRevisionHash: revB }).answer;
+  assert.notEqual(revBAnswer, revAAnswer, 'Revision B must NOT reuse revision A result');
+
+  // Calling again without changing content -> ZERO additional requests
+  revCalls.length = 0;
+  await startAutoAiModuleAnalysis({
+    store: mockStore,
+    scriptId: 'scr_auto_rev',
+    script: scriptRevB,
+    clientRevisionHash: revB,
+    fetchModuleInsightFn: revFetch,
+    ensureConsentFn: async () => ({ granted: true }),
+    localMode: false,
+  });
+  assert.equal(revCalls.length, 0, 'Unchanged revision B must cause zero additional requests');
+
+  // Verify real Retry-After header parsing (numeric seconds, HTTP-date, absent/invalid)
+  assert.equal(parseRetryAfterMs('3'), 3000);
+  assert.equal(parseRetryAfterMs('1.5'), 1500);
+  const fixedNow = Date.parse('2026-12-25T12:00:00.000Z');
+  assert.equal(parseRetryAfterMs('Fri, 25 Dec 2026 12:00:05 GMT', fixedNow), 5000);
+  assert.equal(parseRetryAfterMs('Fri, 25 Dec 2026 11:59:50 GMT', fixedNow), 0);
+  assert.equal(parseRetryAfterMs(null, fixedNow), null, 'Absent Retry-After must NOT fabricate a delay');
+  assert.equal(parseRetryAfterMs('', fixedNow), null);
+  assert.equal(parseRetryAfterMs('not-a-date', fixedNow), null);
 });
 
 await test('2. Local Workspace and consent-denied modes never trigger external provider calls', async () => {

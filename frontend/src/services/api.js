@@ -356,6 +356,21 @@ async function executeIdempotentGetWithJitter(endpoint, options) {
   }
 }
 
+export function parseRetryAfterMs(headerValue, nowMs = Date.now()) {
+  if (headerValue == null) return null;
+  const raw = String(headerValue).trim();
+  if (!raw) return null;
+  if (/^\d+(?:\.\d+)?$/.test(raw)) {
+    const secs = Number(raw);
+    return Number.isFinite(secs) && secs >= 0 ? Math.round(secs * 1000) : null;
+  }
+  const dateMs = Date.parse(raw);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, dateMs - nowMs);
+  }
+  return null;
+}
+
 async function request(endpoint, options = {}) {
   const method = (options.method || 'GET').toUpperCase();
   const cleanEndpoint = endpoint.startsWith('/') ? endpoint : `/${endpoint}`;
@@ -450,10 +465,13 @@ async function executeRequest(endpoint, options = {}) {
       }
 
       const errorData = await res.json().catch(() => ({}));
+      const retryAfterHeader = res.headers?.get ? res.headers.get('retry-after') : null;
+      const retryAfterMs = parseRetryAfterMs(retryAfterHeader);
       const err = createTypedRequestError(errorData.error || `HTTP error ${res.status}`, {
         status: res.status,
         correlationId
       });
+      if (retryAfterMs !== null) err.retryAfterMs = retryAfterMs;
       if (errorData.code) err.code = errorData.code;
       if (errorData.email) err.email = errorData.email;
       if (errorData.existingProviders) err.existingProviders = errorData.existingProviders;
@@ -3016,17 +3034,25 @@ export async function fetchModuleInsight(scriptId, moduleKey) {
       };
     }
     if (status === 429) {
-      return {
+      const out = {
         available: false,
         reason: 'provider_rate_limited',
         text: 'The AI service is temporarily busy. Please wait a moment and try again.'
       };
+      if (typeof err?.retryAfterMs === 'number' && Number.isFinite(err.retryAfterMs)) {
+        out.retryAfterMs = err.retryAfterMs;
+      }
+      return out;
     }
-    return {
+    const netOut = {
       available: false,
       reason: 'provider_network_error',
       text: 'Could not reach the AI analysis service right now. Check your connection and try again.'
     };
+    if (typeof err?.retryAfterMs === 'number' && Number.isFinite(err.retryAfterMs)) {
+      netOut.retryAfterMs = err.retryAfterMs;
+    }
+    return netOut;
   }
   return { available: false, reason: 'unexpected_response', text: 'AI analysis is currently unavailable.' };
 }
