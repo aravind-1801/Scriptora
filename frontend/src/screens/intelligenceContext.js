@@ -155,29 +155,29 @@ export function renderIntelligenceContextScreen() {
           </div>
         </section>
 
-        <!-- Section 4: Production Planning Constraints (compact blue section) -->
+        <!-- Section 4: Production Planning Constraints (compact blue section, horizontally aligned) -->
         <section class="flex flex-col gap-2 bg-blue-50/70 border border-blue-200/80 rounded-2xl p-3.5" id="ctx-production-section">
           <label class="text-xs font-bold text-blue-900 uppercase tracking-wider">Production</label>
-          <div class="grid grid-cols-2 gap-2.5">
+          <div class="grid grid-cols-2 gap-2.5 items-end">
             <label class="flex flex-col gap-1 min-w-0">
-              <span class="text-[11px] font-semibold text-blue-900/90">Planned Shoot Days</span>
+              <span class="text-[11px] font-semibold text-blue-900/90 leading-tight truncate">Shoot Days</span>
               <input id="ctx-shoot-days-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="e.g. 5" value="${(() => {
                 const spInit = resolveScreenplaySync(scriptId);
                 const revInit = spInit && Array.isArray(spInit.scenes) ? computeScreenplayHashSync(spInit) : 'default';
                 const c = readProductionConstraints({ ownerId: getActiveOwnerScope(store), scriptId, revisionHash: revInit });
                 return c.shootDays ?? '';
-              })()}" class="w-full min-w-0 px-2.5 py-1.5 rounded-lg bg-white border border-blue-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 transition-colors" aria-label="Planned Shoot Days" />
+              })()}" class="w-full h-9 min-w-0 px-3 rounded-lg bg-white border border-blue-200/90 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-500/30 transition-all shadow-2xs" aria-label="Planned Shoot Days" />
             </label>
             <label class="flex flex-col gap-1 min-w-0">
-              <span class="text-[11px] font-semibold text-blue-900/90">Estimated Production Budget (₹)</span>
+              <span class="text-[11px] font-semibold text-blue-900/90 leading-tight truncate">Budget (₹)</span>
               <div class="relative flex items-center w-full min-w-0">
-                <span class="absolute left-2.5 text-xs font-semibold text-blue-700 pointer-events-none">₹</span>
+                <span class="absolute left-3 text-xs font-semibold text-blue-700 pointer-events-none">₹</span>
                 <input id="ctx-budget-inr-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="e.g. 5000" value="${(() => {
                   const spInit = resolveScreenplaySync(scriptId);
                   const revInit = spInit && Array.isArray(spInit.scenes) ? computeScreenplayHashSync(spInit) : 'default';
                   const c = readProductionConstraints({ ownerId: getActiveOwnerScope(store), scriptId, revisionHash: revInit });
                   return c.budgetInr !== null && c.budgetInr !== undefined ? c.budgetInr : '';
-                })()}" class="w-full min-w-0 pl-6 pr-2.5 py-1.5 rounded-lg bg-white border border-blue-200 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 transition-colors" aria-label="Estimated Production Budget in Indian Rupees" />
+                })()}" class="w-full h-9 min-w-0 pl-6 pr-3 rounded-lg bg-white border border-blue-200/90 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-500/30 transition-all shadow-2xs" aria-label="Estimated Production Budget in Indian Rupees" />
               </div>
             </label>
           </div>

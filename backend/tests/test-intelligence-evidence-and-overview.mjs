@@ -178,8 +178,8 @@ await test('A.ui: individualAnalysis separates answer from Tracked Evidence, han
 // B. Intelligence Overview
 await test('B.overview: dashboard binds Character Presence, Segment Balance, current-hash AI cache, and omits auto_awesome sparkles', () => {
   const dash = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceDashboard.js'), 'utf8');
-  assert(dash.includes('scores.characterArc ?? null'), 'Character Presence must read scores.characterArc');
-  assert(dash.includes('scores.storyStructure ?? null'), 'Segment Balance must read scores.storyStructure');
+  assert(dash.includes('snapshot.scores.characterArc'), 'Character Presence must read snapshot.scores.characterArc');
+  assert(dash.includes('snapshot.scores.storyStructure'), 'Segment Balance must read snapshot.scores.storyStructure');
   assert(dash.includes('readPersistentAiInsight('), 'Must read scores from shared persistent aiInsightCache');
   const cacheSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/utils/aiInsightCache.js'), 'utf8');
   assert(cacheSrc.includes('parsed.available !== true'), 'Must reject unavailable cache entries');
@@ -226,12 +226,13 @@ await test('C.segmentBalance: positional quarter allocation sums EXACTLY across 
   assert.equal(formatSceneListLabel([5, 6, 7]), 'Scenes 5, 6, 7');
 });
 
-// D. Production inputs live on initial setup screen; Open Breakdown is conditional on selection
-await test('D.productionInputs: blue Production inputs live on Context Calibration & Open Breakdown is conditional on selection', () => {
+// D. Production inputs appear horizontally aligned in BOTH Context Calibration and Production screen; Open Breakdown conditional
+await test('D.productionInputs: horizontally aligned blue Production inputs in both screens & conditional Open Breakdown', () => {
   const ctx = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceContext.js'), 'utf8');
   assert(ctx.includes('id="ctx-production-section"'), 'Compact blue Production section must live on Context Calibration');
-  assert(ctx.includes('id="ctx-shoot-days-input"'), 'Planned Shoot Days input must appear on initial setup screen');
-  assert(ctx.includes('id="ctx-budget-inr-input"'), 'Estimated Production Budget INR input must appear on initial setup screen');
+  assert(ctx.includes('items-end'), 'Both inputs must align horizontally on baseline');
+  assert(ctx.includes('id="ctx-shoot-days-input"'), 'Shoot Days input must appear on Context Calibration');
+  assert(ctx.includes('id="ctx-budget-inr-input"'), 'Budget INR input must appear on Context Calibration');
   assert(ctx.includes('₹'), 'INR rupee symbol must be shown');
 
   const ia = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');
@@ -239,7 +240,10 @@ await test('D.productionInputs: blue Production inputs live on Context Calibrati
   const end = ia.indexOf("case 'scene':");
   const block = ia.slice(start, end);
   assert(!block.includes('Extracted items carry originating scene snippets'), 'Yellow info box message must be removed');
-  assert(!block.includes('id="prod-shoot-days-input"'), 'Production inputs must NOT be duplicated on Production screen');
+  assert(block.includes('id="prod-constraints-box"'), 'Compact blue Production box must also appear on Production screen');
+  assert(block.includes('items-end'), 'Both inputs on Production screen must align horizontally on baseline');
+  assert(block.includes('id="prod-shoot-days-input"'), 'Shoot Days input must appear on Production screen');
+  assert(block.includes('id="prod-budget-inr-input"'), 'Budget INR input must appear on Production screen');
   assert(block.includes('id="btn-conditional-open-breakdown"'), 'Open Breakdown button must have conditional ID');
   assert(block.includes('class="hidden '), 'Open Breakdown button must start hidden until tracked evidence is selected');
   assert(block.includes('/production/breakdown?scriptId=${encodeURIComponent(scriptId)}'), 'Open Breakdown link destination must remain intact');

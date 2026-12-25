@@ -10,6 +10,7 @@ import { ensureUnifiedAiConsent } from '../services/intelligenceRagClient.js';
 import { isLocalMode } from '../services/dataMode.js';
 import { readCachedAiInsight as readPersistentAiInsight, readServerAiSummary, hydrateServerAiCacheSummary, getActiveOwnerScope } from '../utils/aiInsightCache.js';
 import { ALL_AI_AUDIT_MODULES, getAutoAiModuleStatus, isModuleComplete, startAutoAiModuleAnalysis, getPipelineProgress } from '../utils/autoAiAnalysisRunner.js';
+import { assembleAtomicScoreSnapshot } from '../utils/atomicScoreSnapshot.js';
 
 function formatVectorBadge(statusObj) {
   if (!statusObj || statusObj.supported === false) {
@@ -78,40 +79,28 @@ export function renderIntelligenceDashboardScreen() {
     return null;
   };
 
-  const emotionScore = hasContent ? readCachedAiScore('emotion') : null;
-  const themeScore = hasContent ? readCachedAiScore('theme') : null;
-  const cinemaScore = hasContent ? readCachedAiScore('cinema') : null;
-  const contLiveState = hasContent
-    ? getAutoAiModuleStatus({ ownerId, scriptId, clientRevisionHash: analysis?.contentSha256 || 'default', moduleKey: 'continuity' })
-    : null;
-  const contCompleteScore = contLiveState?.status === 'ready' && typeof contLiveState?.result?.score === 'number' && Number.isFinite(contLiveState.result.score)
-    ? Math.min(96, Math.round(contLiveState.result.score))
-    : null;
-
-  // Overall score published ONLY after ALL 10 metrics are validated and non-null
-  const allTenScores = hasContent ? [
-    scores.pacing, scores.dialogue, scores.formatting, contCompleteScore,
-    scores.production, scores.characterArc, scores.storyStructure,
-    emotionScore, themeScore, cinemaScore,
-  ] : [];
-  const allTenReady = allTenScores.length === 10 && allTenScores.every(v => typeof v === 'number' && Number.isFinite(v));
-  const overallDisplay = hasContent
-    ? (allTenReady ? Math.min(96, Math.round(allTenScores.reduce((a, b) => a + b, 0) / 10)) : '—')
-    : 0;
+  const snapshot = hasContent
+    ? assembleAtomicScoreSnapshot({ ownerId, scriptId, clientRevisionHash: analysis?.contentSha256 || 'default', analysis })
+    : { ready: false, scores: null, overall: null, applicableCount: 0, totalMetrics: 10 };
   const activeProg = getPipelineProgress();
   const isPipelineActiveForScript = Boolean(activeProg && activeProg.running && activeProg.scriptId === scriptId);
+  // Hold ALL visible scores together until the atomic snapshot is ready (never publish one by one!)
+  const overallDisplay = hasContent
+    ? (snapshot.ready ? snapshot.overall : '—')
+    : 0;
+  const contCompleteScore = snapshot.ready ? snapshot.scores.continuity : null;
 
   const categories = [
-    { name: 'Pacing', key: 'pacing', rubricKey: 'pacing', score: hasContent ? (scores.pacing ?? null) : null, status: vStatus.pacing, icon: 'speed', isAiModule: false },
-    { name: 'Dialogue', key: 'dialogue', rubricKey: 'dialogue', score: hasContent ? (scores.dialogue ?? null) : null, status: vStatus.dialogue, icon: 'chat', isAiModule: false },
-    { name: 'Formatting', key: 'formatting', rubricKey: 'formatting', score: hasContent ? (scores.formatting ?? null) : null, status: vStatus.formatting, icon: 'rule', isAiModule: false },
-    { name: 'Continuity', key: 'continuity', rubricKey: 'continuity', score: hasContent ? (scores.continuity ?? null) : null, status: vStatus.continuity, icon: 'linear_scale', isAiModule: false },
-    { name: 'Production', key: 'production', rubricKey: 'production', score: hasContent ? (scores.production ?? null) : null, status: vStatus.production, icon: 'movie_creation', isAiModule: false },
-    { name: 'Character Presence', key: 'character-arc', rubricKey: 'characterArc', score: hasContent ? (scores.characterArc ?? null) : null, status: vStatus.characterArc, icon: 'alt_route', isAiModule: false },
-    { name: 'Segment Balance', key: 'story-structure', rubricKey: 'storyStructure', score: hasContent ? (scores.storyStructure ?? null) : null, status: vStatus.storyStructure, icon: 'account_tree', isAiModule: false },
-    { name: 'Emotion', key: 'emotion', rubricKey: 'emotion', score: hasContent ? readCachedAiScore('emotion') : null, status: vStatus.emotion, icon: 'favorite', isAiModule: true },
-    { name: 'Theme', key: 'theme', rubricKey: 'theme', score: hasContent ? readCachedAiScore('theme') : null, status: vStatus.theme, icon: 'lightbulb', isAiModule: true },
-    { name: 'Cinema', key: 'cinema', rubricKey: 'cinema', score: hasContent ? readCachedAiScore('cinema') : null, status: vStatus.cinema, icon: 'videocam', isAiModule: true }
+    { name: 'Pacing', key: 'pacing', rubricKey: 'pacing', score: snapshot.ready ? snapshot.scores.pacing : null, status: vStatus.pacing, icon: 'speed', isAiModule: false },
+    { name: 'Dialogue', key: 'dialogue', rubricKey: 'dialogue', score: snapshot.ready ? snapshot.scores.dialogue : null, status: vStatus.dialogue, icon: 'chat', isAiModule: false },
+    { name: 'Formatting', key: 'formatting', rubricKey: 'formatting', score: snapshot.ready ? snapshot.scores.formatting : null, status: vStatus.formatting, icon: 'rule', isAiModule: false },
+    { name: 'Continuity', key: 'continuity', rubricKey: 'continuity', score: snapshot.ready ? snapshot.scores.continuity : null, status: vStatus.continuity, icon: 'linear_scale', isAiModule: false },
+    { name: 'Production', key: 'production', rubricKey: 'production', score: snapshot.ready ? snapshot.scores.production : null, status: vStatus.production, icon: 'movie_creation', isAiModule: false },
+    { name: 'Character Presence', key: 'character-arc', rubricKey: 'characterArc', score: snapshot.ready ? snapshot.scores.characterArc : null, status: vStatus.characterArc, icon: 'alt_route', isAiModule: false },
+    { name: 'Segment Balance', key: 'story-structure', rubricKey: 'storyStructure', score: snapshot.ready ? snapshot.scores.storyStructure : null, status: vStatus.storyStructure, icon: 'account_tree', isAiModule: false },
+    { name: 'Emotion', key: 'emotion', rubricKey: 'emotion', score: snapshot.ready ? snapshot.scores.emotion : null, status: vStatus.emotion, icon: 'favorite', isAiModule: true },
+    { name: 'Theme', key: 'theme', rubricKey: 'theme', score: snapshot.ready ? snapshot.scores.theme : null, status: vStatus.theme, icon: 'lightbulb', isAiModule: true },
+    { name: 'Cinema', key: 'cinema', rubricKey: 'cinema', score: snapshot.ready ? snapshot.scores.cinema : null, status: vStatus.cinema, icon: 'videocam', isAiModule: true }
   ];
 
   return `
@@ -269,7 +258,7 @@ export function renderIntelligenceDashboardScreen() {
                 : null;
               const isPartialCov = !isContinuityComplete && covStatus === 'PARTIALLY_EVALUATED' && (cov?.coverage_percentage ?? 0) < 100;
               const isUnscoredCov = !isContinuityComplete && (isPartialCov || covStatus === 'NOT_EVALUATED' || covStatus === 'INSUFFICIENT_EVIDENCE');
-              const effectiveScore = isLoadingAi ? null : (isContinuityComplete ? aiContScore : (isUnscoredCov ? null : m.score));
+              const effectiveScore = snapshot.ready ? m.score : null;
               const isUnsupported = effectiveScore === null;
               const widthPct = isUnsupported ? 0 : Math.min(100, Math.max(0, Number(effectiveScore) || 0));
               const scoreDisplay = isLoadingAi
@@ -400,34 +389,15 @@ export function attachIntelligenceDashboardEvents(navigate) {
       const rowSub = document.querySelector(`[data-dash-cat-subtitle="${detail.moduleKey}"]`);
       const isAiThree = ['emotion', 'theme', 'cinema'].includes(detail.moduleKey);
       if (!rowBar || !rowScore) return;
-      if (detail.status === 'loading') {
-        if (isAiThree) {
-          rowBar.style.width = '0%';
-          rowBar.className = 'h-full bg-slate-200 rounded-full transition-all duration-300';
-          rowScore.innerHTML = '<span class="material-symbols-outlined text-[15px] text-blue-600 animate-spin" title="Analyzing...">progress_activity</span>';
-        }
-        if (rowSub) rowSub.innerHTML = '<span class="font-medium text-blue-600">Analyzing…</span>';
-        const retryBtn = document.querySelector(`[data-retry-ai-module="${detail.moduleKey}"]`);
-        if (retryBtn) retryBtn.remove();
-      } else if (detail.status === 'ready') {
-        if (typeof detail.result?.score === 'number' && Number.isFinite(detail.result.score)) {
-          const s = Math.max(0, Math.min(100, Math.round(detail.result.score)));
-          rowBar.style.width = `${s}%`;
-          rowBar.className = 'h-full bg-blue-600 rounded-full transition-all duration-300';
-          rowScore.className = 'text-xs sm:text-sm font-bold text-slate-900 w-8 sm:w-10 shrink-0 text-right tabular-nums flex items-center justify-end';
-          rowScore.textContent = String(s);
-        }
-        if (rowSub) rowSub.innerHTML = '';
-        const retryBtn = document.querySelector(`[data-retry-ai-module="${detail.moduleKey}"]`);
-        if (retryBtn) retryBtn.remove();
-      } else if (detail.status === 'error' || detail.status === 'consent_required') {
-        if (isAiThree) {
-          rowBar.style.width = '0%';
-          rowBar.className = 'h-full bg-slate-200 rounded-full transition-all duration-300';
-          rowScore.className = 'text-xs sm:text-sm font-bold text-slate-400 w-8 sm:w-10 shrink-0 text-right tabular-nums flex items-center justify-end';
-          rowScore.textContent = '—';
-        }
-        if (rowSub) rowSub.innerHTML = '';
+      const spNow = resolveScreenplaySync(scriptId);
+      const scrNow = store.state.scripts?.find(s => s.id === scriptId) || null;
+      const anNow = spNow ? resolveAnalysisSync(scrNow, spNow) : null;
+      const snapNow = anNow
+        ? assembleAtomicScoreSnapshot({ ownerId, scriptId, clientRevisionHash: anNow.contentSha256 || 'default', analysis: anNow })
+        : { ready: false };
+      if (snapNow.ready) {
+        // Atomic publication: refresh all applicable segment scores + Overall Score together!
+        navigate('/intelligence/dashboard', true);
       }
     };
     window.addEventListener('scriptora:ai-module-status', onAiStatus);

@@ -372,17 +372,16 @@ await test('8. Synthesis failure prevents COMPLETED status in generateModuleInsi
   });
 });
 
-await test('9. Dashboard integrates sequential progress/countdown, no manual Retry button, no Complete badge, and 10-metric overall gate', () => {
+await test('9. Dashboard integrates atomic snapshot gate, sequential progress/countdown, no manual Retry button, no Complete badge', () => {
   const dashSrc = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/intelligenceDashboard.js'), 'utf8');
   assert.ok(dashSrc.includes("m.isAiModule || m.key === 'continuity'"), 'Only Emotion/Theme/Cinema/Continuity run AI audits');
   assert.ok(dashSrc.includes('Analyzing…'));
   assert.ok(dashSrc.includes('Estimated time remaining:'), 'Overall score area must display countdown while pipeline runs');
-  assert.ok(dashSrc.includes('allTenScores.length === 10'), 'Overall score must require all 10 validated metrics');
+  assert.ok(dashSrc.includes('assembleAtomicScoreSnapshot('), 'Dashboard must gate ALL scores behind atomic snapshot');
   assert.ok(!dashSrc.includes('Complete · 100%'), 'Must NOT display fake Complete · 100% label');
   assert.ok(!dashSrc.includes('>Complete</span>'), 'Must NOT display Complete badge beneath Theme/AI rows');
   assert.ok(!dashSrc.includes('Retry required'), 'Must NOT display Retry required text');
   assert.ok(!dashSrc.includes('btn-retry-ai-module'), 'Must NOT expose individual manual Retry buttons');
-  assert.ok(dashSrc.includes('isContinuityComplete ? aiContScore'));
 });
 
 await test('10. Incomplete cached result is rejected; Dialogue cache never trusted as AI completion; duplicate IDs rejected; single-chunk NOT_APPLICABLE accepted', () => {
@@ -598,6 +597,49 @@ await test('15. Global externalProviderScheduler strictly enforces maxActive ===
   assert.equal(metrics.activeCount, 0);
   assert.equal(metrics.totalScheduled, 3);
   assert.deepEqual(order, ['start:llm1', 'end:llm1', 'start:emb1', 'end:emb1', 'start:fallback1', 'end:fallback1']);
+});
+
+await test('16. Atomic score snapshot blocks partial publication, supports 9/9 without Production & 10/10 with Production', async () => {
+  clearAutoAiStatusForTest();
+  memLS.clear();
+  const { assembleAtomicScoreSnapshot } = await import('../../frontend/src/utils/atomicScoreSnapshot.js');
+  const mockAnalysis = {
+    contentSha256: 'rev-atom-1',
+    scores: { pacing: 78, dialogue: 82, formatting: 90, production: 84, characterArc: 75, storyStructure: 80 },
+  };
+  const validManifest = {
+    final_status: 'COMPLETED',
+    expected_chunk_ids: ['c1'], processed_chunk_ids: ['c1'],
+    failed_chunk_ids: [], expected_scene_ids: ['s1'], processed_scene_ids: ['s1'],
+    synthesis_status: 'NOT_APPLICABLE',
+  };
+  const seedMod = (mod, score, extra = {}) => writeCachedAiInsight({
+    ownerId: 'u_atom', scriptId: 'scr_atom', moduleKey: mod, clientRevisionHash: 'rev-atom-1',
+    result: { available: true, answer: `${mod} ok`, score, processing_manifest: validManifest, ...extra },
+  });
+
+  // Only 3 of 4 AI modules done -> snapshot MUST remain ready=false (no partial scores!)
+  seedMod('emotion', 70);
+  seedMod('theme', 72);
+  seedMod('continuity', 88, { dimensions_evaluated: ['character', 'location', 'time', 'story_action'] });
+  const partialSnap = assembleAtomicScoreSnapshot({ ownerId: 'u_atom', scriptId: 'scr_atom', clientRevisionHash: 'rev-atom-1', analysis: mockAnalysis, constraints: { shootDays: null, budgetInr: null } });
+  assert.equal(partialSnap.ready, false, 'Must NOT publish partial snapshot while cinema is missing');
+  assert.equal(partialSnap.overall, null);
+
+  // Add 4th AI module (cinema) with NO Production inputs -> atomic 9/9 snapshot published!
+  seedMod('cinema', 76);
+  const nineSnap = assembleAtomicScoreSnapshot({ ownerId: 'u_atom', scriptId: 'scr_atom', clientRevisionHash: 'rev-atom-1', analysis: mockAnalysis, constraints: { shootDays: null, budgetInr: null } });
+  assert.equal(nineSnap.ready, true);
+  assert.equal(nineSnap.applicableCount, 9);
+  assert.equal(nineSnap.scores.production, null);
+  assert.ok(typeof nineSnap.overall === 'number' && nineSnap.overall < 100);
+
+  // Supply BOTH Production inputs -> atomic 10/10 snapshot published!
+  const tenSnap = assembleAtomicScoreSnapshot({ ownerId: 'u_atom', scriptId: 'scr_atom', clientRevisionHash: 'rev-atom-1', analysis: mockAnalysis, constraints: { shootDays: 5, budgetInr: 50000 } });
+  assert.equal(tenSnap.ready, true);
+  assert.equal(tenSnap.applicableCount, 10);
+  assert.equal(tenSnap.scores.production, 84);
+  assert.ok(typeof tenSnap.overall === 'number' && tenSnap.overall < 100);
 });
 
 console.log(`\nALL ${passed} CHUNK COVERAGE & ALL-5-AUDITS TESTS PASSED.`);

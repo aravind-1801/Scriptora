@@ -17,7 +17,8 @@ import { readCachedAiInsight, writeCachedAiInsight, readCachedSolution, writeCac
 import { getAutoAiModuleStatus, isModuleComplete, startAutoAiModuleAnalysis, getPipelineProgress } from '../utils/autoAiAnalysisRunner.js';
 import { getProductionCategoryStyle, formatSceneListLabel, formatSceneCountLabel } from '../utils/productionCategoryStyles.js';
 import { attachFormattingChecklistNavigation } from '../utils/formattingChecklistNav.js';
-import { readProductionConstraints, writeProductionConstraints, sanitizePositiveInt } from '../utils/productionConstraints.js';
+import { readProductionConstraints, writeProductionConstraints, sanitizePositiveInt, sanitizeBudgetInr, MAX_SHOOT_DAYS, MAX_BUDGET_INR } from '../utils/productionConstraints.js';
+import { assembleAtomicScoreSnapshot, emitAtomicSnapshot } from '../utils/atomicScoreSnapshot.js';
 export { computeImportToolbarState };
 
 function renderQuarterBarsHtml(qBars = [0, 0, 0, 0]) {
@@ -1284,6 +1285,9 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
     case 'production': {
       const bc = extraction?.byCategory || {};
       const scriptId = analysis?.script?.id || '';
+      const ownerIdProd = getActiveOwnerScope(store);
+      const revHashProd = analysis?.contentSha256 || 'default';
+      const savedConstraints = readProductionConstraints({ ownerId: ownerIdProd, scriptId, revisionHash: revHashProd });
       return `
         <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
           <div class="flex items-center justify-between">
@@ -1300,6 +1304,22 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
                 <span class="font-heading text-base font-bold text-slate-900">${bc[cat] || 0}</span>
               </div>
             `).join('')}
+          </div>
+          <div class="flex flex-col gap-2 bg-blue-50/70 border border-blue-200/80 rounded-2xl p-3.5" id="prod-constraints-box">
+            <label class="text-xs font-bold text-blue-900 uppercase tracking-wider">Production</label>
+            <div class="grid grid-cols-2 gap-2.5 items-end">
+              <label class="flex flex-col gap-1 min-w-0">
+                <span class="text-[11px] font-semibold text-blue-900/90 leading-tight truncate">Shoot Days</span>
+                <input id="prod-shoot-days-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="e.g. 5" value="${savedConstraints.shootDays ?? ''}" class="w-full h-9 min-w-0 px-3 rounded-lg bg-white border border-blue-200/90 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-500/30 transition-all shadow-2xs" aria-label="Planned Shoot Days" />
+              </label>
+              <label class="flex flex-col gap-1 min-w-0">
+                <span class="text-[11px] font-semibold text-blue-900/90 leading-tight truncate">Budget (₹)</span>
+                <div class="relative flex items-center w-full min-w-0">
+                  <span class="absolute left-3 text-xs font-semibold text-blue-700 pointer-events-none">₹</span>
+                  <input id="prod-budget-inr-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="e.g. 5000" value="${savedConstraints.budgetInr !== null && savedConstraints.budgetInr !== undefined ? savedConstraints.budgetInr : ''}" class="w-full h-9 min-w-0 pl-6 pr-3 rounded-lg bg-white border border-blue-200/90 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-500/30 transition-all shadow-2xs" aria-label="Estimated Production Budget in Indian Rupees" />
+                </div>
+              </label>
+            </div>
           </div>
           <div class="flex items-center justify-start">
             <a id="btn-conditional-open-breakdown" href="/production/breakdown?scriptId=${encodeURIComponent(scriptId)}" class="hidden inline-flex items-center px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold no-underline">Open Breakdown</a>

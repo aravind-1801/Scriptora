@@ -5,7 +5,8 @@ import * as api from '../services/api.js';
 import { resolveScreenplaySync, resolveAnalysisSync } from '../utils/intelligenceClient.js';
 import { isLocalMode } from '../services/dataMode.js';
 import { readCachedAiInsight, readServerAiSummary, hydrateServerAiCacheSummary, getActiveOwnerScope } from '../utils/aiInsightCache.js';
-import { getAutoAiModuleStatus, isModuleComplete, getPipelineProgress } from '../utils/autoAiAnalysisRunner.js';
+import { ALL_AI_AUDIT_MODULES, getAutoAiModuleStatus, isModuleComplete, startAutoAiModuleAnalysis, getPipelineProgress } from '../utils/autoAiAnalysisRunner.js';
+import { assembleAtomicScoreSnapshot } from '../utils/atomicScoreSnapshot.js';
 import { renderRadarChartSvg } from '../utils/radarChart.js';
 
 function aiBreakdownToAxes(cached, spec) {
@@ -63,17 +64,20 @@ export function renderIntelligenceGraphsScreen(scriptIdParam = null) {
     ? Math.min(96, Math.round(contLive.result.score))
     : null;
 
+  const snap = hasContent
+    ? assembleAtomicScoreSnapshot({ ownerId, scriptId, clientRevisionHash: clientHash, analysis })
+    : { ready: false, scores: null };
   const overallAxes = [
-    { label: 'Pacing', value: hasContent ? (scores.pacing ?? null) : null },
-    { label: 'Dialogue', value: hasContent ? (scores.dialogue ?? null) : null },
-    { label: 'Formatting', value: hasContent ? (scores.formatting ?? null) : null },
-    { label: 'Continuity', value: contValidatedScore },
-    { label: 'Production', value: hasContent ? (scores.production ?? null) : null },
-    { label: 'Character Presence', value: hasContent ? (scores.characterArc ?? null) : null },
-    { label: 'Segment Balance', value: hasContent ? (scores.storyStructure ?? null) : null },
-    { label: 'Emotion', value: typeof emotionCache?.score === 'number' ? Math.min(96, Math.round(emotionCache.score)) : null },
-    { label: 'Theme', value: typeof themeCache?.score === 'number' ? Math.min(96, Math.round(themeCache.score)) : null },
-    { label: 'Cinema', value: typeof cinemaCache?.score === 'number' ? Math.min(96, Math.round(cinemaCache.score)) : null },
+    { label: 'Pacing', value: snap.ready ? snap.scores.pacing : null },
+    { label: 'Dialogue', value: snap.ready ? snap.scores.dialogue : null },
+    { label: 'Formatting', value: snap.ready ? snap.scores.formatting : null },
+    { label: 'Continuity', value: snap.ready ? snap.scores.continuity : null },
+    { label: 'Production', value: snap.ready ? snap.scores.production : null },
+    { label: 'Character Presence', value: snap.ready ? snap.scores.characterArc : null },
+    { label: 'Segment Balance', value: snap.ready ? snap.scores.storyStructure : null },
+    { label: 'Emotion', value: snap.ready ? snap.scores.emotion : null },
+    { label: 'Theme', value: snap.ready ? snap.scores.theme : null },
+    { label: 'Cinema', value: snap.ready ? snap.scores.cinema : null },
   ];
 
   const availableOverallCount = overallAxes.filter(a => typeof a.value === 'number' && Number.isFinite(a.value)).length;
