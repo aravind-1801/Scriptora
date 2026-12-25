@@ -1207,6 +1207,10 @@ export async function generateModuleInsight({
     const FALLBACK_CONCURRENCY = 2;
     const runFallbackForItem = async (item, itemIdx) => {
       const refEv = resolvedEvidence[itemIdx] || resolvedEvidence[0] || null;
+      const targetSceneId = refEv?.scene_id || null;
+      const targetSceneNumber = refEv?.scene_number ?? null;
+      const targetBlockId = Array.isArray(refEv?.block_ids) ? (refEv.block_ids[0] || null) : null;
+      const refQuote = String(refEv?.quote || '').trim();
       try {
         const solRes = await generateModuleSolution({
           scriptId,
@@ -1214,10 +1218,10 @@ export async function generateModuleInsight({
           moduleKey: key,
           limitationId: item.limitation_id,
           limitationText: item.text,
-          evidenceQuote: refEv?.quote || '',
-          sceneId: refEv?.scene_id || null,
-          sceneNumber: refEv?.scene_number ?? null,
-          blockId: Array.isArray(refEv?.block_ids) ? (refEv.block_ids[0] || null) : null,
+          evidenceQuote: refQuote,
+          targetSceneId,
+          targetSceneNumber,
+          targetBlockId,
           isE2ee,
           consentGranted,
           fetchImpl,
@@ -1230,26 +1234,98 @@ export async function generateModuleInsight({
           });
           return;
         }
-        const sid = solRes.scene_id ? String(solRes.scene_id) : null;
-        const scChunk = sid ? canonicalSceneById.get(sid) : null;
-        const blkId = solRes.block_id ? String(solRes.block_id) : null;
-        const blkRec = blkId ? canonical.blocksById?.get(blkId) : null;
-        const validBlkId = (blkRec && sid && blkRec.scene_id === sid) ? blkId : null;
-
-        // Only attach a source_quote when it is verbatim in the resolved block or scene chunk
-        let verifiedQuote = '';
-        if (refEv?.quote && scChunk && scChunk.text.includes(refEv.quote)) {
-          verifiedQuote = refEv.quote;
-        } else if (validBlkId && blkRec?.text) {
-          verifiedQuote = String(blkRec.text).trim().slice(0, 200);
-        }
-
-        if (!solRes.target_resolved || !scChunk) {
+        if (solRes.target_resolved !== true) {
           rejectedSolutions.push({
             reason: 'fallback_target_unresolved',
             limitation_id: item.limitation_id,
           });
           return;
+        }
+        const sid = solRes.scene_id ? String(solRes.scene_id).trim() : '';
+        const scChunk = sid ? canonicalSceneById.get(sid) : null;
+        if (!scChunk) {
+          rejectedSolutions.push({
+            reason: 'fallback_invalid_scene_id',
+            limitation_id: item.limitation_id,
+            scene_id: sid || null,
+          });
+          return;
+        }
+        if (solRes.scene_number != null && Number(solRes.scene_number) !== Number(scChunk.scene_number)) {
+          rejectedSolutions.push({
+            reason: 'fallback_mismatched_scene_number',
+            limitation_id: item.limitation_id,
+            scene_id: sid,
+            scene_number: solRes.scene_number,
+          });
+          return;
+        }
+        if (targetSceneId && sid !== String(targetSceneId)) {
+          rejectedSolutions.push({
+            reason: 'fallback_redirected_scene',
+            limitation_id: item.limitation_id,
+            expected_scene_id: targetSceneId,
+            scene_id: sid,
+          });
+          return;
+        }
+        if (targetSceneNumber != null && Number(scChunk.scene_number) !== Number(targetSceneNumber)) {
+          rejectedSolutions.push({
+            reason: 'fallback_redirected_scene_number',
+            limitation_id: item.limitation_id,
+            expected_scene_number: targetSceneNumber,
+            scene_number: Number(scChunk.scene_number),
+          });
+          return;
+        }
+
+        const blkId = solRes.block_id ? String(solRes.block_id).trim() : '';
+        const blkRec = blkId ? canonical.blocksById?.get(blkId) : null;
+        if (!blkId || !blkRec || blkRec.scene_id !== sid) {
+          rejectedSolutions.push({
+            reason: 'fallback_invalid_block_id',
+            limitation_id: item.limitation_id,
+            scene_id: sid,
+            block_id: blkId || null,
+          });
+          return;
+        }
+        if (targetBlockId && blkId !== String(targetBlockId)) {
+          rejectedSolutions.push({
+            reason: 'fallback_redirected_block',
+            limitation_id: item.limitation_id,
+            expected_block_id: targetBlockId,
+            block_id: blkId,
+          });
+          return;
+        }
+
+        // Strict verbatim substring verification against the validated canonical block text
+        const blkText = String(blkRec.text || '');
+        let verifiedQuote = '';
+        if (refQuote) {
+          if (!blkText.includes(refQuote)) {
+            rejectedSolutions.push({
+              reason: 'fallback_quote_not_in_block',
+              limitation_id: item.limitation_id,
+              scene_id: sid,
+              block_id: blkId,
+            });
+            return;
+          }
+          verifiedQuote = refQuote;
+        } else {
+          const trimmedBlk = blkText.trim().slice(0, 200);
+          if (!trimmedBlk || !blkText.includes(trimmedBlk)) {
+            rejectedSolutions.push({
+              reason: 'fallback_missing_source_quote',
+              limitation_id: item.limitation_id,
+              scene_id: sid,
+              block_id: blkId,
+            });
+            return;
+          }
+          verifiedQuote = trimmedBlk;
         }
 
         validatedSolutions.push({
@@ -1258,7 +1334,7 @@ export async function generateModuleInsight({
           is_technical: false,
           scene_id: sid,
           scene_number: Number(scChunk.scene_number),
-          block_ids: validBlkId ? [validBlkId] : [],
+          block_ids: [blkId],
           source_quote: verifiedQuote,
           suggestion: String(solRes.solution).trim(),
           revised_text: '',

@@ -184,9 +184,9 @@ await test('5. generateModuleInsight automatically recovers missing correctable 
             choices: [{
               message: {
                 content: JSON.stringify({
-                  solution: 'Insert a brief physical hesitation beat before the line in Scene 1.',
+                  solution: 'Insert a brief physical hesitation beat before the line.',
                   scene_id: 'scene_1',
-                  block_id: 'blk_1_1',
+                  block_id: 'blk_1_3',
                 }),
               },
             }],
@@ -204,7 +204,13 @@ await test('5. generateModuleInsight automatically recovers missing correctable 
                 answer: 'Quiet tension builds between hesitation and urgency.',
                 answer_type: 'interpretation',
                 evidence: [
-                  { scene_id: 'scene_1', scene_number: 1, quote: 'We waited too long to open that envelope.', reason: 'Establishes reluctance.' },
+                  {
+                    scene_id: 'scene_1',
+                    scene_number: 1,
+                    block_ids: ['blk_1_3'],
+                    quote: 'We waited too long to open that envelope.',
+                    reason: 'Establishes reluctance.',
+                  },
                 ],
                 limitations: [
                   'The transition between hesitation and action feels slightly abrupt in Scene 1.',
@@ -271,7 +277,15 @@ await test('5. generateModuleInsight automatically recovers missing correctable 
         ['lim_1', 'lim_2', 'lim_3', 'lim_4'],
       );
       assert.equal(res.solutions_recovered_count, 2, 'Both missing correctable limitations (lim_2, lim_3) must be recovered via fallback');
-      assert.equal(callLog.filter(c => c.isSolutionCoach).length, 2, 'Fallback must invoke provider ONLY for lim_2 and lim_3 (not lim_1 or technical lim_4)');
+      const coachCalls = callLog.filter(c => c.isSolutionCoach);
+      assert.equal(coachCalls.length, 2, 'Fallback must invoke provider ONLY for lim_2 and lim_3 (not lim_1 or technical lim_4)');
+
+      // Verify both fallback requests received exact scene_1, scene number 1, and block_id=blk_1_3
+      for (const cc of coachCalls) {
+        assert.ok(cc.userText.includes('scene_id=scene_1'), `Fallback prompt must target scene_1, got: ${cc.userText.slice(0, 180)}`);
+        assert.ok(cc.userText.includes('TARGET SCENE 1'), 'Fallback prompt must target scene number 1');
+        assert.ok(cc.userText.includes('[block_id=blk_1_3'), 'Fallback prompt must include exact targeted block blk_1_3');
+      }
 
       // Verify exact numbering order 1..4 in solutions
       assert.deepEqual(
@@ -281,7 +295,15 @@ await test('5. generateModuleInsight automatically recovers missing correctable 
 
       assert.equal(res.solutions[0].limitation, res.limitation_items[0].text, 'lim_1 adopts canonical text');
       assert.equal(res.solutions[1].recovered_via_fallback, true);
+      assert.equal(res.solutions[1].scene_id, 'scene_1');
+      assert.equal(res.solutions[1].scene_number, 1);
+      assert.deepEqual(res.solutions[1].block_ids, ['blk_1_3']);
+      assert.equal(res.solutions[1].source_quote, 'We waited too long to open that envelope.');
       assert.equal(res.solutions[2].recovered_via_fallback, true);
+      assert.equal(res.solutions[2].scene_id, 'scene_1');
+      assert.equal(res.solutions[2].scene_number, 1);
+      assert.deepEqual(res.solutions[2].block_ids, ['blk_1_3']);
+      assert.equal(res.solutions[2].source_quote, 'We waited too long to open that envelope.');
       assert.equal(res.solutions[3].is_technical, true);
       assert.ok(!res.solutions[3].suggestion, 'Technical lim_4 must never receive fabricated script edit');
       assert.ok(!res.solutions.some(s => s.limitation_id === 'lim_999'), 'Invalid lim_999 rejected');
@@ -337,7 +359,7 @@ await test('6. Valid cached solution is reused without triggering another provid
         resolution_origin: 'explicit',
         scene_id: 'scene_1',
         scene_number: 1,
-        block_id: 'b1',
+        block_id: 'b3',
         canonical_content_sha256: canonical.content_sha256,
         provider: 'groq',
         model: 'cached-test',
@@ -358,7 +380,7 @@ await test('6. Valid cached solution is reused without triggering another provid
               content: JSON.stringify({
                 answer: 'A motif of unstable light mirrors uncertainty.',
                 answer_type: 'interpretation',
-                evidence: [{ scene_id: 'scene_1', scene_number: 1, quote: 'The reading jumped right before the power blinked.', reason: 'Motif.' }],
+                evidence: [{ scene_id: 'scene_1', scene_number: 1, block_ids: ['b3'], quote: 'The reading jumped right before the power blinked.', reason: 'Motif.' }],
                 limitations: ['Motif could be echoed visually later in the draft.'],
                 solutions: [], // missing in initial response -> triggers fallback which MUST hit cache!
                 component_scores: { consistency: 75, development: 72, motifs: 78, conflict: 70, resolution: 68 },
@@ -522,6 +544,150 @@ await test('8. attachFormattingChecklistNavigation handles click, keyboard, mult
   // Row with no matching cards notifies cleanly without error
   assert.equal(rowNoCards.onclick(), false);
   assert.deepEqual(noMatches, ['missing_cat']);
+});
+
+// 9. Negative source-targeting tests for automatic fallback & initial solution validation
+await test('9. Fallback rejects cross-scene block, mismatched scene number, invalid block ID, and quote absent from block', async () => {
+  await withMockEnv(async () => {
+    const sid = 'test-lim-negative-targeting';
+    const userId = 'u_lim_neg';
+    db.scripts.push({ id: sid, ownerId: userId, title: 'Negative Targeting Test', encrypted: false });
+    const sp = {
+      id: sid,
+      title: 'Negative Targeting Test',
+      scenes: [
+        {
+          id: 'scene_1',
+          number: 1,
+          heading: 'INT. STUDY - NIGHT',
+          slugline: 'INT. STUDY - NIGHT',
+          blocks: [
+            { id: 'blk_1_1', type: 'action', content: 'A single lamp glows on the cluttered oak desk.' },
+            { id: 'blk_1_3', type: 'dialogue', content: 'We waited too long to open that envelope.' },
+          ],
+        },
+        {
+          id: 'scene_2',
+          number: 2,
+          heading: 'EXT. COURTYARD - MORNING',
+          slugline: 'EXT. COURTYARD - MORNING',
+          blocks: [
+            { id: 'blk_2_1', type: 'action', content: 'Dry leaves scatter across the wet stone floor.' },
+          ],
+        },
+      ],
+    };
+    db.screenplays[sid] = sp;
+    const canonical = chunkScreenplay(sp, { scriptId: sid, ownerId: userId });
+
+    const cases = [
+      {
+        name: 'cross_scene_block',
+        limId: 'lim_1',
+        cachedSol: {
+          available: true, module: 'cinema', limitation_id: 'lim_1',
+          solution: 'Cross scene attempt', target_resolved: true,
+          scene_id: 'scene_1', scene_number: 1, block_id: 'blk_2_1',
+          canonical_content_sha256: canonical.content_sha256, provider: 'groq', model: 'neg-test',
+        },
+        expectedReason: 'fallback_invalid_block_id',
+      },
+      {
+        name: 'mismatched_scene_number',
+        limId: 'lim_1',
+        cachedSol: {
+          available: true, module: 'cinema', limitation_id: 'lim_1',
+          solution: 'Wrong scene number attempt', target_resolved: true,
+          scene_id: 'scene_1', scene_number: 2, block_id: 'blk_1_3',
+          canonical_content_sha256: canonical.content_sha256, provider: 'groq', model: 'neg-test',
+        },
+        expectedReason: 'fallback_mismatched_scene_number',
+      },
+      {
+        name: 'invalid_block_id',
+        limId: 'lim_1',
+        cachedSol: {
+          available: true, module: 'cinema', limitation_id: 'lim_1',
+          solution: 'Nonexistent block attempt', target_resolved: true,
+          scene_id: 'scene_1', scene_number: 1, block_id: 'blk_nonexistent',
+          canonical_content_sha256: canonical.content_sha256, provider: 'groq', model: 'neg-test',
+        },
+        expectedReason: 'fallback_invalid_block_id',
+      },
+      {
+        name: 'quote_absent_from_selected_block',
+        limId: 'lim_1',
+        cachedSol: {
+          available: true, module: 'cinema', limitation_id: 'lim_1',
+          solution: 'Redirected to blk_1_1 where dialogue quote is absent', target_resolved: true,
+          scene_id: 'scene_1', scene_number: 1, block_id: 'blk_1_1',
+          canonical_content_sha256: canonical.content_sha256, provider: 'groq', model: 'neg-test',
+        },
+        expectedReason: 'fallback_redirected_block',
+      },
+    ];
+
+    try {
+      for (const tc of cases) {
+        const uid = `${userId}_${tc.name}`;
+        await saveCachedAiRecord({
+          userId: uid,
+          scriptId: sid,
+          moduleKey: 'cinema',
+          canonicalContentSha256: canonical.content_sha256,
+          isE2ee: false,
+          kind: 'solution',
+          limitationId: tc.limId,
+          payload: tc.cachedSol,
+        });
+
+        const mockFetch = async () => ({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{
+              message: {
+                content: JSON.stringify({
+                  answer: 'Visual mood is concise.',
+                  answer_type: 'interpretation',
+                  evidence: [{
+                    scene_id: 'scene_1',
+                    scene_number: 1,
+                    block_ids: ['blk_1_3'],
+                    quote: 'We waited too long to open that envelope.',
+                    reason: 'Grounds tension.',
+                  }],
+                  limitations: ['Add a visual detail to deepen the beat.'],
+                  solutions: [],
+                  component_scores: { visual_specificity: 72, physical_storytelling: 70, atmosphere: 74, imagery: 68, cinematic_opportunities: 75 },
+                }),
+              },
+            }],
+          }),
+        });
+
+        const res = await generateModuleInsight({
+          scriptId: sid,
+          userId: uid,
+          moduleKey: 'cinema',
+          isE2ee: false,
+          consentGranted: true,
+          bypassCache: true,
+          fetchImpl: mockFetch,
+        });
+
+        assert.equal(res.solutions.length, 0, `${tc.name}: invalid fallback result MUST be rejected`);
+        assert.equal(res.solutions_recovered_count, 0, `${tc.name}: solutions_recovered_count must remain 0`);
+        assert.ok(
+          res.rejected_solutions.some(r => r.reason === tc.expectedReason),
+          `${tc.name}: expected rejection reason "${tc.expectedReason}", got ${JSON.stringify(res.rejected_solutions)}`,
+        );
+      }
+    } finally {
+      db.scripts = db.scripts.filter(s => s.id !== sid);
+      delete db.screenplays[sid];
+    }
+  });
 });
 
 console.log(`\nALL ${passed} FINAL UI & CHECKLIST LINK TESTS PASSED.`);
