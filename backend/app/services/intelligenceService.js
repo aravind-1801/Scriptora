@@ -56,9 +56,27 @@ export function analyzeIntelligence(scriptId, { screenplayOverride = null, force
     }
   }
 
+  let productionExtraction = null;
+  try {
+    const rawExt = extractProductionBreakdownDeterministic(activeScreenplay, scriptId || script?.id || null);
+    const extItems = Array.isArray(rawExt?.items) ? rawExt.items : [];
+    productionExtraction = {
+      ...rawExt,
+      status: 'completed',
+      items: extItems,
+    };
+  } catch (err) {
+    productionExtraction = {
+      status: 'failed',
+      error: err?.message || 'production_extraction_failed',
+      items: [],
+    };
+  }
+
   const analysis = analyzeScreenplayDeterministic(activeScreenplay, {
     script,
-    context: script?.context || null
+    context: script?.context || null,
+    productionExtraction,
   });
 
   if (!screenplayOverride && scriptId) {

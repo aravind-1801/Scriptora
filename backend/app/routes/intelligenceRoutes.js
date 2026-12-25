@@ -27,6 +27,7 @@ import {
   generateAiBrief,
   generateModuleInsight,
   generateDialogueAudit,
+  generateContinuityAudit,
   generateModuleSolution,
 } from '../services/rag/aiOrchestrator.js';
 import { getAiCacheSummary } from '../services/rag/aiCacheService.js';
@@ -409,6 +410,27 @@ export async function handleIntelligenceRoutes({ req, res, pathname, method }) {
       moduleKey: String(body.module || '').toLowerCase(),
       isE2ee,
       consentGranted,
+    });
+    sendJson(res, 200, result);
+    return true;
+  }
+
+  const intelContAuditMatch = pathname.match(/^\/intelligence\/([a-zA-Z0-9_-]+)\/continuity-audit$/);
+  if (intelContAuditMatch && method === 'POST') {
+    const user = await getAuthUser(req, true);
+    const scriptId = intelContAuditMatch[1];
+    const access = authService.checkScriptAccess(user, scriptId, 'Viewer');
+    if (!access.allowed) { sendJson(res, access.status, { error: access.error }); return true; }
+    const body = await readBody(req).catch(() => ({}));
+    const script = db.scripts.find(s => s.id === scriptId) || null;
+    const isE2ee = Boolean(script?.isE2ee || script?.encrypted);
+    const consentGranted = getEffectiveAiConsent(user.id, scriptId, { isE2ee }).granted;
+    const result = await generateContinuityAudit({
+      scriptId,
+      userId: user.id,
+      isE2ee,
+      consentGranted,
+      bypassCache: Boolean(body?.bypassCache),
     });
     sendJson(res, 200, result);
     return true;

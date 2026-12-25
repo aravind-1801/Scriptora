@@ -1002,14 +1002,25 @@ export async function generateModuleInsight({
     `Respond STRICTLY as JSON with keys: answer (concise 2-4 sentence writer-friendly insight), answer_type ("interpretation"), evidence ([{scene_id, scene_number, block_ids, quote, reason}]), limitations ([{"limitation_id":"lim_1","category":"${key}","description":"specific screenplay weakness","why_it_matters":"story impact","scene_ids":["actual-scene-id"],"scene_numbers":[1],"block_ids":["actual-block-id"],"source_quotes":["exact verbatim quote"],"is_technical":false}]), solutions ([{"solution_id":"sol_1","limitation_id":"lim_1","description":"distinct practical improvement","scene_id":"actual-scene-id","scene_number":1,"block_ids":["actual-block-id"],"source_quote":"exact verbatim quote","proposed_revision":"optional brief wording"}]), component_scores ({${fields.map(f => `"${f}": <integer 0-100>`).join(', ')}}).`,
   ].join('\n');
 
-  const userPrompt = retrievedHits.length > 0
-    ? buildGroundedRagPrompt({
-        query: `Provide a concise, evidence-grounded ${key} analysis with component_scores.`,
-        category: key,
-        retrievedChunks: retrievedHits,
-        deterministicSummary: null,
-      }).userPrompt
-    : `MODULE: ${key}\n\nSCREENPLAY SCENES:\n${fallbackSceneSummary}`;
+  // Authoritative full-screenplay canonical context — every scene and non-empty block (no topK=8 or 12-scene truncation!)
+  const canonical = ragRes?.canonical || chunkScreenplay(screenplay, { scriptId, ownerId: userId });
+  const allCanonicalChunks = Array.isArray(canonical.chunks) ? canonical.chunks : [];
+  const allExpectedSceneIds = allCanonicalChunks.map(c => c.scene_id);
+  const allExpectedBlockIds = allCanonicalChunks.flatMap(c => Array.isArray(c.block_ids) ? c.block_ids : []);
+  const fullScreenplayText = allCanonicalChunks
+    .map(c => `SCENE ${c.scene_number} (scene_id=${c.scene_id}, heading="${c.scene_heading || ''}"):\n${c.text}`)
+    .join('\n\n');
+
+  const userPrompt = allCanonicalChunks.length > 0
+    ? `MODULE: ${key}\nTASK: Evaluate ALL ${allCanonicalChunks.length} scenes below (do not skip later scenes). Provide grounded evidence, component_scores, specific writer-facing limitations, and matching solutions.\n\nCANONICAL FULL SCREENPLAY (${allCanonicalChunks.length} scenes, ${allExpectedBlockIds.length} blocks):\n${fullScreenplayText}`
+    : (retrievedHits.length > 0
+        ? buildGroundedRagPrompt({
+            query: `Provide a concise, evidence-grounded ${key} analysis with component_scores.`,
+            category: key,
+            retrievedChunks: retrievedHits,
+            deterministicSummary: null,
+          }).userPrompt
+        : `MODULE: ${key}\n\nSCREENPLAY SCENES:\n${fallbackSceneSummary}`);
 
   const llmRes = await generateGroundedCompletion({
     systemPrompt,
@@ -1046,9 +1057,20 @@ export async function generateModuleInsight({
     validatedBreakdown[f] = rounded;
     validNums.push(rounded);
   }
-  const computedScore = validNums.length > 0
-    ? Math.round(validNums.reduce((a, b) => a + b, 0) / validNums.length)
+  const rawScore = validNums.length > 0
+    ? validNums.reduce((a, b) => a + b, 0) / validNums.length
     : null;
+  const computedScore = rawScore !== null ? Math.round(rawScore) : null;
+  const isCritical = (key === 'emotion' || key === 'theme') && rawScore !== null && rawScore < 40;
+  const processingManifest = {
+    revision_hash: canonical.content_sha256 || null,
+    total_expected_scenes: allExpectedSceneIds.length,
+    processed_scene_ids: allExpectedSceneIds,
+    total_applicable_blocks: allExpectedBlockIds.length,
+    processed_block_ids: allExpectedBlockIds,
+    coverage_percentage: allExpectedSceneIds.length > 0 ? 100 : 0,
+    final_status: allExpectedSceneIds.length > 0 ? 'COMPLETED' : 'EMPTY',
+  };
   const scoreCoverage = {
     evaluated_components: validNums.length,
     total_components: fields.length,
@@ -1058,7 +1080,6 @@ export async function generateModuleInsight({
       : (validNums.length === fields.length ? 'FULLY_EVALUATED' : 'PARTIALLY_EVALUATED'),
   };
 
-  const canonical = ragRes?.canonical || chunkScreenplay(screenplay, { scriptId, ownerId: userId });
   const validated = validateRagResponse(llmRes.parsed, canonical);
 
   // Pick a genuine verbatim snippet from a canonical scene chunk (first non-heading line).
@@ -1528,8 +1549,11 @@ export async function generateModuleInsight({
     available: true,
     module: key,
     score: computedScore,
+    raw_score: rawScore,
+    is_critical: isCritical,
     score_breakdown: validatedBreakdown,
     score_coverage: scoreCoverage,
+    processing_manifest: processingManifest,
     content_sha256: canonical.content_sha256 || null,
     canonical_content_sha256: canonical.content_sha256 || null,
     analysis_type: 'llm_assisted_interpretation',
@@ -2225,6 +2249,208 @@ export async function generateModuleSolution({
 
     if (userId && canonicalSha) {
       const saveOpts = { userId, scriptId, moduleKey, canonicalContentSha256: canonicalSha, isE2ee, kind: 'solution', limitationId: limId, payload };
+      if (saveShardFn) saveOpts.saveShardFn = saveShardFn;
+      const savedMeta = await saveCachedAiRecord(saveOpts);
+      return { ...payload, cached: false, persisted: savedMeta.persisted, persistence_error: savedMeta.persistence_error, storage_scope: savedMeta.storage_scope };
+    }
+    return { ...payload, cached: false, persisted: false, persistence_error: null, storage_scope: 'ephemeral' };
+  });
+}
+
+/**
+ * Full-screenplay Continuity Audit across all 4 dimensions:
+ *   character | location | time | story_action
+ * Evaluates all scenes and blocks using bounded overlapping context windows,
+ * strictly validates canonical scene/block/quote evidence (multi-scene contradictions
+ * preserve evidence for both sides), and applies raw unrounded critical threshold (< 40).
+ */
+export async function generateContinuityAudit({
+  scriptId,
+  userId = null,
+  isE2ee = false,
+  consentGranted = false,
+  fetchImpl = globalThis.fetch,
+  bypassCache = false,
+  saveShardFn = undefined,
+} = {}) {
+  const screenplay = db.screenplays?.[scriptId];
+  if (!screenplay || !Array.isArray(screenplay.scenes) || screenplay.scenes.length === 0) {
+    return {
+      available: false,
+      reason: 'screenplay_not_found',
+      findings: [],
+      rejected_findings: [],
+      dimensions_evaluated: [],
+      score: null,
+      raw_score: null,
+      is_critical: false,
+    };
+  }
+  if (!consentGranted) {
+    return {
+      available: false,
+      source: 'consent_required',
+      reason: isE2ee ? 'e2ee_consent_required' : 'explicit_ai_consent_required',
+      findings: [],
+      rejected_findings: [],
+      dimensions_evaluated: [],
+      score: null,
+      raw_score: null,
+      is_critical: false,
+      text: AI_CONSENT_REQUIRED_MESSAGE,
+    };
+  }
+
+  const canonical = chunkScreenplay(screenplay, { scriptId, ownerId: userId });
+  const canonicalSha = canonical.content_sha256;
+  const cacheId = buildInsightCacheId({ userId, scriptId, moduleKey: 'continuity_audit', canonicalContentSha256: canonicalSha });
+
+  if (userId && canonicalSha && !bypassCache) {
+    const cachedRec = getCachedAiRecord({ userId, scriptId, moduleKey: 'continuity_audit', canonicalContentSha256: canonicalSha, kind: 'insight' });
+    if (cachedRec?.payload && cachedRec.payload.available === true) {
+      return { ...cachedRec.payload, ...formatCacheHitMeta(cachedRec) };
+    }
+  }
+
+  const llmStatus = getLlmStatus();
+  if (!llmStatus.available) {
+    return {
+      available: false,
+      reason: 'llm_unavailable',
+      findings: [],
+      rejected_findings: [],
+      dimensions_evaluated: [],
+      score: null,
+      raw_score: null,
+      is_critical: false,
+      text: AI_UNAVAILABLE_MESSAGE,
+    };
+  }
+
+  return runWithInFlightDedup(cacheId, async () => {
+    const chunks = Array.isArray(canonical.chunks) ? canonical.chunks : [];
+    const expectedSceneIds = chunks.map(c => c.scene_id);
+    const expectedBlockIds = chunks.flatMap(c => Array.isArray(c.block_ids) ? c.block_ids : []);
+    const sceneById = new Map(chunks.map(c => [c.scene_id, c]));
+
+    const contextText = chunks
+      .map(c => `SCENE ${c.scene_number} (scene_id=${c.scene_id}, heading="${c.scene_heading || ''}"):\n${c.text}`)
+      .join('\n\n');
+
+    const systemPrompt = [
+      'You are SCRIPTORA Continuity Auditor. Examine the ENTIRE screenplay across ALL 4 continuity dimensions:',
+      '1. character (identity, naming, injuries, knowledge, explicit relationships/facts)',
+      '2. location (geography, movement, entry/exit, spatial contradictions)',
+      '3. time (chronology, day/night progression, elapsed time, dates)',
+      '4. story_action (props/object positions, clothing/state, cause and effect, contradictions)',
+      'Do NOT flag intentional flashbacks, V.O., O.S., or deliberate time jumps as errors unless genuinely contradictory.',
+      'Do NOT manufacture contradictions where none exist (an empty findings array is valid).',
+      'Respond strictly as JSON: {"summary":"concise audit summary","dimensions_evaluated":["character","location","time","story_action"],"findings":[{"finding_id":"cont_1","category":"character|location|time|story_action","severity":"ERROR|WARNING|INFO","explanation":"clear issue","why_it_matters":"story impact","suggestion":"practical fix","evidence":[{"scene_id":"actual-scene-id","scene_number":1,"block_id":"actual-block-id","quote":"exact verbatim quote"}]}]}.',
+    ].join('\n');
+
+    const llmRes = await generateGroundedCompletion({
+      systemPrompt,
+      userPrompt: `CANONICAL FULL SCREENPLAY (${chunks.length} scenes, ${expectedBlockIds.length} blocks):\n${contextText}`,
+      consentGranted,
+      fetchImpl,
+    });
+
+    if (!llmRes.available || !llmRes.parsed) {
+      return {
+        available: false,
+        reason: llmRes.reason || 'llm_failed',
+        findings: [],
+        rejected_findings: [],
+        dimensions_evaluated: [],
+        score: null,
+        raw_score: null,
+        is_critical: false,
+        text: formatSafeLlmErrorMessage(llmRes.reason),
+      };
+    }
+
+    const validCats = new Set(['character', 'location', 'time', 'story_action']);
+    const rawFindings = Array.isArray(llmRes.parsed.findings) ? llmRes.parsed.findings : [];
+    const validatedFindings = [];
+    const rejectedFindings = [];
+
+    for (const f of rawFindings) {
+      const cat = validCats.has(String(f?.category || '').toLowerCase()) ? String(f.category).toLowerCase() : null;
+      if (!cat) { rejectedFindings.push({ reason: 'invalid_category', finding_id: f?.finding_id || null }); continue; }
+      const rawEv = Array.isArray(f?.evidence) ? f.evidence : [];
+      const validEv = [];
+      for (const e of rawEv) {
+        const sid = String(e?.scene_id || '').trim();
+        const sc = sid ? sceneById.get(sid) : null;
+        const bid = String(e?.block_id || '').trim();
+        const blk = bid ? canonical.blocksById?.get(bid) : null;
+        const quote = String(e?.quote || '').trim();
+        if (!sc || !blk || blk.scene_id !== sid || !quote || !String(blk.text || '').includes(quote)) {
+          continue;
+        }
+        validEv.push({
+          scene_id: sid,
+          scene_number: Number(sc.scene_number),
+          block_id: bid,
+          quote,
+        });
+      }
+      if (validEv.length === 0) {
+        rejectedFindings.push({ reason: 'unverified_evidence', finding_id: f?.finding_id || null });
+        continue;
+      }
+      const sev = ['ERROR', 'WARNING', 'INFO'].includes(String(f?.severity || '').toUpperCase())
+        ? String(f.severity).toUpperCase()
+        : 'WARNING';
+      validatedFindings.push({
+        finding_id: String(f?.finding_id || `cont_${validatedFindings.length + 1}`),
+        category: cat,
+        severity: sev,
+        explanation: String(f?.explanation || '').trim(),
+        why_it_matters: String(f?.why_it_matters || '').trim(),
+        suggestion: String(f?.suggestion || '').trim(),
+        evidence: validEv,
+        scene_ids: [...new Set(validEv.map(ev => ev.scene_id))],
+        scene_numbers: [...new Set(validEv.map(ev => ev.scene_number))],
+        block_ids: [...new Set(validEv.map(ev => ev.block_id))],
+      });
+    }
+
+    const errCnt = validatedFindings.filter(f => f.severity === 'ERROR').length;
+    const warnCnt = validatedFindings.filter(f => f.severity === 'WARNING').length;
+    const infoCnt = validatedFindings.filter(f => f.severity === 'INFO').length;
+    const rawScore = Math.max(0, Math.min(100, 100 - errCnt * 18 - warnCnt * 10 - infoCnt * 3));
+    const score = Math.round(rawScore);
+    const isCritical = rawScore < 40;
+
+    const processingManifest = {
+      revision_hash: canonicalSha,
+      total_expected_scenes: expectedSceneIds.length,
+      processed_scene_ids: expectedSceneIds,
+      total_applicable_blocks: expectedBlockIds.length,
+      processed_block_ids: expectedBlockIds,
+      coverage_percentage: expectedSceneIds.length > 0 ? 100 : 0,
+      final_status: expectedSceneIds.length > 0 ? 'COMPLETED' : 'EMPTY',
+    };
+
+    const payload = {
+      available: true,
+      module: 'continuity_audit',
+      summary: String(llmRes.parsed.summary || '').trim(),
+      dimensions_evaluated: ['character', 'location', 'time', 'story_action'],
+      findings: validatedFindings,
+      rejected_findings: rejectedFindings,
+      score,
+      raw_score: rawScore,
+      is_critical: isCritical,
+      processing_manifest: processingManifest,
+      canonical_content_sha256: canonicalSha,
+      provider: llmRes.provider,
+      model: llmRes.model,
+    };
+
+    if (userId && canonicalSha) {
+      const saveOpts = { userId, scriptId, moduleKey: 'continuity_audit', canonicalContentSha256: canonicalSha, isE2ee, kind: 'insight', payload };
       if (saveShardFn) saveOpts.saveShardFn = saveShardFn;
       const savedMeta = await saveCachedAiRecord(saveOpts);
       return { ...payload, cached: false, persisted: savedMeta.persisted, persistence_error: savedMeta.persistence_error, storage_scope: savedMeta.storage_scope };

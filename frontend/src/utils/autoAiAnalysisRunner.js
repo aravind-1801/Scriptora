@@ -14,6 +14,7 @@ import { ensureUnifiedAiConsent } from '../services/intelligenceRagClient.js';
 import { readCachedAiInsight, writeCachedAiInsight, getActiveOwnerScope } from './aiInsightCache.js';
 
 export const AI_ANALYSIS_MODULES = Object.freeze(['emotion', 'theme', 'cinema']);
+export const ALL_AI_AUDIT_MODULES = Object.freeze(['emotion', 'theme', 'cinema', 'dialogue', 'continuity']);
 const MAX_CONCURRENT_REQUESTS = 2;
 const MAX_ATTEMPTS = 3;
 

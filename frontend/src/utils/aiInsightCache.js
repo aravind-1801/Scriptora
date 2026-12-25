@@ -10,9 +10,9 @@
  * and persisted in localStorage so results survive navigation and browser reloads.
  */
 
-const CACHE_SCHEMA_VERSION = '4.0.0';
-const INSIGHT_PREFIX = 'scriptora_ai_insight_v4';
-const SOLUTION_PREFIX = 'scriptora_ai_solution_v4';
+const CACHE_SCHEMA_VERSION = '5.0.0';
+const INSIGHT_PREFIX = 'scriptora_ai_insight_v5';
+const SOLUTION_PREFIX = 'scriptora_ai_solution_v5';
 
 function getStorage() {
   try {

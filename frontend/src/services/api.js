@@ -3057,6 +3057,20 @@ export async function fetchModuleInsight(scriptId, moduleKey) {
   return { available: false, reason: 'unexpected_response', text: 'AI analysis is currently unavailable.' };
 }
 
+export async function fetchContinuityAudit(scriptId) {
+  if (!scriptId) return { available: false, reason: 'missing_script', findings: [] };
+  if (isLocalMode()) {
+    return { available: false, reason: 'local_mode', findings: [], summary: 'Contextual AI continuity audit requires a cloud-connected screenplay.' };
+  }
+  try {
+    const data = await request(`/intelligence/${scriptId}/continuity-audit`, { method: 'POST', body: JSON.stringify({}) });
+    if (data && typeof data === 'object') return data;
+  } catch (err) {
+    return { available: false, reason: 'provider_network_error', findings: [], summary: err?.message || 'Contextual AI continuity audit is currently unavailable.' };
+  }
+  return { available: false, reason: 'unexpected_response', findings: [] };
+}
+
 export async function fetchDialogueAudit(scriptId) {
   if (!scriptId) return { available: false, reason: 'missing_script', findings: [] };
   if (isLocalMode()) {
