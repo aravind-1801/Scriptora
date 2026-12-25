@@ -100,10 +100,10 @@ await test('3. Emotion, Theme, and Cinema enforce consent, pass Context Calibrat
 
   try {
     let calls = 0;
-    let lastBody = '';
+    const bodies = [];
     const mockFetch = async (_url, opts) => {
       calls++;
-      lastBody = String(opts?.body || '');
+      bodies.push(String(opts?.body || ''));
       return {
         ok: true,
         status: 200,
@@ -135,7 +135,7 @@ await test('3. Emotion, Theme, and Cinema enforce consent, pass Context Calibrat
     assert.equal(cin.available, true);
     assert.equal(cin.analysis_type, 'llm_assisted_interpretation');
     assert.equal(cin.ml_scoring_available, false);
-    assert(lastBody.includes('Tamil / Kollywood'), 'Cinema prompt must include Context Calibration industry');
+    assert(bodies[0]?.includes('Tamil / Kollywood'), 'Cinema prompt must include Context Calibration industry');
   } finally {
     db.scripts = db.scripts.filter(s => s.id !== sid);
     delete db.screenplays[sid];

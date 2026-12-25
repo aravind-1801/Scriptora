@@ -55,6 +55,9 @@ jobs:
       - name: Run automatic AI analysis regression suite
         run: node backend/tests/test-auto-ai-analysis-addendum.mjs
 
+      - name: Run final UI and formatting checklist link tests
+        run: node backend/tests/test-final-ui-and-checklist-links.mjs
+
       - name: Verify build output
         run: |
           test -f frontend/dist/index.html

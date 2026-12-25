@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node app/server.js",
     "dev": "node --watch app/server.js",
-    "test": "node tests/test.js && node tests/test-two-account-isolation.js && node tests/test-clean-slate-fresh-user.js && node tests/test-p2-parity.mjs && node tests/test-phase5-2-deterministic-intelligence.mjs && node tests/test-auto-ai-analysis-addendum.mjs"
+    "test": "node tests/test.js && node tests/test-two-account-isolation.js && node tests/test-clean-slate-fresh-user.js && node tests/test-p2-parity.mjs && node tests/test-phase5-2-deterministic-intelligence.mjs && node tests/test-auto-ai-analysis-addendum.mjs && node tests/test-final-ui-and-checklist-links.mjs"
   },
   "dependencies": {
     "pdf-lib": "^1.17.1",

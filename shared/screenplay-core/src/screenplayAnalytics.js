@@ -936,6 +936,32 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
   const actionFindings = p2LintFindings.filter(f => f.check_id === 'action_lines');
   const pageLayoutFindings = p2LintFindings.filter(f => f.check_id === 'page_layout');
   const inconsistentFindings = continuityIssues.filter(i => i.code === 'CHARACTER_NAME_VARIANT' || i.code === 'UNSPECIFIED_INT_EXT');
+  // Map inconsistent continuity findings into tracked formatting findings with check_id: 'inconsistent_elements' (deduplicated)
+  const seenInconsistentKeys = new Set();
+  const inconsistentFormattingFindings = [];
+  for (let i = 0; i < inconsistentFindings.length; i++) {
+    const ci = inconsistentFindings[i];
+    const dedupKey = `${ci.code}:${ci.sceneNumber || 0}:${String(ci.message || '').trim().toLowerCase()}`;
+    if (seenInconsistentKeys.has(dedupKey)) continue;
+    seenInconsistentKeys.add(dedupKey);
+    inconsistentFormattingFindings.push({
+      id: `fmt:inconsistent:${ci.code}:${ci.sceneNumber || 0}:${inconsistentFormattingFindings.length + 1}`,
+      rule_id: ci.code,
+      check_id: 'inconsistent_elements',
+      severity: ci.severity || 'WARNING',
+      category: 'CONSISTENCY',
+      element_type: ci.code === 'CHARACTER_NAME_VARIANT' ? 'Character' : 'Scene Heading',
+      scene_number: ci.sceneNumber ? Number(ci.sceneNumber) : null,
+      line_number: null,
+      message: ci.message,
+      evidence: ci.evidence || '',
+      suggestion: [
+        ci.evidence ? `Evidence: ${ci.evidence}` : '',
+        ci.suggestedFix || 'Review and standardize this element in the Editor.',
+      ].filter(Boolean).join('\n'),
+    });
+  }
+  const formattingTrackedFindings = [...p2LintFindings, ...inconsistentFormattingFindings];
 
   const formattingChecks = [
     {
@@ -1235,7 +1261,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       errorCount: errorLintCount,
       warningCount: warningLintCount,
       infoCount: infoLintCount,
-      findings: p2LintFindings,
+      findings: formattingTrackedFindings,
       checks: formattingChecks
     },
     dialogueIssues,

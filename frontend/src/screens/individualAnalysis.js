@@ -16,6 +16,7 @@ import { computeImportToolbarState } from '../utils/importToolbarState.js';
 import { readCachedAiInsight, writeCachedAiInsight, readCachedSolution, writeCachedSolution, getActiveOwnerScope } from '../utils/aiInsightCache.js';
 import { getAutoAiModuleStatus } from '../utils/autoAiAnalysisRunner.js';
 import { getProductionCategoryStyle, formatSceneListLabel, formatSceneCountLabel } from '../utils/productionCategoryStyles.js';
+import { attachFormattingChecklistNavigation } from '../utils/formattingChecklistNav.js';
 export { computeImportToolbarState };
 
 function renderQuarterBarsHtml(qBars = [0, 0, 0, 0]) {
@@ -410,9 +411,9 @@ function buildAiModuleFindings(moduleKey, result = null, state = 'ready') {
 
   const itemsWithSolutions = canonicalItems.map(item => {
     const match = solById.get(item.limitation_id) || solByNorm.get(normLimExact(item.text)) || null;
-    const isTechnical = Boolean(match?.is_technical) || /unverified citation|filtered|backend verification|no verifiable screenplay quotation|retrieved screenplay passage/i.test(item.text);
+    const isTechnical = Boolean(match?.is_technical) || /unverified citation|filtered|backend verification|no verifiable screenplay quotation|retrieved screenplay passage|fallback references|coverage note/i.test(item.text);
     const suggestionText = isTechnical
-      ? 'Review the referenced scenes directly in the Editor; this is a coverage/verification note rather than a script defect.'
+      ? 'Review the referenced scenes directly in the Editor; this is a technical coverage/verification note rather than a script defect.'
       : String(match?.suggestion || '').trim();
     return {
       limitation_id: item.limitation_id,
@@ -446,7 +447,7 @@ function buildAiModuleFindings(moduleKey, result = null, state = 'ready') {
 function renderFindingCardHtml(f, idx) {
   if (f.isSimplifiedLimitationsCard) {
     const items = Array.isArray(f.limitationItems) ? f.limitationItems : [];
-    const hasSolutions = items.some(it => it.suggestion);
+    const showSolutionsBox = items.length > 0;
     return `
       <div class="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs flex flex-col gap-3">
         <div class="flex flex-col gap-2">
@@ -457,11 +458,16 @@ function renderFindingCardHtml(f, idx) {
                 ${items.map(it => `<li class="pl-0.5">${escapeHtml(it.text)}</li>`).join('')}
               </ol>`}
         </div>
-        ${hasSolutions ? `
+        ${showSolutionsBox ? `
         <div class="p-3.5 rounded-xl bg-blue-50/70 border border-blue-200/80 flex flex-col gap-2">
           <h4 class="text-xs font-bold text-blue-900 tracking-tight">Suggested Solutions</h4>
           <ol class="list-decimal list-inside flex flex-col gap-2 text-xs text-slate-700 leading-relaxed">
-            ${items.map(it => `<li class="pl-0.5">${escapeHtml(it.suggestion || 'No writing suggestion required for this item.')}${it.revisedText ? `<span class="block text-[11px] text-slate-600 italic border-l-2 border-blue-300 pl-2 mt-1">"${escapeHtml(it.revisedText)}"</span>` : ''}</li>`).join('')}
+            ${items.map(it => {
+              const body = it.isTechnical
+                ? (it.suggestion || 'Technical coverage/verification note — no screenplay edit is required.')
+                : (it.suggestion || 'A grounded suggestion could not be validated for this item from the current screenplay context.');
+              return `<li class="pl-0.5">${escapeHtml(body)}${it.revisedText ? `<span class="block text-[11px] text-slate-600 italic border-l-2 border-blue-300 pl-2 mt-1">"${escapeHtml(it.revisedText)}"</span>` : ''}</li>`;
+            }).join('')}
           </ol>
         </div>` : ''}
         ${f.footer ? `<p class="text-[11px] text-slate-400 pt-2 border-t border-slate-100">${escapeHtml(f.footer)}</p>` : ''}
@@ -499,12 +505,15 @@ function buildVectorFindings(type, analysis, extraction, currentSceneData, curre
   const cont = analysis?.continuity || {};
 
   if (type === 'formatting') {
-    return (fmt.findings || []).slice(0, 24).map(f => {
+    return (fmt.findings || []).map(f => {
       const scNum = f.scene_number ? Number(f.scene_number) : null;
+      const hasLine = f.line_number !== null && f.line_number !== undefined;
       return {
         findingId: f.id || `fmt:${f.rule_id || 'RULE'}:${scNum || 0}:${f.line_number || 0}`,
         checkId: f.check_id || 'general_formatting',
-        scene: scNum ? `Scene ${String(scNum).padStart(2, '0')} · Line ${f.line_number ?? '?'}` : `Line ${f.line_number ?? '?'}`,
+        scene: scNum
+          ? (hasLine ? `Scene ${String(scNum).padStart(2, '0')} · Line ${f.line_number}` : `Scene ${String(scNum).padStart(2, '0')}`)
+          : (hasLine ? `Line ${f.line_number}` : 'Screenplay'),
         tag: `${f.severity} · ${f.rule_id}`,
         tagClass: f.severity === 'ERROR'
           ? 'bg-rose-50 text-rose-700 border border-rose-200'
@@ -917,24 +926,27 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
             <span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 text-[11px] font-semibold shrink-0">${fmt.errorCount || 0} Errors · ${fmt.warningCount || 0} Warnings · ${fmt.infoCount || 0} Notes</span>
           </div>
           <div class="divide-y divide-slate-100 rounded-xl border border-slate-200/70 overflow-hidden">
-            ${checks.map(c => {
-              const isActionable = c.status === 'Needs attention';
-              return isActionable
-                ? `<div class="fmt-check-row p-3 bg-white hover:bg-amber-50/40 flex items-center justify-between gap-3 cursor-pointer transition-colors" role="button" tabindex="0" data-fmt-check-id="${escapeHtml(c.id)}" aria-label="Jump to ${escapeHtml(c.label)} findings">
-                    <div class="min-w-0">
-                      <div class="text-xs font-semibold text-slate-900 flex items-center gap-1">${escapeHtml(c.label)}<span class="material-symbols-outlined text-[14px] text-amber-600">south</span></div>
-                      <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(c.detail)}</div>
-                    </div>
-                    ${statusBadge(c.status)}
-                  </div>`
-                : `<div class="p-3 bg-white flex items-center justify-between gap-3" data-fmt-check-id="${escapeHtml(c.id)}">
-                    <div class="min-w-0">
-                      <div class="text-xs font-semibold text-slate-900">${escapeHtml(c.label)}</div>
-                      <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(c.detail)}</div>
-                    </div>
-                    ${statusBadge(c.status)}
-                  </div>`;
-            }).join('')}
+            ${(() => {
+              const linkedCheckIds = new Set((fmt.findings || []).map(f => f.check_id).filter(Boolean));
+              return checks.map(c => {
+                const isActionable = c.status === 'Needs attention' && linkedCheckIds.has(c.id);
+                return isActionable
+                  ? `<div class="fmt-check-row p-3 bg-white hover:bg-amber-50/40 flex items-center justify-between gap-3 cursor-pointer transition-colors" role="button" tabindex="0" data-fmt-check-id="${escapeHtml(c.id)}" data-fmt-status="${escapeHtml(c.status)}" aria-label="Jump to ${escapeHtml(c.label)} findings">
+                      <div class="min-w-0">
+                        <div class="text-xs font-semibold text-slate-900 flex items-center gap-1">${escapeHtml(c.label)}<span class="material-symbols-outlined text-[14px] text-amber-600">south</span></div>
+                        <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(c.detail)}</div>
+                      </div>
+                      ${statusBadge(c.status)}
+                    </div>`
+                  : `<div class="p-3 bg-white flex items-center justify-between gap-3" data-fmt-check-id="${escapeHtml(c.id)}" data-fmt-status="${escapeHtml(c.status)}">
+                      <div class="min-w-0">
+                        <div class="text-xs font-semibold text-slate-900">${escapeHtml(c.label)}</div>
+                        <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(c.detail)}</div>
+                      </div>
+                      ${statusBadge(c.status)}
+                    </div>`;
+              }).join('');
+            })()}
           </div>
           <p class="text-[11px] text-slate-500">Checks evaluate standard screenplay conventions. Items marked "Not checked" require content or export layout inspection.</p>
         </section>
@@ -1496,28 +1508,8 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
 
   // Bind clickable & keyboard-accessible Formatting Checklist rows -> scroll & highlight exact findings
   if (type === 'formatting') {
-    document.querySelectorAll('.fmt-check-row[data-fmt-check-id]').forEach(row => {
-      const jumpToCheck = () => {
-        const checkId = row.getAttribute('data-fmt-check-id');
-        if (!checkId) return;
-        const matches = [...document.querySelectorAll(`#findings-list [data-check-id="${checkId}"]`)];
-        if (matches.length === 0) {
-          showToast('No detailed finding cards are linked to this check yet.', 'info');
-          return;
-        }
-        matches[0].scrollIntoView({ behavior: 'smooth', block: 'center' });
-        matches.forEach(card => {
-          card.classList.add('ring-2', 'ring-blue-500', 'bg-blue-50/40', 'transition-all');
-          setTimeout(() => card.classList.remove('ring-2', 'ring-blue-500', 'bg-blue-50/40'), 2200);
-        });
-      };
-      row.onclick = jumpToCheck;
-      row.onkeydown = (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          jumpToCheck();
-        }
-      };
+    attachFormattingChecklistNavigation(document, {
+      onNoMatch: () => showToast('No detailed finding cards are linked to this check yet.', 'info'),
     });
   }
 

@@ -4,7 +4,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db } from '../app/models/db.js';
 import { generateModuleInsight } from '../app/services/rag/aiOrchestrator.js';
+import { saveCachedAiRecord } from '../app/services/rag/aiCacheService.js';
+import { chunkScreenplay } from '../app/services/rag/screenplayChunker.js';
 import { analyzeScreenplayDeterministic } from '../../shared/screenplay-core/src/screenplayAnalytics.js';
+import { attachFormattingChecklistNavigation } from '../../frontend/src/utils/formattingChecklistNav.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
@@ -48,6 +51,40 @@ const withMockEnv = async (fn) => {
   }
 };
 
+// Helper: minimal DOM mock with classList, attributes, scrollIntoView, click/keydown
+function makeMockEl({ attrs = {}, classes = [] } = {}) {
+  const classSet = new Set(classes);
+  const attrMap = new Map(Object.entries(attrs));
+  let scrolledCount = 0;
+  return {
+    onclick: null,
+    onkeydown: null,
+    get scrolledCount() { return scrolledCount; },
+    getAttribute(k) { return attrMap.has(k) ? attrMap.get(k) : null; },
+    scrollIntoView() { scrolledCount += 1; },
+    classList: {
+      add(...cs) { cs.forEach(c => classSet.add(c)); },
+      remove(...cs) { cs.forEach(c => classSet.delete(c)); },
+      contains(c) { return classSet.has(c); },
+    },
+  };
+}
+
+function makeMockDoc({ rows = [], cards = [] } = {}) {
+  return {
+    querySelectorAll(sel) {
+      if (sel === '.fmt-check-row[data-fmt-check-id]') {
+        return rows.filter(r => r.classList.contains('fmt-check-row') && r.getAttribute('data-fmt-check-id') !== null);
+      }
+      const m = sel.match(/^#findings-list \[data-check-id="([^"]+)"\]$/);
+      if (m) {
+        return cards.filter(c => c.getAttribute('data-check-id') === m[1]);
+      }
+      return [];
+    },
+  };
+}
+
 // 1. Analyse Individually header — screenplay title pill removed
 await test('1. individualAnalysisSelector removes screenplay-title pill from header', () => {
   assert.ok(selectorSrc.includes('Targeted screenplay metrics'), 'Subtitle retained');
@@ -67,80 +104,45 @@ await test('2. individualAnalysis removes detail.badge classification pill from 
     !individualSrc.includes('${detail.badge}'),
     'detail.badge classification pill must not be rendered in individual analysis header',
   );
-  assert.ok(
-    individualSrc.includes('detail.title'),
-    'Header title must remain',
-  );
+  assert.ok(individualSrc.includes('detail.title'), 'Header title must remain');
 });
 
 // 3. Intelligence Dashboard — title-case heading, metadata removed, sparkle removed, Retry retained
 await test('3. intelligenceDashboard cleans up heading, metadata, and sparkle icons while keeping Retry', () => {
-  assert.ok(
-    dashboardSrc.includes('Intelligence Overview</h2>'),
-    'Heading must be title-case "Intelligence Overview"',
-  );
-  assert.ok(
-    !dashboardSrc.includes('INTELLIGENCE OVERVIEW'),
-    'Uppercase "INTELLIGENCE OVERVIEW" must be removed',
-  );
-  assert.ok(
-    !dashboardSrc.includes('Evaluated · 3 AI-Assisted'),
-    'Header metadata "${evalCount} Evaluated · 3 AI-Assisted" must be removed',
-  );
-  assert.ok(
-    !dashboardSrc.includes('auto_awesome'),
-    'auto_awesome sparkle icon must be removed from Emotion/Theme/Cinema rows',
-  );
+  assert.ok(dashboardSrc.includes('Intelligence Overview</h2>'), 'Heading must be title-case "Intelligence Overview"');
+  assert.ok(!dashboardSrc.includes('INTELLIGENCE OVERVIEW'), 'Uppercase heading must be removed');
+  assert.ok(!dashboardSrc.includes('Evaluated · 3 AI-Assisted'), 'Evaluated metadata must be removed');
+  assert.ok(!dashboardSrc.includes('auto_awesome'), 'auto_awesome sparkle icon must be removed');
   assert.ok(
     dashboardSrc.includes('btn-retry-ai-module') || dashboardSrc.includes('Retry'),
     'Single-module Retry button must remain',
   );
 });
 
-// 4. Simplified Limitations card — single heading, numbered list, one combined Suggested Solutions box, no duplicate text
-await test('4. individualAnalysis renders single Limitations heading, numbered list, and one Suggested Solutions box', () => {
+// 4. Simplified Limitations card — never hides Suggested Solutions box for correctable items, honest placeholder
+await test('4. individualAnalysis renders single Limitations heading, numbered list, combined Suggested Solutions box, and honest copy', () => {
+  assert.ok(individualSrc.includes('function renderFindingCardHtml('), 'Shared renderFindingCardHtml helper must exist');
+  assert.ok(individualSrc.includes('const showSolutionsBox = items.length > 0;'), 'Suggested Solutions box must stay visible whenever items exist');
+  assert.ok(individualSrc.includes('Suggested Solutions'), 'Combined Suggested Solutions heading must be rendered');
+  assert.ok(!individualSrc.includes('No writing suggestion required for this item.'), 'Misleading placeholder must be removed');
   assert.ok(
-    individualSrc.includes('function renderFindingCardHtml('),
-    'Shared renderFindingCardHtml helper must exist for SSR and dynamic rendering',
+    individualSrc.includes('A grounded suggestion could not be validated for this item from the current screenplay context.'),
+    'Honest fallback text must be used when a correctable suggestion cannot be validated',
   );
-  assert.ok(
-    individualSrc.includes('isSimplifiedLimitationsCard'),
-    'Simplified limitations card flag must exist',
-  );
-  assert.ok(
-    individualSrc.includes('Suggested Solutions'),
-    'Combined Suggested Solutions box heading must be rendered',
-  );
-  assert.ok(
-    !individualSrc.includes('No validated writing suggestion is available for this limitation.'),
-    'Repeated "No validated writing suggestion..." placeholder must be removed',
-  );
-  assert.ok(
-    individualSrc.includes('<ol class="list-decimal list-inside flex flex-col gap-1.5'),
-    'Limitations should render as a numbered <ol> list',
-  );
-  assert.ok(
-    individualSrc.includes('<ol class="list-decimal list-inside flex flex-col gap-2'),
-    'Suggested Solutions should render as a matching numbered <ol> list',
-  );
-  assert.ok(
-    individualSrc.includes('solById.get(item.limitation_id)'),
-    'Frontend must match solutions primarily by stable limitation_id',
-  );
-  assert.ok(
-    cacheSrc.includes('limitation_items:'),
-    'aiInsightCache must persist limitation_items',
-  );
+  assert.ok(individualSrc.includes('<ol class="list-decimal list-inside flex flex-col gap-1.5'), 'Limitations <ol> list');
+  assert.ok(individualSrc.includes('<ol class="list-decimal list-inside flex flex-col gap-2'), 'Suggested Solutions <ol> list');
+  assert.ok(individualSrc.includes('solById.get(item.limitation_id)'), 'Matches solutions primarily by limitation_id');
+  assert.ok(cacheSrc.includes('limitation_items:'), 'aiInsightCache persists limitation_items');
 });
 
-// 5. Backend generateModuleInsight — stable limitation_items and limitation_id-first matching
-await test('5. generateModuleInsight emits limitation_items and matches solutions by limitation_id even when wording differs', async () => {
+// 5. Backend generateModuleInsight — automatic fallback for missing correctable suggestions, 4+ items, technical protection
+await test('5. generateModuleInsight automatically recovers missing correctable suggestions and keeps 4+ items aligned', async () => {
   await withMockEnv(async () => {
-    const sid = 'test-lim-id-matching';
-    db.scripts.push({ id: sid, ownerId: 'u_lim', title: 'Lim ID Test', encrypted: false });
+    const sid = 'test-lim-fallback-4items';
+    db.scripts.push({ id: sid, ownerId: 'u_lim', title: 'Lim Fallback Test', encrypted: false });
     db.screenplays[sid] = {
       id: sid,
-      title: 'Lim ID Test',
+      title: 'Lim Fallback Test',
       scenes: [
         {
           id: 'scene_1',
@@ -167,66 +169,90 @@ await test('5. generateModuleInsight emits limitation_items and matches solution
       ],
     };
 
-    const mockFetch = async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        choices: [{
-          message: {
-            content: JSON.stringify({
-              answer: 'Quiet tension builds between hesitation and urgency.',
-              answer_type: 'interpretation',
-              evidence: [
-                {
+    const callLog = [];
+    const mockFetch = async (_url, init) => {
+      const body = JSON.parse(init?.body || '{}');
+      const userText = body?.messages?.find(m => m.role === 'user')?.content || '';
+      const isSolutionCoach = String(body?.messages?.find(m => m.role === 'system')?.content || '').includes('SCRIPTORA Script Coach');
+      callLog.push({ isSolutionCoach, userText });
+
+      if (isSolutionCoach) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{
+              message: {
+                content: JSON.stringify({
+                  solution: 'Insert a brief physical hesitation beat before the line in Scene 1.',
                   scene_id: 'scene_1',
-                  scene_number: 1,
-                  quote: 'We waited too long to open that envelope.',
-                  reason: 'Establishes reluctance.',
-                },
-              ],
-              limitations: [
-                'The transition between hesitation and action feels slightly abrupt in Scene 1.',
-                'Filtered citation verification note for backend review.',
-              ],
-              solutions: [
-                {
-                  limitation_id: 'lim_1',
-                  limitation: 'Slightly paraphrased wording that should still match via lim_1',
-                  is_technical: false,
-                  scene_id: 'scene_1',
-                  scene_number: 1,
-                  block_ids: ['blk_1_1'],
-                  source_quote: 'A single lamp glows on the cluttered oak desk.',
-                  suggestion: 'Add a beat where Kavya touches the sealed envelope before speaking.',
-                  revised_text: 'A single lamp glows on the cluttered oak desk. Kavya hovers her hand over the sealed envelope.',
-                },
-                {
-                  limitation_id: 'lim_2',
-                  limitation: 'Technical note paraphrased',
-                  is_technical: true,
-                  scene_id: 'scene_1',
-                  scene_number: 1,
-                  block_ids: ['blk_1_1'],
-                  source_quote: 'A single lamp glows on the cluttered oak desk.',
-                  suggestion: 'This fabricated edit must be stripped for technical limitation.',
-                },
-                {
-                  limitation_id: 'lim_999',
-                  limitation: 'Unmatched bogus limitation',
-                  is_technical: false,
-                  scene_id: 'scene_1',
-                  scene_number: 1,
-                  block_ids: ['blk_1_1'],
-                  source_quote: 'A single lamp glows on the cluttered oak desk.',
-                  suggestion: 'Should be rejected.',
-                },
-              ],
-              component_scores: { range: 74, progression: 76, contrast: 72, tension_release: 70, transitions: 68 },
-            }),
-          },
-        }],
-      }),
-    });
+                  block_id: 'blk_1_1',
+                }),
+              },
+            }],
+          }),
+        };
+      }
+
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                answer: 'Quiet tension builds between hesitation and urgency.',
+                answer_type: 'interpretation',
+                evidence: [
+                  { scene_id: 'scene_1', scene_number: 1, quote: 'We waited too long to open that envelope.', reason: 'Establishes reluctance.' },
+                ],
+                limitations: [
+                  'The transition between hesitation and action feels slightly abrupt in Scene 1.',
+                  'Emotional subtext in Scene 2 could be deepened with a physical action beat.',
+                  'Opening mood relies mostly on dialogue rather than visual pacing.',
+                  'Filtered citation verification note for backend review.',
+                ],
+                solutions: [
+                  {
+                    limitation_id: 'lim_1',
+                    limitation: 'Paraphrased wording matching via lim_1',
+                    is_technical: false,
+                    scene_id: 'scene_1',
+                    scene_number: 1,
+                    block_ids: ['blk_1_1'],
+                    source_quote: 'A single lamp glows on the cluttered oak desk.',
+                    suggestion: 'Add a beat where Kavya touches the sealed envelope before speaking.',
+                    revised_text: 'A single lamp glows on the cluttered oak desk. Kavya hovers her hand over the sealed envelope.',
+                  },
+                  // lim_2 and lim_3 intentionally MISSING -> must trigger automatic generateModuleSolution() fallback!
+                  {
+                    limitation_id: 'lim_4',
+                    limitation: 'Technical note paraphrased',
+                    is_technical: true,
+                    scene_id: 'scene_1',
+                    scene_number: 1,
+                    block_ids: ['blk_1_1'],
+                    source_quote: 'A single lamp glows on the cluttered oak desk.',
+                    suggestion: 'This fabricated edit must be stripped for technical limitation.',
+                  },
+                  {
+                    limitation_id: 'lim_999',
+                    limitation: 'Unmatched bogus limitation',
+                    is_technical: false,
+                    scene_id: 'scene_1',
+                    scene_number: 1,
+                    block_ids: ['blk_1_1'],
+                    source_quote: 'A single lamp glows on the cluttered oak desk.',
+                    suggestion: 'Should be rejected.',
+                  },
+                ],
+                component_scores: { range: 74, progression: 76, contrast: 72, tension_release: 70, transitions: 68 },
+              }),
+            },
+          }],
+        }),
+      };
+    };
 
     try {
       const res = await generateModuleInsight({
@@ -239,28 +265,27 @@ await test('5. generateModuleInsight emits limitation_items and matches solution
       });
 
       assert.equal(res.available, true);
-      assert.ok(Array.isArray(res.limitation_items) && res.limitation_items.length >= 2, 'limitation_items must be returned');
-      assert.equal(res.limitation_items[0].limitation_id, 'lim_1');
-      assert.equal(res.limitation_items[1].limitation_id, 'lim_2');
-
-      const sol1 = res.solutions.find(s => s.limitation_id === 'lim_1');
-      assert.ok(sol1, 'Solution with matching limitation_id must be kept despite paraphrased text');
-      assert.equal(sol1.limitation, res.limitation_items[0].text, 'Matched solution must adopt canonical limitation text');
-      assert.equal(sol1.scene_number, 1);
-
-      const sol2 = res.solutions.find(s => s.limitation_id === 'lim_2');
-      assert.ok(sol2, 'Technical limitation solution should be normalized');
-      assert.equal(sol2.is_technical, true);
-      assert.ok(!sol2.suggestion || !sol2.suggestion.includes('fabricated edit'), 'Technical limitation must not carry fabricated script edit');
-
-      assert.ok(
-        !res.solutions.some(s => s.limitation_id === 'lim_999'),
-        'Solution with invalid limitation_id must be rejected',
+      assert.equal(res.limitation_items.length, 4, 'All 4 limitations must be preserved');
+      assert.deepEqual(
+        res.limitation_items.map(i => i.limitation_id),
+        ['lim_1', 'lim_2', 'lim_3', 'lim_4'],
       );
-      assert.ok(
-        res.rejected_solutions.some(r => r.limitation_id === 'lim_999'),
-        'Rejected solution must be logged with reason and limitation_id',
+      assert.equal(res.solutions_recovered_count, 2, 'Both missing correctable limitations (lim_2, lim_3) must be recovered via fallback');
+      assert.equal(callLog.filter(c => c.isSolutionCoach).length, 2, 'Fallback must invoke provider ONLY for lim_2 and lim_3 (not lim_1 or technical lim_4)');
+
+      // Verify exact numbering order 1..4 in solutions
+      assert.deepEqual(
+        res.solutions.map(s => s.limitation_id),
+        ['lim_1', 'lim_2', 'lim_3', 'lim_4'],
       );
+
+      assert.equal(res.solutions[0].limitation, res.limitation_items[0].text, 'lim_1 adopts canonical text');
+      assert.equal(res.solutions[1].recovered_via_fallback, true);
+      assert.equal(res.solutions[2].recovered_via_fallback, true);
+      assert.equal(res.solutions[3].is_technical, true);
+      assert.ok(!res.solutions[3].suggestion, 'Technical lim_4 must never receive fabricated script edit');
+      assert.ok(!res.solutions.some(s => s.limitation_id === 'lim_999'), 'Invalid lim_999 rejected');
+      assert.ok(res.rejected_solutions.some(r => r.limitation_id === 'lim_999'));
     } finally {
       db.scripts = db.scripts.filter(s => s.id !== sid);
       delete db.screenplays[sid];
@@ -268,13 +293,112 @@ await test('5. generateModuleInsight emits limitation_items and matches solution
   });
 });
 
-// 6. Formatting Checklist check_id mapping & clickable Needs attention rows
-await test('6. Formatting check_id mapping links lint findings to exact checklist rows and keeps non-flagged rows non-clickable', () => {
+// 6. Cached valid solution does NOT trigger another provider call during automatic fallback
+await test('6. Valid cached solution is reused without triggering another provider call', async () => {
+  await withMockEnv(async () => {
+    const sid = 'test-lim-cached-reuse';
+    const userId = 'u_lim_cache';
+    db.scripts.push({ id: sid, ownerId: userId, title: 'Cache Reuse Test', encrypted: false });
+    const sp = {
+      id: sid,
+      title: 'Cache Reuse Test',
+      scenes: [
+        {
+          id: 'scene_1',
+          number: 1,
+          heading: 'INT. LAB - DAY',
+          slugline: 'INT. LAB - DAY',
+          blocks: [
+            { id: 'b1', type: 'action', content: 'Beakers hum softly under cold fluorescent lights.' },
+            { id: 'b2', type: 'character', content: 'MIRA' },
+            { id: 'b3', type: 'dialogue', content: 'The reading jumped right before the power blinked.' },
+          ],
+        },
+      ],
+    };
+    db.screenplays[sid] = sp;
+    const canonical = chunkScreenplay(sp, { scriptId: sid, ownerId: userId });
+
+    // Pre-seed a valid cached solution for lim_1 on this exact revision
+    await saveCachedAiRecord({
+      userId,
+      scriptId: sid,
+      moduleKey: 'theme',
+      canonicalContentSha256: canonical.content_sha256,
+      isE2ee: false,
+      kind: 'solution',
+      limitationId: 'lim_1',
+      payload: {
+        available: true,
+        module: 'theme',
+        limitation_id: 'lim_1',
+        solution: 'Cached verified solution for lim_1.',
+        target_resolved: true,
+        resolution_origin: 'explicit',
+        scene_id: 'scene_1',
+        scene_number: 1,
+        block_id: 'b1',
+        canonical_content_sha256: canonical.content_sha256,
+        provider: 'groq',
+        model: 'cached-test',
+      },
+    });
+
+    let coachCalls = 0;
+    const mockFetch = async (_url, init) => {
+      const body = JSON.parse(init?.body || '{}');
+      const isCoach = String(body?.messages?.find(m => m.role === 'system')?.content || '').includes('SCRIPTORA Script Coach');
+      if (isCoach) coachCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{
+            message: {
+              content: JSON.stringify({
+                answer: 'A motif of unstable light mirrors uncertainty.',
+                answer_type: 'interpretation',
+                evidence: [{ scene_id: 'scene_1', scene_number: 1, quote: 'The reading jumped right before the power blinked.', reason: 'Motif.' }],
+                limitations: ['Motif could be echoed visually later in the draft.'],
+                solutions: [], // missing in initial response -> triggers fallback which MUST hit cache!
+                component_scores: { consistency: 75, development: 72, motifs: 78, conflict: 70, resolution: 68 },
+              }),
+            },
+          }],
+        }),
+      };
+    };
+
+    try {
+      const res = await generateModuleInsight({
+        scriptId: sid,
+        userId,
+        moduleKey: 'theme',
+        isE2ee: false,
+        consentGranted: true,
+        bypassCache: true,
+        fetchImpl: mockFetch,
+      });
+
+      assert.equal(res.available, true);
+      assert.equal(coachCalls, 0, 'Cached valid solution MUST NOT trigger another provider call');
+      assert.equal(res.solutions.length, 1);
+      assert.equal(res.solutions[0].suggestion, 'Cached verified solution for lim_1.');
+      assert.equal(res.solutions[0].cached, true);
+    } finally {
+      db.scripts = db.scripts.filter(s => s.id !== sid);
+      delete db.screenplays[sid];
+    }
+  });
+});
+
+// 7. Complete Formatting check_id mapping including inconsistent_elements & page_layout
+await test('7. Formatting check_id maps all 6 categories including deduplicated inconsistent_elements', () => {
   const longAction = 'A'.repeat(145);
   const longDialogue = 'B'.repeat(145);
   const screenplay = {
-    id: 'test-fmt-check-id',
-    title: 'Format Link Test',
+    id: 'test-fmt-all-6',
+    title: 'Format All 6 Test',
     scenes: [
       {
         id: 'scene_1',
@@ -288,42 +412,116 @@ await test('6. Formatting check_id mapping links lint findings to exact checklis
           { id: 'b3', type: 'dialogue', content: longDialogue },
         ],
       },
+      {
+        id: 'scene_2',
+        number: 2,
+        heading: 'CAFE LOBBY - NIGHT',
+        slugline: 'CAFE LOBBY - NIGHT',
+        blocks: [
+          { id: 'b4', type: 'scene', content: 'CAFE LOBBY - NIGHT' },
+          { id: 'b5', type: 'character', content: 'MAYAA' },
+          { id: 'b6', type: 'dialogue', content: 'Hello there.' },
+        ],
+      },
     ],
   };
 
-  const analysis = analyzeScreenplayDeterministic(screenplay, { script: { id: 'test-fmt-check-id' } });
-  const lint = analysis.formatting?.findings || [];
-  assert.ok(lint.length >= 3, `Expected at least 3 lint findings, got ${lint.length}`);
+  const analysis = analyzeScreenplayDeterministic(screenplay, { script: { id: 'test-fmt-all-6' } });
+  const findings = analysis.formatting?.findings || [];
+  const checksById = Object.fromEntries((analysis.formatting?.checks || []).map(c => [c.id, c]));
 
-  const noTod = lint.find(f => f.rule_id === 'LINT_SH_NO_TOD');
-  assert.ok(noTod, 'Expected LINT_SH_NO_TOD finding for heading missing time-of-day');
-  assert.equal(noTod.check_id, 'scene_headings');
+  assert.equal(findings.find(f => f.rule_id === 'LINT_SH_NO_TOD')?.check_id, 'scene_headings');
+  assert.equal(findings.find(f => f.rule_id === 'LINT_CHR_EXT')?.check_id, 'character_names');
+  assert.equal(findings.find(f => f.rule_id === 'LINT_LONG_LINE' && f.element_type === 'Action')?.check_id, 'action_lines');
+  assert.equal(findings.find(f => f.rule_id === 'LINT_LONG_LINE' && f.element_type === 'Dialogue')?.check_id, 'dialogue');
 
-  const badExt = lint.find(f => f.rule_id === 'LINT_CHR_EXT');
-  assert.ok(badExt, 'Expected LINT_CHR_EXT finding for (ON CALL)');
-  assert.equal(badExt.check_id, 'character_names');
-
-  const longActFinding = lint.find(f => f.rule_id === 'LINT_LONG_LINE' && f.element_type === 'Action');
-  assert.ok(longActFinding, 'Expected LINT_LONG_LINE Action finding');
-  assert.equal(longActFinding.check_id, 'action_lines');
-
-  const longDlgFinding = lint.find(f => f.rule_id === 'LINT_LONG_LINE' && f.element_type === 'Dialogue');
-  assert.ok(longDlgFinding, 'Expected LINT_LONG_LINE Dialogue finding');
-  assert.equal(longDlgFinding.check_id, 'dialogue');
-
-  // Verify frontend click/keyboard binding contract
-  assert.ok(individualSrc.includes('data-fmt-check-id'), 'Clickable Needs attention rows must carry data-fmt-check-id');
-  assert.ok(individualSrc.includes('role="button"'), 'Clickable Needs attention rows must be keyboard-accessible buttons');
-  assert.ok(individualSrc.includes('tabindex="0"'), 'Clickable Needs attention rows must be focusable via tabindex');
-  assert.ok(individualSrc.includes('data-check-id='), 'Tracked finding cards must expose data-check-id');
+  const incFindings = findings.filter(f => f.check_id === 'inconsistent_elements');
+  assert.equal(checksById.inconsistent_elements?.status, 'Needs attention');
+  assert.ok(incFindings.length >= 1, 'Expected at least 1 tracked finding with check_id=inconsistent_elements');
   assert.ok(
-    individualSrc.includes("c.status === 'Needs attention'"),
-    'Only Needs attention rows should be wired as clickable jump links',
+    incFindings.some(f => f.rule_id === 'CHARACTER_NAME_VARIANT' || f.rule_id === 'UNSPECIFIED_INT_EXT'),
+    'Inconsistent findings must preserve CHARACTER_NAME_VARIANT / UNSPECIFIED_INT_EXT rule_id',
   );
+  // Check deduplication
+  const incIds = incFindings.map(f => f.id);
+  assert.equal(new Set(incIds).size, incIds.length, 'Inconsistent finding IDs must be unique (no duplicates)');
+
+  // Verify frontend ensures linkedCheckIds guard is active
   assert.ok(
-    individualSrc.includes('ring-2', 'blue-500') && individualSrc.includes('2200'),
-    'Matching cards should receive temporary highlight ring cleared after 2200ms',
+    individualSrc.includes('c.status === \'Needs attention\' && linkedCheckIds.has(c.id)'),
+    'Only Needs attention rows with matching tracked findings may advertise navigation',
   );
+});
+
+// 8. Real DOM click & keyboard navigation using attachFormattingChecklistNavigation()
+await test('8. attachFormattingChecklistNavigation handles click, keyboard, multi-card highlight, page_layout, and ignores Correct/Not checked', () => {
+  const rowScene = makeMockEl({ attrs: { 'data-fmt-check-id': 'scene_headings', 'data-fmt-status': 'Needs attention' }, classes: ['fmt-check-row'] });
+  const rowChar = makeMockEl({ attrs: { 'data-fmt-check-id': 'character_names', 'data-fmt-status': 'Needs attention' }, classes: ['fmt-check-row'] });
+  const rowAction = makeMockEl({ attrs: { 'data-fmt-check-id': 'action_lines', 'data-fmt-status': 'Needs attention' }, classes: ['fmt-check-row'] });
+  const rowDlg = makeMockEl({ attrs: { 'data-fmt-check-id': 'dialogue', 'data-fmt-status': 'Needs attention' }, classes: ['fmt-check-row'] });
+  const rowInc = makeMockEl({ attrs: { 'data-fmt-check-id': 'inconsistent_elements', 'data-fmt-status': 'Needs attention' }, classes: ['fmt-check-row'] });
+  const rowPage = makeMockEl({ attrs: { 'data-fmt-check-id': 'page_layout', 'data-fmt-status': 'Needs attention' }, classes: ['fmt-check-row'] });
+  const rowCorrect = makeMockEl({ attrs: { 'data-fmt-check-id': 'dialogue', 'data-fmt-status': 'Correct' }, classes: ['fmt-check-row'] });
+  const rowUnchecked = makeMockEl({ attrs: { 'data-fmt-check-id': 'page_layout', 'data-fmt-status': 'Not checked' }, classes: ['fmt-check-row'] });
+  const rowNoCards = makeMockEl({ attrs: { 'data-fmt-check-id': 'missing_cat', 'data-fmt-status': 'Needs attention' }, classes: ['fmt-check-row'] });
+
+  const cScene = makeMockEl({ attrs: { 'data-check-id': 'scene_headings' } });
+  const cChar1 = makeMockEl({ attrs: { 'data-check-id': 'character_names' } });
+  const cChar2 = makeMockEl({ attrs: { 'data-check-id': 'character_names' } });
+  const cAction = makeMockEl({ attrs: { 'data-check-id': 'action_lines' } });
+  const cDlg = makeMockEl({ attrs: { 'data-check-id': 'dialogue' } });
+  const cInc1 = makeMockEl({ attrs: { 'data-check-id': 'inconsistent_elements' } });
+  const cInc2 = makeMockEl({ attrs: { 'data-check-id': 'inconsistent_elements' } });
+  const cPage = makeMockEl({ attrs: { 'data-check-id': 'page_layout' } });
+
+  const noMatches = [];
+  const doc = makeMockDoc({
+    rows: [rowScene, rowChar, rowAction, rowDlg, rowInc, rowPage, rowCorrect, rowUnchecked, rowNoCards],
+    cards: [cScene, cChar1, cChar2, cAction, cDlg, cInc1, cInc2, cPage],
+  });
+
+  const bound = attachFormattingChecklistNavigation(doc, {
+    onNoMatch: (id) => noMatches.push(id),
+    highlightMs: 50,
+  });
+  assert.equal(bound, 7, 'Correct and Not checked rows must NOT be bound');
+  assert.equal(rowCorrect.onclick, null);
+  assert.equal(rowUnchecked.onclick, null);
+
+  // Scene Headings click
+  assert.equal(rowScene.onclick(), true);
+  assert.equal(cScene.scrolledCount, 1);
+  assert.equal(cScene.classList.contains('ring-2'), true);
+
+  // Multiple Character Names cards ALL highlighted
+  assert.equal(rowChar.onclick(), true);
+  assert.equal(cChar1.scrolledCount, 1);
+  assert.equal(cChar1.classList.contains('ring-2'), true);
+  assert.equal(cChar2.classList.contains('ring-2'), true);
+
+  // Action Lines keyboard Enter
+  let prevented = false;
+  rowAction.onkeydown({ key: 'Enter', preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(cAction.classList.contains('ring-2'), true);
+
+  // Dialogue keyboard Space
+  rowDlg.onkeydown({ key: ' ', preventDefault() {} });
+  assert.equal(cDlg.classList.contains('ring-2'), true);
+
+  // Inconsistent Elements multi-card highlight
+  assert.equal(rowInc.onclick(), true);
+  assert.equal(cInc1.scrolledCount, 1);
+  assert.equal(cInc1.classList.contains('ring-2'), true);
+  assert.equal(cInc2.classList.contains('ring-2'), true);
+
+  // Page Layout click when findings exist
+  assert.equal(rowPage.onclick(), true);
+  assert.equal(cPage.classList.contains('ring-2'), true);
+
+  // Row with no matching cards notifies cleanly without error
+  assert.equal(rowNoCards.onclick(), false);
+  assert.deepEqual(noMatches, ['missing_cat']);
 });
 
 console.log(`\nALL ${passed} FINAL UI & CHECKLIST LINK TESTS PASSED.`);

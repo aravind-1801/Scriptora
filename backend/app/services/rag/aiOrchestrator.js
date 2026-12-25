@@ -1091,6 +1091,7 @@ export async function generateModuleInsight({
   // 2) Non-technical solutions MUST reference a real scene_id + matching scene_number + valid block_ids in that scene + exact verbatim source_quote.
   // 3) Technical limitations never receive fabricated screenplay edits.
   // Assign stable deterministic limitation_id to every resolved limitation
+  const isTechnicalLimitationText = (t) => /unverified citation|filtered|backend verification|no verifiable screenplay quotation|retrieved screenplay passage|fallback references|coverage note/i.test(String(t || ''));
   const normLimText = (t) => String(t || '').trim().replace(/\s+/g, ' ').toLowerCase();
   const limitationItems = resolvedLimitations.map((text, idx) => ({
     limitation_id: `lim_${idx + 1}`,
@@ -1114,7 +1115,7 @@ export async function generateModuleInsight({
     }
     const limId = matchedLim.limitation_id;
     const limText = matchedLim.text;
-    const isTech = Boolean(s?.is_technical) || /unverified citation|filtered|backend verification|no verifiable screenplay quotation/i.test(limText);
+    const isTech = Boolean(s?.is_technical) || isTechnicalLimitationText(limText);
     if (isTech) {
       validatedSolutions.push({
         limitation_id: limId,
@@ -1176,6 +1177,118 @@ export async function generateModuleInsight({
     });
   }
 
+  // Ensure technical-only limitations are explicitly recorded with no fabricated edits
+  const coveredLimIds = new Set(validatedSolutions.map(s => s.limitation_id));
+  const missingCorrectable = [];
+  for (const item of limitationItems) {
+    if (coveredLimIds.has(item.limitation_id)) continue;
+    if (isTechnicalLimitationText(item.text)) {
+      validatedSolutions.push({
+        limitation_id: item.limitation_id,
+        limitation: item.text,
+        is_technical: true,
+        scene_id: null,
+        scene_number: null,
+        block_ids: [],
+        source_quote: '',
+        suggestion: '',
+        revised_text: '',
+      });
+      coveredLimIds.add(item.limitation_id);
+    } else {
+      missingCorrectable.push(item);
+    }
+  }
+
+  // Automatic backend fallback via existing generateModuleSolution() for missing correctable limitations.
+  // Bounded concurrency (max 2), revision-aware cache, in-flight deduplication, strict scene/block/quote validation.
+  let recoveredSolutionsCount = 0;
+  if (missingCorrectable.length > 0 && consentGranted) {
+    const FALLBACK_CONCURRENCY = 2;
+    const runFallbackForItem = async (item, itemIdx) => {
+      const refEv = resolvedEvidence[itemIdx] || resolvedEvidence[0] || null;
+      try {
+        const solRes = await generateModuleSolution({
+          scriptId,
+          userId,
+          moduleKey: key,
+          limitationId: item.limitation_id,
+          limitationText: item.text,
+          evidenceQuote: refEv?.quote || '',
+          sceneId: refEv?.scene_id || null,
+          sceneNumber: refEv?.scene_number ?? null,
+          blockId: Array.isArray(refEv?.block_ids) ? (refEv.block_ids[0] || null) : null,
+          isE2ee,
+          consentGranted,
+          fetchImpl,
+          saveShardFn,
+        });
+        if (!solRes || solRes.available !== true || !String(solRes.solution || '').trim()) {
+          rejectedSolutions.push({
+            reason: solRes?.reason || 'fallback_solution_unavailable',
+            limitation_id: item.limitation_id,
+          });
+          return;
+        }
+        const sid = solRes.scene_id ? String(solRes.scene_id) : null;
+        const scChunk = sid ? canonicalSceneById.get(sid) : null;
+        const blkId = solRes.block_id ? String(solRes.block_id) : null;
+        const blkRec = blkId ? canonical.blocksById?.get(blkId) : null;
+        const validBlkId = (blkRec && sid && blkRec.scene_id === sid) ? blkId : null;
+
+        // Only attach a source_quote when it is verbatim in the resolved block or scene chunk
+        let verifiedQuote = '';
+        if (refEv?.quote && scChunk && scChunk.text.includes(refEv.quote)) {
+          verifiedQuote = refEv.quote;
+        } else if (validBlkId && blkRec?.text) {
+          verifiedQuote = String(blkRec.text).trim().slice(0, 200);
+        }
+
+        if (!solRes.target_resolved || !scChunk) {
+          rejectedSolutions.push({
+            reason: 'fallback_target_unresolved',
+            limitation_id: item.limitation_id,
+          });
+          return;
+        }
+
+        validatedSolutions.push({
+          limitation_id: item.limitation_id,
+          limitation: item.text,
+          is_technical: false,
+          scene_id: sid,
+          scene_number: Number(scChunk.scene_number),
+          block_ids: validBlkId ? [validBlkId] : [],
+          source_quote: verifiedQuote,
+          suggestion: String(solRes.solution).trim(),
+          revised_text: '',
+          recovered_via_fallback: true,
+          cached: Boolean(solRes.cached),
+        });
+        coveredLimIds.add(item.limitation_id);
+        recoveredSolutionsCount += 1;
+      } catch (err) {
+        rejectedSolutions.push({
+          reason: err?.message ? `fallback_error:${err.message.slice(0, 60)}` : 'fallback_exception',
+          limitation_id: item.limitation_id,
+        });
+      }
+    };
+
+    let cursor = 0;
+    const workers = Array.from({ length: Math.min(FALLBACK_CONCURRENCY, missingCorrectable.length) }, async () => {
+      while (cursor < missingCorrectable.length) {
+        const idx = cursor++;
+        await runFallbackForItem(missingCorrectable[idx], idx);
+      }
+    });
+    await Promise.all(workers);
+  }
+
+  // Keep validatedSolutions ordered consistently by limitation_items index
+  const limOrder = new Map(limitationItems.map((it, i) => [it.limitation_id, i]));
+  validatedSolutions.sort((a, b) => (limOrder.get(a.limitation_id) ?? 999) - (limOrder.get(b.limitation_id) ?? 999));
+
   const payload = {
     available: true,
     module: key,
@@ -1195,6 +1308,7 @@ export async function generateModuleInsight({
     limitation_items: limitationItems,
     solutions: validatedSolutions,
     rejected_solutions: rejectedSolutions,
+    solutions_recovered_count: recoveredSolutionsCount,
   };
 
   if (userId && canonical.content_sha256) {
