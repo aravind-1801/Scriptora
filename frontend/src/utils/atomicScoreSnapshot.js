@@ -38,10 +38,26 @@ export function getPublishedSnapshot({ ownerId = 'local', scriptId, clientRevisi
 
 export function publishAtomicSnapshot(snapshot) {
   if (!snapshot || snapshot.ready !== true || !snapshot.scriptId || !snapshot.clientRevisionHash) return null;
-  const key = snapshotScopeKey(snapshot.ownerId, snapshot.scriptId, snapshot.clientRevisionHash, snapshot.constraintsKey);
-  publishedSnapshots.set(key, snapshot);
-  emitAtomicSnapshot(snapshot);
-  return snapshot;
+  const frozen = Object.freeze({
+    ...snapshot,
+    scores: Object.freeze({ ...(snapshot.scores || {}) }),
+    continuityDimScores: snapshot.continuityDimScores ? Object.freeze({ ...snapshot.continuityDimScores }) : null,
+  });
+  const key = snapshotScopeKey(frozen.ownerId, frozen.scriptId, frozen.clientRevisionHash, frozen.constraintsKey);
+  publishedSnapshots.set(key, frozen);
+  emitAtomicSnapshot(frozen);
+  return frozen;
+}
+
+export function subscribeAtomicSnapshot(callback) {
+  if (typeof callback !== 'function' || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+    return () => {};
+  }
+  const handler = (ev) => {
+    if (ev?.detail) callback(ev.detail);
+  };
+  window.addEventListener('scriptora:atomic-snapshot', handler);
+  return () => window.removeEventListener('scriptora:atomic-snapshot', handler);
 }
 
 export function clearPublishedSnapshotsForTest() {

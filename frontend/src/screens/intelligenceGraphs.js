@@ -207,7 +207,7 @@ export function renderIntelligenceGraphsScreen(scriptIdParam = null) {
             Comparative 10-axis profile of current-revision scores. Missing AI modules are shown as <strong>—</strong> and are never plotted as zero or bridged across gaps.
           </p>
           ${renderRadarChartSvg(overallAxes, { size: 360, ariaLabel: 'Overall 10-axis screenplay radar graph' })}
-          ${availableOverallCount < 10 ? `<p class="text-[11px] text-amber-700 bg-amber-50/70 border border-amber-200/70 rounded-xl p-2.5">Showing ${availableOverallCount} of 10 categories. Open any unanalysed AI module (Emotion, Theme, Cinema) to populate its saved component scores here.</p>` : ''}
+          ${availableOverallCount < 10 ? `<p class="text-[11px] text-slate-500 bg-slate-50 border border-slate-200/70 rounded-xl p-2.5">Showing ${availableOverallCount} of 10 categories while automatic analysis completes.</p>` : ''}
         </section>
 
         <!-- 10 Individual Vector Radar Graphs -->

@@ -18,7 +18,7 @@ import { getAutoAiModuleStatus, isModuleComplete, startAutoAiModuleAnalysis, get
 import { getProductionCategoryStyle, formatSceneListLabel, formatSceneCountLabel } from '../utils/productionCategoryStyles.js';
 import { attachFormattingChecklistNavigation } from '../utils/formattingChecklistNav.js';
 import { readProductionConstraints, writeProductionConstraints, sanitizePositiveInt, sanitizeBudgetInr, MAX_SHOOT_DAYS, MAX_BUDGET_INR } from '../utils/productionConstraints.js';
-import { assembleAtomicScoreSnapshot, emitAtomicSnapshot } from '../utils/atomicScoreSnapshot.js';
+import { assembleAtomicScoreSnapshot, emitAtomicSnapshot, publishAtomicSnapshot, subscribeAtomicSnapshot } from '../utils/atomicScoreSnapshot.js';
 export { computeImportToolbarState };
 
 function renderQuarterBarsHtml(qBars = [0, 0, 0, 0]) {
@@ -1150,7 +1150,7 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
               <span class="material-symbols-outlined text-blue-600 text-[20px]">linear_scale</span>
               <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Continuity Review</h2>
             </div>
-            <span class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold shrink-0">${contAuditReady ? `${issues.length} Flag${issues.length === 1 ? '' : 's'}` : 'Not evaluated'}</span>
+            <span id="cont-total-flags-badge" class="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-xs font-semibold shrink-0">${contAuditReady ? `${issues.length} Flag${issues.length === 1 ? '' : 's'}` : 'Not evaluated'}</span>
           </div>
           <div class="grid grid-cols-2 gap-2 text-xs">
             ${categories.map(cat => {
@@ -1161,7 +1161,7 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
                 <div class="p-3 rounded-xl bg-slate-50 border border-slate-100 flex flex-col gap-1">
                   <div class="flex items-center justify-between">
                     <span class="inline-flex items-center gap-1 font-semibold text-slate-800"><span class="material-symbols-outlined text-[15px] text-blue-600">${cat.icon}</span>${cat.label}</span>
-                    <span class="text-[11px] font-bold ${badgeColor}">${badgeText}</span>
+                    <span data-cont-dim-badge="${cat.key}" class="text-[11px] font-bold ${badgeColor}">${badgeText}</span>
                   </div>
                   <span class="text-[10px] text-slate-500">${cat.desc}</span>
                 </div>
@@ -1513,9 +1513,13 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
     production: 'production'
   };
   const hasContent = (analysis?.summary?.wordCount || 0) > 0;
-  const rawScore = type === 'scene'
+  // Atomic publication gate: initial score header reads ONLY from the complete snapshot!
+  const initSnap = hasContent
+    ? assembleAtomicScoreSnapshot({ ownerId: getActiveOwnerScope(store), scriptId, clientRevisionHash: analysis?.contentSha256 || 'default', analysis })
+    : { ready: false, scores: null };
+  const rawScore = (type === 'scene' || !initSnap.ready)
     ? null
-    : (scoreKeyMap[type] ? analysis?.scores?.[scoreKeyMap[type]] : null);
+    : (scoreKeyMap[type] ? (initSnap.scores?.[scoreKeyMap[type]] ?? null) : null);
   const displayScore = rawScore === null ? '—' : (hasContent ? rawScore : 0);
 
   detail.findings = buildVectorFindings(type, analysis, extraction, currentSceneData, currentCharData, screenplay);
@@ -1898,7 +1902,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
           constraints: lastApplied,
         });
         if (nextSnap.ready) {
-          emitAtomicSnapshot(nextSnap);
+          publishAtomicSnapshot(nextSnap);
           const scoreEl = document.getElementById('analysis-main-score-value');
           const labelEl = document.getElementById('analysis-main-score-label');
           if (scoreEl && typeof nextSnap.scores?.production === 'number') {
@@ -2266,26 +2270,29 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
               token: getAuthTokenSafe(),
             });
             if (!consent.granted) return;
-            // Route Continuity exclusively through the central pipeline coordinator (no direct bypass call!)
+            // Route Continuity through the full central pipeline coordinator (no single-module bypass!)
             await startAutoAiModuleAnalysis({
               store,
               scriptId: expectedScriptId,
               script,
               clientRevisionHash: clientRevHash,
-              modules: ['continuity'],
+              modules: ALL_AI_AUDIT_MODULES,
               token: getAuthTokenSafe(),
             });
             if (store.state.selectedScriptId && store.state.selectedScriptId !== expectedScriptId) return;
             const updatedCont = getAutoAiModuleStatus({ ownerId, scriptId: expectedScriptId, clientRevisionHash: clientRevHash, moduleKey: 'continuity' });
             const res = updatedCont?.status === 'ready' && isModuleComplete('continuity', updatedCont?.result) ? updatedCont.result : null;
-            if (res && typeof res.score === 'number' && Number.isFinite(res.score)) {
-              const sv = document.getElementById('analysis-main-score-value');
-              const sl = document.getElementById('analysis-main-score-label');
-              if (sv) {
-                sv.textContent = String(Math.min(96, Math.round(res.score)));
-                sv.className = 'font-heading font-extrabold text-3xl sm:text-4xl text-blue-600 tracking-tight';
-              }
-              if (sl) sl.textContent = '/ 100';
+            if (res) {
+              const aiList = Array.isArray(res.findings) ? res.findings : [];
+              const totalBadge = document.getElementById('cont-total-flags-badge');
+              if (totalBadge) totalBadge.textContent = `${aiList.length} Flag${aiList.length === 1 ? '' : 's'}`;
+              ['character', 'location', 'time', 'story_action'].forEach(dimKey => {
+                const dimBadge = document.querySelector(`[data-cont-dim-badge="${dimKey}"]`);
+                if (!dimBadge) return;
+                const cnt = aiList.filter(i => (i.category || 'story_action') === dimKey).length;
+                dimBadge.textContent = cnt > 0 ? `${cnt} Flag${cnt === 1 ? '' : 's'}` : 'OK';
+                dimBadge.className = `text-[11px] font-bold ${cnt > 0 ? 'text-amber-700' : 'text-emerald-700'}`;
+              });
             }
             const detOnly = buildVectorFindings('continuity', analysis, extractionNow, currentSceneData, currentCharData, screenplay);
             renderFindingsList(mergeContinuityFindings(detOnly, res));
