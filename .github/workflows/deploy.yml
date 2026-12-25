@@ -64,6 +64,9 @@ jobs:
       - name: Run deep dialogue intelligence tests
         run: node backend/tests/test-dialogue-intelligence-deep.mjs
 
+      - name: Run narrative-aware and evaluation coverage tests
+        run: node backend/tests/test-narrative-aware-and-coverage.mjs
+
       - name: Verify build output
         run: |
           test -f frontend/dist/index.html

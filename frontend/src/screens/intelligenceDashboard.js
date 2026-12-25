@@ -56,6 +56,7 @@ export function renderIntelligenceDashboardScreen() {
   const metrics = analysis?.metrics || {};
   const telemetry = analysis?.telemetry || {};
   const vStatus = analysis?.vectorStatus || {};
+  const evalCov = analysis?.evaluationCoverage || {};
   const ie = metrics.interiorExteriorDistribution || {};
   const dn = metrics.dayNightDistribution || {};
   const hasContent = (summary.wordCount || 0) > 0;
@@ -227,7 +228,11 @@ export function renderIntelligenceDashboardScreen() {
                 : null;
               const isLoadingAi = liveState?.status === 'loading';
               const isErrorAi = liveState?.status === 'error' || liveState?.status === 'consent_required';
-              const effectiveScore = isLoadingAi ? null : m.score;
+              const cov = m.isAiModule ? null : (evalCov[m.rubricKey] || null);
+              const covStatus = cov?.evaluation_status || null;
+              const isPartialCov = covStatus === 'PARTIALLY_EVALUATED' && (cov?.coverage_percentage ?? 100) < 100;
+              const isUnscoredCov = covStatus === 'NOT_EVALUATED' || covStatus === 'INSUFFICIENT_EVIDENCE';
+              const effectiveScore = isLoadingAi ? null : (isUnscoredCov ? null : m.score);
               const isUnsupported = effectiveScore === null;
               const widthPct = isUnsupported ? 0 : Math.min(100, Math.max(0, Number(effectiveScore) || 0));
               const scoreDisplay = isLoadingAi
@@ -237,9 +242,12 @@ export function renderIntelligenceDashboardScreen() {
                     : (isUnsupported ? '—' : effectiveScore));
               return `
                 <a href="/intelligence/analysis/${m.key}?from=/intelligence/dashboard" class="py-2.5 px-1 sm:px-2 sm:-mx-2 rounded-xl flex items-center justify-between gap-2 sm:gap-2.5 hover:bg-slate-50 transition-colors no-underline group cursor-pointer" data-dash-cat-row="${m.key}">
-                  <div class="flex items-center gap-2 w-32 sm:w-40 shrink-0">
+                  <div class="flex items-center gap-2 w-32 sm:w-44 shrink-0">
                     <span class="material-symbols-outlined text-[17px] text-slate-400 group-hover:text-blue-600 transition-colors">${m.icon}</span>
-                    <span class="text-xs sm:text-sm font-medium text-slate-700 group-hover:text-slate-900 transition-colors truncate">${m.name}</span>
+                    <div class="min-w-0 flex flex-col">
+                      <span class="text-xs sm:text-sm font-medium text-slate-700 group-hover:text-slate-900 transition-colors truncate">${m.name}</span>
+                      ${isPartialCov ? `<span class="text-[10px] font-medium text-amber-600 leading-tight">Partial · ${cov.coverage_percentage}%</span>` : (covStatus === 'NOT_EVALUATED' ? '<span class="text-[10px] text-slate-400 leading-tight">Not evaluated</span>' : (covStatus === 'INSUFFICIENT_EVIDENCE' ? '<span class="text-[10px] text-slate-400 leading-tight">Insufficient evidence</span>' : ''))}
+                    </div>
                   </div>
                   <div class="hidden sm:flex shrink-0">${formatVectorBadge(m.status)}</div>
                   <div class="flex-1 h-2 rounded-full bg-slate-100 overflow-hidden">

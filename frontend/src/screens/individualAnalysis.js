@@ -476,11 +476,6 @@ function renderFindingCardHtml(f, idx) {
       .filter(e => Boolean(e.suggestion));
     const showSolutionsBox = solutionEntries.length > 0;
     return `
-      ${f.verificationNotice ? `
-      <div class="rounded-lg px-3 py-2 bg-slate-50 border border-slate-200 text-[11px] text-slate-600 flex items-center gap-1.5" data-verification-notice="true">
-        <span class="material-symbols-outlined text-[14px] text-slate-400 shrink-0">info</span>
-        <span>${escapeHtml(f.verificationNotice)}</span>
-      </div>` : ''}
       <div class="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs flex flex-col gap-3">
         <div class="flex flex-col gap-2">
           <h3 class="text-sm font-bold text-slate-900">Limitations</h3>

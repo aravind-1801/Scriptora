@@ -248,18 +248,18 @@ await test('9. Zero genuine limitations produce empty limitation_items and clean
   });
 });
 
-// 13. Cache schema version bumped to 3.0.0 on both backend and frontend
+// 13. Cache schema version bumped to 4.0.0 on both backend and frontend
 await test('13. Backend and frontend AI cache schema versions bumped to invalidate old diagnostic entries', () => {
-  assert.equal(AI_CACHE_SCHEMA_VERSION, '3.0.0');
-  assert.equal(AI_PROMPT_VERSION, '2.0.0');
+  assert.equal(AI_CACHE_SCHEMA_VERSION, '4.0.0');
+  assert.equal(AI_PROMPT_VERSION, '3.0.0');
   const feCache = fs.readFileSync(path.join(repoRoot, 'frontend/src/utils/aiInsightCache.js'), 'utf8');
-  assert.ok(feCache.includes("CACHE_SCHEMA_VERSION = '3.0.0'"));
+  assert.ok(feCache.includes("CACHE_SCHEMA_VERSION = '4.0.0'"));
   assert.ok(feCache.includes('technical_diagnostics:'));
   assert.ok(feCache.includes('verification_notice:'));
 
   const ia = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');
   assert.ok(ia.includes('No significant limitations identified.'));
-  assert.ok(ia.includes('data-verification-notice="true"'));
+  assert.ok(!ia.includes('data-verification-notice="true"'));
   assert.ok(!ia.includes('this is a technical coverage/verification note rather than a script defect.'));
 });
 

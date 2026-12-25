@@ -1151,12 +1151,73 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
 
   const elapsedMs = Date.now() - startMs;
 
+  // Explicit evaluation coverage per vector (never conflates "Not checked" with a full score)
+  const fmtTotalApplicable = formattingChecks.length;
+  const fmtEvaluated = formattingChecks.filter(c => c.status !== 'Not checked').length;
+  const fmtCovPct = fmtTotalApplicable > 0 ? Math.round((fmtEvaluated / fmtTotalApplicable) * 100) : 0;
+  const fmtEvalStatus = fmtEvaluated === 0
+    ? 'NOT_EVALUATED'
+    : (fmtEvaluated === fmtTotalApplicable ? 'FULLY_EVALUATED' : 'PARTIALLY_EVALUATED');
+
+  const contDims = ['character', 'location', 'time', 'story_action'];
+  const contEvaluated = totalScenes >= 2 ? contDims.length : (totalScenes === 1 ? 2 : 0);
+  const contCovPct = Math.round((contEvaluated / contDims.length) * 100);
+  const contEvalStatus = totalScenes === 0
+    ? 'NOT_EVALUATED'
+    : (totalScenes < 2 ? 'INSUFFICIENT_EVIDENCE' : 'FULLY_EVALUATED');
+
+  const prodExtractionDone = productionExtraction !== null && productionExtraction !== undefined;
+  const prodEvaluated = totalScenes === 0 ? 0 : (prodExtractionDone ? 2 : 1);
+  const prodTotal = 2; // 1) heading/location clarity, 2) full production element extraction
+  const prodCovPct = totalScenes === 0 ? 0 : Math.round((prodEvaluated / prodTotal) * 100);
+  const prodEvalStatus = totalScenes === 0
+    ? 'NOT_EVALUATED'
+    : (prodExtractionDone ? 'FULLY_EVALUATED' : 'PARTIALLY_EVALUATED');
+
+  const makeCov = (status, evaluated, total, score) => ({
+    evaluation_status: status,
+    coverage_percentage: total > 0 ? Math.round((evaluated / total) * 100) : 0,
+    evaluated_components: evaluated,
+    total_applicable_components: total,
+    score: (status === 'NOT_EVALUATED' || status === 'INSUFFICIENT_EVIDENCE') ? null : score,
+  });
+
+  const evaluationCoverage = {
+    formatting: {
+      evaluation_status: fmtEvalStatus,
+      coverage_percentage: fmtCovPct,
+      evaluated_components: fmtEvaluated,
+      total_applicable_components: fmtTotalApplicable,
+      score: fmtEvalStatus === 'NOT_EVALUATED' ? null : formattingScore,
+    },
+    continuity: {
+      evaluation_status: contEvalStatus,
+      coverage_percentage: contCovPct,
+      evaluated_components: contEvaluated,
+      total_applicable_components: contDims.length,
+      score: contEvalStatus === 'NOT_EVALUATED' || contEvalStatus === 'INSUFFICIENT_EVIDENCE' ? null : continuityIndicatorScore,
+    },
+    production: {
+      evaluation_status: prodEvalStatus,
+      coverage_percentage: prodCovPct,
+      evaluated_components: prodEvaluated,
+      total_applicable_components: prodTotal,
+      score: prodEvalStatus === 'NOT_EVALUATED' ? null : productionReadinessScore,
+      extraction_completed: prodExtractionDone,
+    },
+    pacing: makeCov(hasMinScenesForPacing ? 'FULLY_EVALUATED' : 'INSUFFICIENT_EVIDENCE', hasMinScenesForPacing ? 3 : 0, 3, pacingTelemetryScore),
+    dialogue: makeCov(hasDialogueEvidence ? 'FULLY_EVALUATED' : 'INSUFFICIENT_EVIDENCE', hasDialogueEvidence ? 3 : 0, 3, dialogueTelemetryScore),
+    characterArc: makeCov(characterDistributionScore !== null ? 'PARTIALLY_EVALUATED' : 'INSUFFICIENT_EVIDENCE', characterDistributionScore !== null ? 1 : 0, 2, characterDistributionScore),
+    storyStructure: makeCov(structureBalanceScore !== null ? 'PARTIALLY_EVALUATED' : 'INSUFFICIENT_EVIDENCE', structureBalanceScore !== null ? 1 : 0, 2, structureBalanceScore),
+  };
+
   return {
-    analysisVersion: 'phase5.2-deterministic-1.0.0',
+    analysisVersion: 'phase5.2-deterministic-2.0.0',
     evidenceModel: 'deterministic_telemetry_only',
     contentSha256,
     analyzedAt: new Date().toISOString(),
     runtimeMs: elapsedMs,
+    evaluationCoverage,
     script: {
       id: script?.id || screenplay?.id || null,
       title: screenplay?.title || script?.title || 'Untitled Screenplay',
@@ -1293,6 +1354,7 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     },
     dialogueIssues,
     radarProfiles,
+    evaluationCoverage,
     continuity: {
       issuesCount: continuityIssues.length,
       warningsCount: continuityIssues.filter(i => i.severity === 'WARNING').length,
