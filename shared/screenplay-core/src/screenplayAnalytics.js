@@ -20,7 +20,8 @@ import {
 } from './screenplayParser.js';
 import { computeAdvancedIntelligence } from './advancedIntelligence.js';
 import { cleanCharacterCue as sharedCleanCharacterCue, isValidCharacterCue, normalizeCanonicalSpeakerId } from './characterCueUtils.js';
-export { isValidCharacterCue };
+import { computeProductionScore } from './productionScoring.js';
+export { isValidCharacterCue, computeProductionScore };
 
 export const SUPPORTED_PRODUCTION_CATEGORIES = Object.freeze([
   'Cast',
@@ -932,94 +933,32 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
   const prodExtractionPartial = prodStatusCode === 'PARTIAL';
   const prodCatCovComp = buildProductionCategoryCoverageComp(productionExtraction);
 
-  // Do NOT compute a Production readiness score before extraction completes AND BOTH user inputs are provided!
   const prodConstraints = productionExtraction?.constraints || null;
-  const userShootDays = (prodConstraints?.shootDays !== null && prodConstraints?.shootDays !== undefined && Number.isSafeInteger(Number(prodConstraints.shootDays)) && Number(prodConstraints.shootDays) > 0)
-    ? Number(prodConstraints.shootDays)
-    : null;
-  const userBudgetInr = (prodConstraints?.budgetInr !== null && prodConstraints?.budgetInr !== undefined && Number.isSafeInteger(Number(prodConstraints.budgetInr)) && Number(prodConstraints.budgetInr) >= 0)
-    ? Number(prodConstraints.budgetInr)
-    : null;
-  const hasBothProdInputs = userShootDays !== null && userBudgetInr !== null;
   const prodItemsCount = Array.isArray(prodItemsArr) ? prodItemsArr.length : 0;
   const prodUnconfirmedCount = Array.isArray(prodItemsArr)
     ? prodItemsArr.filter(it => String(it?.status || 'Needs Review').toLowerCase().includes('review')).length
     : 0;
-  const prodReviewPenalty = prodItemsCount > 0 ? Math.round((prodUnconfirmedCount / prodItemsCount) * 14) : 0;
+  const prodDeletedCount = Number.isFinite(Number(productionExtraction?.deletedCount))
+    ? Math.max(0, Number(productionExtraction.deletedCount))
+    : 0;
 
-  // Format-aware planning budget profiles (Short Film supports ₹0–₹5,000, Pilot mid-scale, Feature lakh-level)
-  const rawFormat = String(context?.format || script?.format || 'Feature').toLowerCase();
-  const budgetProfile = rawFormat.includes('short')
-    ? { key: 'short', label: 'Short Film', locBase: 1000, highCostUnit: 1500, itemUnit: 200, minFloor: 0 }
-    : (rawFormat.includes('pilot') || rawFormat.includes('tv')
-        ? { key: 'pilot', label: 'TV Pilot', locBase: 25000, highCostUnit: 40000, itemUnit: 2500, minFloor: 15000 }
-        : { key: 'feature', label: 'Feature Film', locBase: 50000, highCostUnit: 75000, itemUnit: 5000, minFloor: 100000 });
-
-  let productionFeasibility = null;
-  if (totalScenes > 0 && prodExtractionCompleted && hasBothProdInputs) {
-    const byCat = productionExtraction?.byCategory || {};
-    const uniqueLocsCount = Math.max(1, Number(byCat.Locations || locationCounts.size || 1));
-    const highCostCount = (byCat.Vehicles || 0) + (byCat['Practical FX'] || 0) + (byCat.Animals || 0);
-    const scenesPerDay = totalScenes / userShootDays;
-    const locsPerDay = uniqueLocsCount / userShootDays;
-    let scheduleAdj = 0;
-    if (scenesPerDay > 8) scheduleAdj -= 18;
-    else if (scenesPerDay > 5) scheduleAdj -= 10;
-    else if (scenesPerDay > 3) scheduleAdj -= 4;
-    if (locsPerDay > 3) scheduleAdj -= 14;
-    else if (locsPerDay > 2) scheduleAdj -= 8;
-
-    const estBaseline = Math.max(
-      budgetProfile.minFloor,
-      (uniqueLocsCount * budgetProfile.locBase) + (highCostCount * budgetProfile.highCostUnit) + (prodItemsCount * budgetProfile.itemUnit)
-    );
-    const budgetRatio = estBaseline > 0 ? userBudgetInr / estBaseline : 1;
-    let budgetAdj = 0;
-    if (budgetRatio >= 1.0) {
-      budgetAdj = 0;
-    } else if (budgetRatio >= 0.7) {
-      budgetAdj = -4;
-    } else if (budgetRatio >= 0.4) {
-      budgetAdj = -10;
-    } else if (budgetRatio >= 0.15) {
-      budgetAdj = -16;
-    } else {
-      budgetAdj = -22;
-    }
-    // High-complexity & active element load adjustment (reflects deleting/restoring elements immediately)
-    const highCostPenalty = Math.min(12, highCostCount * 3);
-    const elementLoadPenalty = Math.min(8, Math.max(0, Math.floor((prodItemsCount - 8) / 4)));
-
-    productionFeasibility = {
-      formatProfile: budgetProfile.key,
-      formatLabel: budgetProfile.label,
-      shootDays: userShootDays,
-      budgetInr: userBudgetInr,
-      uniqueLocations: uniqueLocsCount,
-      scenesPerDay: Number(scenesPerDay.toFixed(1)),
-      locationsPerDay: Number(locsPerDay.toFixed(1)),
-      unconfirmedItemsCount: prodUnconfirmedCount,
-      totalExtractedItems: prodItemsCount,
-      estimatedBaseline: estBaseline,
-      budgetRatio: Number(budgetRatio.toFixed(2)),
-      scheduleAdjustment: scheduleAdj,
-      budgetAdjustment: budgetAdj,
-      highCostPenalty,
-      elementLoadPenalty,
-      reviewPenalty: prodReviewPenalty,
-      constraintsApplied: true,
-    };
-  }
-  const productionReadinessScore = (totalScenes > 0 && prodExtractionCompleted && hasBothProdInputs)
-    ? Math.max(0, Math.min(96, Math.round(
-        (headingCoverage * 48 + locClarityRatio * 48)
-        + (productionFeasibility?.scheduleAdjustment || 0)
-        + (productionFeasibility?.budgetAdjustment || 0)
-        - (productionFeasibility?.highCostPenalty || 0)
-        - (productionFeasibility?.elementLoadPenalty || 0)
-        - (productionFeasibility?.reviewPenalty || 0)
-      )))
-    : null;
+  const productionFeasibility = computeProductionScore({
+    totalScenes,
+    headingCoverage,
+    locationClarityRatio: locClarityRatio,
+    extractionCompleted: prodExtractionCompleted,
+    availableShootDays: prodConstraints?.shootDays ?? null,
+    estimatedRequiredDays: prodConstraints?.estimatedRequiredDays ?? productionExtraction?.estimatedRequiredDays ?? null,
+    requiredDaysSource: prodConstraints?.requiredDaysSource ?? productionExtraction?.requiredDaysSource ?? null,
+    availableBudgetInr: prodConstraints?.budgetInr ?? null,
+    estimatedTotalCostInr: prodConstraints?.estimatedTotalCostInr ?? productionExtraction?.estimatedTotalCostInr ?? null,
+    estimatedCostSource: prodConstraints?.estimatedCostSource ?? productionExtraction?.estimatedCostSource ?? null,
+    activeElementCount: prodItemsCount,
+    unconfirmedElementCount: prodUnconfirmedCount,
+    deletedElementCount: prodDeletedCount,
+    applyGlobalCap: true,
+  });
+  const productionReadinessScore = productionFeasibility.score;
 
   // 6. Character Distribution index (0-96): measures presence spread across positional quarters
   //    & dialogue share balance (calibrated ceiling 96, never 100)
@@ -1107,10 +1046,12 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     },
     production: {
       evaluated: productionReadinessScore !== null,
-      method: 'Measures heading prefix clarity and identifiable locations for breakdown readiness — not scene count.',
-      evidence: `${standardHeadings}/${totalScenes} standard INT./EXT. headings; ${Math.round(locClarityRatio * 100)}% with clear location names.`,
-      limitations: 'Does not verify budget, casting, or scheduling feasibility.',
-      improve: 'Ensure each scene heading includes a clear INT./EXT. prefix and location.'
+      method: 'Weighted average across assessed dimensions only: Breakdown Readiness (40%), Schedule Feasibility (30%), Budget Feasibility (30%). No element-count, category-cost, or review-status penalties.',
+      evidence: `${productionFeasibility.coverageLabel}. ${standardHeadings}/${totalScenes} standard INT./EXT. headings; ${Math.round(locClarityRatio * 100)}% identifiable locations.`,
+      limitations: productionFeasibility.assessedDimensionsCount < 3
+        ? 'Unassessed planning dimensions are excluded rather than treated as 0 or 100.'
+        : 'Schedule and budget feasibility rely on explicit planning estimates or recorded schedule/cost totals.',
+      improve: 'Enter estimated required shoot days and estimated total cost (₹) to assess all 3 dimensions.'
     },
     characterArc: {
       evaluated: characterDistributionScore !== null,

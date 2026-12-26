@@ -34,26 +34,40 @@ export function sanitizeBudgetInr(raw, maxVal = MAX_BUDGET_INR) {
 }
 
 export function readProductionConstraints({ ownerId = 'local', scriptId, revisionHash = 'default' }) {
-  if (!scriptId) return { shootDays: null, budgetInr: null };
+  const empty = { shootDays: null, budgetInr: null, estimatedRequiredDays: null, estimatedTotalCostInr: null };
+  if (!scriptId) return empty;
   try {
-    if (typeof localStorage === 'undefined') return { shootDays: null, budgetInr: null };
+    if (typeof localStorage === 'undefined') return empty;
     const raw = localStorage.getItem(keyFor(ownerId, scriptId, revisionHash));
-    if (!raw) return { shootDays: null, budgetInr: null };
+    if (!raw) return empty;
     const parsed = JSON.parse(raw);
     return {
       shootDays: sanitizePositiveInt(parsed?.shootDays, MAX_SHOOT_DAYS),
       budgetInr: sanitizeBudgetInr(parsed?.budgetInr, MAX_BUDGET_INR),
+      estimatedRequiredDays: sanitizePositiveInt(parsed?.estimatedRequiredDays, MAX_SHOOT_DAYS),
+      estimatedTotalCostInr: sanitizeBudgetInr(parsed?.estimatedTotalCostInr, MAX_BUDGET_INR),
     };
   } catch (_) {
-    return { shootDays: null, budgetInr: null };
+    return empty;
   }
 }
 
-export function writeProductionConstraints({ ownerId = 'local', scriptId, revisionHash = 'default', shootDays, budgetInr }) {
-  if (!scriptId) return { shootDays: null, budgetInr: null };
+export function writeProductionConstraints({
+  ownerId = 'local',
+  scriptId,
+  revisionHash = 'default',
+  shootDays,
+  budgetInr,
+  estimatedRequiredDays = null,
+  estimatedTotalCostInr = null,
+}) {
+  const empty = { shootDays: null, budgetInr: null, estimatedRequiredDays: null, estimatedTotalCostInr: null };
+  if (!scriptId) return empty;
   const clean = {
     shootDays: sanitizePositiveInt(shootDays, MAX_SHOOT_DAYS),
     budgetInr: sanitizeBudgetInr(budgetInr, MAX_BUDGET_INR),
+    estimatedRequiredDays: sanitizePositiveInt(estimatedRequiredDays, MAX_SHOOT_DAYS),
+    estimatedTotalCostInr: sanitizeBudgetInr(estimatedTotalCostInr, MAX_BUDGET_INR),
   };
   try {
     if (typeof localStorage !== 'undefined') {

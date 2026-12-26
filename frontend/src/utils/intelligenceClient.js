@@ -47,8 +47,10 @@ export function resolveAnalysisSync(script, screenplay = null, constraintsOverri
       : readProductionConstraints({ ownerId, scriptId, revisionHash: revHash });
     try {
       const rawExt = extractProductionBreakdownDeterministic(sp, scriptId);
-      let items = Array.isArray(rawExt?.items) ? rawExt.items : [];
-      // Filter out soft-deleted extracted evidence IDs so Production score & feasibility reflect active elements
+      const rawItems = Array.isArray(rawExt?.items) ? rawExt.items : [];
+      let items = rawItems;
+      let deletedCount = 0;
+      // Filter out soft-deleted extracted evidence IDs so counts & metadata reflect active elements
       try {
         if (typeof localStorage !== 'undefined' && scriptId) {
           const delKey = `scriptora_prod_deleted_v1:${ownerId}:${scriptId}:${revHash}`;
@@ -56,7 +58,8 @@ export function resolveAnalysisSync(script, screenplay = null, constraintsOverri
           if (rawDel) {
             const delSet = new Set(JSON.parse(rawDel));
             if (delSet.size > 0) {
-              items = items.filter(it => !delSet.has(it.id));
+              items = rawItems.filter(it => !delSet.has(it.id));
+              deletedCount = rawItems.length - items.length;
             }
           }
         }
@@ -73,6 +76,7 @@ export function resolveAnalysisSync(script, screenplay = null, constraintsOverri
         items,
         totalExtracted: items.length,
         byCategory,
+        deletedCount,
         constraints,
       };
     } catch (_) {

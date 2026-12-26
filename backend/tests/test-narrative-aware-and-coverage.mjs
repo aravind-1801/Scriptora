@@ -169,11 +169,14 @@ await test('3. Deterministic coverage achieves 100% via intelligenceService (no 
     assert.equal(out.evaluationCoverage.continuity.dimension_records.story_action.method, 'ai_continuity_audit_required');
     assert.equal(out.scores.continuity, null, 'Partial 3/4 deterministic continuity MUST return null (never 100 while story_action is NOT_EVALUATED)');
 
-    // Production: intelligenceService passes completed extraction -> 100% coverage; score remains null until BOTH Shoot Days & Budget are provided
+    // Production: intelligenceService passes completed extraction -> Breakdown Readiness assessed; Schedule/Budget remain NOT_ASSESSED until estimates exist
     assert.equal(out.evaluationCoverage.production.evaluation_status, 'FULLY_EVALUATED');
     assert.equal(out.evaluationCoverage.production.coverage_percentage, 100);
     assert.equal(out.evaluationCoverage.production.extraction_completed, true);
-    assert.equal(out.scores.production, null, 'Production score MUST remain null until BOTH Shoot Days and Budget are entered');
+    assert.equal(out.productionFeasibility.dimensions.breakdown.status, 'ASSESSED');
+    assert.equal(out.productionFeasibility.dimensions.schedule.status, 'NOT_ASSESSED');
+    assert.equal(out.productionFeasibility.dimensions.budget.status, 'NOT_ASSESSED');
+    assert.equal(out.productionFeasibility.coverageLabel, 'Breakdown readiness only');
 
     // Dialogue with real findings MUST deduct from score (never blindly award 100)
     const longDlgSp = {
@@ -190,20 +193,21 @@ await test('3. Deterministic coverage achieves 100% via intelligenceService (no 
     assert.ok(longDlgOut.dialogueIssues.length >= 1, 'Expected real dialogue issue on 37-word speech');
     assert.ok(longDlgOut.scores.dialogue < 100, `Dialogue with genuine findings must score < 100, got ${longDlgOut.scores.dialogue}`);
 
-    // Production constraints (Shoot Days + INR Budget) — Short Film allows ₹0–₹5,000; Feature uses lakh-level profile
+    // Production constraints — explicit estimates drive Schedule & Budget Fit without invented baselines
     const oneInputOnly = analyzeScreenplayDeterministic(longDlgSp, {
       productionExtraction: {
         status: 'completed', items: [], byCategory: {},
         constraints: { shootDays: 3, budgetInr: null },
       },
     });
-    assert.equal(oneInputOnly.scores.production, null, 'Only Shoot Days entered must keep Production score null');
+    assert.equal(oneInputOnly.productionFeasibility.dimensions.schedule.status, 'NOT_ASSESSED', 'Missing estimatedRequiredDays keeps Schedule NOT_ASSESSED');
+    assert.equal(oneInputOnly.productionFeasibility.dimensions.budget.status, 'NOT_ASSESSED', 'Missing estimatedTotalCostInr keeps Budget NOT_ASSESSED');
 
     const shortZeroBudget = analyzeScreenplayDeterministic(longDlgSp, {
       context: { format: 'Short' },
       productionExtraction: {
         status: 'completed', items: [], byCategory: {},
-        constraints: { shootDays: 2, budgetInr: 0 },
+        constraints: { shootDays: 2, budgetInr: 0, estimatedRequiredDays: 2, estimatedTotalCostInr: 0 },
       },
     });
     assert.ok(typeof shortZeroBudget.scores.production === 'number' && shortZeroBudget.scores.production < 100, 'Short Film ₹0 budget must be accepted cleanly and score < 100');
@@ -213,7 +217,7 @@ await test('3. Deterministic coverage achieves 100% via intelligenceService (no 
         status: 'completed',
         items: [{ id: 'p1', category: 'Vehicles', name: 'Car', status: 'Confirmed' }],
         byCategory: { Vehicles: 1 },
-        constraints: { shootDays: 1, budgetInr: 10000 },
+        constraints: { shootDays: 1, budgetInr: 10000, estimatedRequiredDays: 4, estimatedTotalCostInr: 100000 },
       },
     });
     const comfortProd = analyzeScreenplayDeterministic(longDlgSp, {
@@ -221,7 +225,7 @@ await test('3. Deterministic coverage achieves 100% via intelligenceService (no 
         status: 'completed',
         items: [{ id: 'p1', category: 'Vehicles', name: 'Car', status: 'Confirmed' }],
         byCategory: { Vehicles: 1 },
-        constraints: { shootDays: 10, budgetInr: 500000 },
+        constraints: { shootDays: 10, budgetInr: 500000, estimatedRequiredDays: 4, estimatedTotalCostInr: 100000 },
       },
     });
     assert.ok(tightProd.scores.production < comfortProd.scores.production, `Tight constraints (${tightProd.scores.production}) must score below comfortable constraints (${comfortProd.scores.production})`);

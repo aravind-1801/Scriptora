@@ -385,6 +385,16 @@ export async function handleProductionRoutes({ req, res, url, pathname, method }
     const body = await readBody(req);
     try {
       const saved = productionService.saveProductionConstraints(scriptId, body, { userId: user.id });
+      try {
+        const intelMod = await import('../services/intelligenceService.js');
+        const authoritative = intelMod.analyzeIntelligence(scriptId, { force: true });
+        if (authoritative?.productionFeasibility) {
+          saved.productionAnalysis = {
+            score: authoritative.scores?.production ?? null,
+            feasibility: authoritative.productionFeasibility,
+          };
+        }
+      } catch (_) {}
       sendJson(res, 200, saved);
     } catch (err) {
       sendJson(res, err.status || 400, { error: err.message, current: err.current || null });

@@ -994,6 +994,7 @@ export async function restoreProductionRecycleBinItem(scriptId, binId, { restore
     sourceVersion: "Draft 1.0"
   });
   await persistScriptState(scriptId, { throwOnError: true });
+  if (entry.moduleType === 'extracted_evidence') notifyIntelligenceCacheInvalidated(scriptId);
   return {
     success: true,
     moduleType: entry.moduleType,
@@ -1083,6 +1084,7 @@ export async function restoreAllProductionRecycleBin({ user = null, scriptId = n
   db.productionRecycleBin = remaining;
   for (const sid of touchedScripts) {
     await persistScriptState(sid, { throwOnError: true });
+    if (moduleType === 'extracted_evidence') notifyIntelligenceCacheInvalidated(sid);
   }
   return { success: true, moduleType, restoredCount, restoredParents, failures };
 }
@@ -1118,6 +1120,7 @@ export async function bulkDeleteProductionRecycleBinItems(items = [], { user = n
 
   for (const sid of touchedScripts) {
     await persistScriptState(sid, { throwOnError: true });
+    notifyIntelligenceCacheInvalidated(sid);
   }
   return { success: true, deletedCount: deletedIds.length, deletedIds, deniedIds };
 }
@@ -1142,6 +1145,7 @@ export async function permanentlyDeleteProductionRecycleBinItem(scriptId, binId,
     sourceVersion: "Draft 1.0"
   });
   await persistScriptState(scriptId, { throwOnError: true });
+  if (entry.moduleType === 'extracted_evidence') notifyIntelligenceCacheInvalidated(scriptId);
   return { success: true, removedId: binId, moduleType: removed.moduleType };
 }
 
@@ -1286,18 +1290,46 @@ export function autoExtractProductionBreakdown(scriptId, { apply = false, screen
 const MAX_SHOOT_DAYS = 3650;
 const MAX_BUDGET_INR = 100000000000;
 
+function parseOptionalPositiveInt(raw, maxVal = MAX_SHOOT_DAYS) {
+  if (raw === null || raw === undefined || String(raw).trim() === '') return { present: false, valid: true, value: null };
+  const str = String(raw).trim();
+  const num = Number(str);
+  if (!Number.isSafeInteger(num) || num <= 0 || num > maxVal) return { present: true, valid: false, value: null };
+  return { present: true, valid: true, value: num };
+}
+
+function parseOptionalNonNegativeInt(raw, maxVal = MAX_BUDGET_INR) {
+  if (raw === null || raw === undefined || String(raw).trim() === '') return { present: false, valid: true, value: null };
+  const str = String(raw).trim();
+  const num = Number(str);
+  if (!Number.isSafeInteger(num) || num < 0 || num > maxVal) return { present: true, valid: false, value: null };
+  return { present: true, valid: true, value: num };
+}
+
 function sanitizeConstraints(raw = {}) {
-  const rawDays = raw?.shootDays;
-  const rawBudget = raw?.budgetInr;
-  const days = (rawDays !== null && rawDays !== undefined && String(rawDays).trim() !== '')
-    ? Number.parseInt(String(rawDays).replace(/[^0-9]/g, ''), 10)
-    : null;
-  const budget = (rawBudget !== null && rawBudget !== undefined && String(rawBudget).trim() !== '')
-    ? Number.parseInt(String(rawBudget).replace(/[^0-9]/g, ''), 10)
-    : null;
-  const validDays = (days !== null && Number.isSafeInteger(days) && days > 0 && days <= MAX_SHOOT_DAYS) ? days : null;
-  const validBudget = (budget !== null && Number.isSafeInteger(budget) && budget >= 0 && budget <= MAX_BUDGET_INR) ? budget : null;
-  return { shootDays: validDays, budgetInr: validBudget };
+  const days = parseOptionalPositiveInt(raw?.shootDays, MAX_SHOOT_DAYS);
+  const budget = parseOptionalNonNegativeInt(raw?.budgetInr, MAX_BUDGET_INR);
+  const reqDays = parseOptionalPositiveInt(raw?.estimatedRequiredDays, MAX_SHOOT_DAYS);
+  const estCost = parseOptionalNonNegativeInt(raw?.estimatedTotalCostInr, MAX_BUDGET_INR);
+  return {
+    shootDays: days.valid ? days.value : null,
+    budgetInr: budget.valid ? budget.value : null,
+    estimatedRequiredDays: reqDays.valid ? reqDays.value : null,
+    estimatedTotalCostInr: estCost.valid ? estCost.value : null,
+    invalidEstimatedRequiredDays: reqDays.present && !reqDays.valid,
+    invalidEstimatedTotalCostInr: estCost.present && !estCost.valid,
+  };
+}
+
+function notifyIntelligenceCacheInvalidated(scriptId) {
+  if (!scriptId) return;
+  import('./intelligenceService.js')
+    .then(mod => {
+      if (typeof mod?.invalidateIntelligenceCache === 'function') {
+        mod.invalidateIntelligenceCache(scriptId);
+      }
+    })
+    .catch(() => {});
 }
 
 export function getProductionConstraints(scriptId, revisionHash = null) {
@@ -1320,9 +1352,22 @@ export function saveProductionConstraints(scriptId, payload = {}, { userId = nul
   const script = db.scripts.find(s => s.id === scriptId);
   if (!script) throw Object.assign(new Error('Screenplay not found.'), { status: 404 });
   const revKey = String(payload?.revisionHash || 'latest').trim() || 'latest';
-  const { shootDays, budgetInr } = sanitizeConstraints(payload);
+  const {
+    shootDays,
+    budgetInr,
+    estimatedRequiredDays,
+    estimatedTotalCostInr,
+    invalidEstimatedRequiredDays,
+    invalidEstimatedTotalCostInr,
+  } = sanitizeConstraints(payload);
   if (shootDays === null || budgetInr === null) {
     throw Object.assign(new Error('Valid Shoot Days (positive integer) and Budget (₹0 or higher) are required.'), { status: 400 });
+  }
+  if (invalidEstimatedRequiredDays) {
+    throw Object.assign(new Error('Estimated Required Shoot Days must be a positive whole number.'), { status: 400 });
+  }
+  if (invalidEstimatedTotalCostInr) {
+    throw Object.assign(new Error('Estimated Total Production Cost must be ₹0 or higher.'), { status: 400 });
   }
   if (!script.productionConstraintsByRevision || typeof script.productionConstraintsByRevision !== 'object') {
     script.productionConstraintsByRevision = {};
@@ -1331,8 +1376,15 @@ export function saveProductionConstraints(scriptId, payload = {}, { userId = nul
   if (payload?.expectedUpdatedAt && existing?.updatedAt && existing.updatedAt !== payload.expectedUpdatedAt) {
     throw Object.assign(new Error('Production constraints were updated in another session. Please refresh.'), { status: 409, current: existing });
   }
+  const hasReqDaysField = Object.prototype.hasOwnProperty.call(payload || {}, 'estimatedRequiredDays');
+  const hasEstCostField = Object.prototype.hasOwnProperty.call(payload || {}, 'estimatedTotalCostInr');
+  const nextReqDays = hasReqDaysField ? estimatedRequiredDays : (existing?.estimatedRequiredDays ?? null);
+  const nextEstCost = hasEstCostField ? estimatedTotalCostInr : (existing?.estimatedTotalCostInr ?? null);
+
   const nowIso = new Date().toISOString();
-  const fingerprint = `${shootDays}:${budgetInr}`;
+  const fingerprint = (nextReqDays !== null || nextEstCost !== null)
+    ? `${shootDays}:${budgetInr}:${nextReqDays ?? ''}:${nextEstCost ?? ''}`
+    : `${shootDays}:${budgetInr}`;
   const isApplied = Boolean(payload?.markApplied);
   const record = {
     scriptId,
@@ -1340,6 +1392,8 @@ export function saveProductionConstraints(scriptId, payload = {}, { userId = nul
     revisionHash: revKey,
     shootDays,
     budgetInr,
+    estimatedRequiredDays: nextReqDays,
+    estimatedTotalCostInr: nextEstCost,
     constraintsFingerprint: fingerprint,
     lastAppliedFingerprint: isApplied ? fingerprint : (existing?.lastAppliedFingerprint || null),
     appliedAt: isApplied ? nowIso : (existing?.appliedAt || null),
@@ -1348,6 +1402,7 @@ export function saveProductionConstraints(scriptId, payload = {}, { userId = nul
     updatedAt: nowIso,
   };
   script.productionConstraintsByRevision[revKey] = record;
+  notifyIntelligenceCacheInvalidated(scriptId);
   persistScriptState(scriptId);
   return { configured: true, revisionHash: revKey, constraints: { ...record } };
 }
@@ -1419,6 +1474,7 @@ export function deleteProductionEvidence(scriptId, evidenceIds = [], { revisionH
   }
 
   if (deletedIds.length > 0) {
+    notifyIntelligenceCacheInvalidated(scriptId);
     persistScriptState(scriptId);
   }
   return {

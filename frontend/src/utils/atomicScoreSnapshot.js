@@ -95,7 +95,9 @@ export function computeContinuityScore96(findings = []) {
 export function buildConstraintsKey(constraints) {
   const d = constraints?.shootDays;
   const b = constraints?.budgetInr;
-  return `${d !== null && d !== undefined ? d : 'none'}:${b !== null && b !== undefined ? b : 'none'}`;
+  const rd = constraints?.estimatedRequiredDays;
+  const ec = constraints?.estimatedTotalCostInr;
+  return `${d !== null && d !== undefined ? d : 'none'}:${b !== null && b !== undefined ? b : 'none'}:${rd !== null && rd !== undefined ? rd : 'none'}:${ec !== null && ec !== undefined ? ec : 'none'}`;
 }
 
 export function assembleAtomicScoreSnapshot({
@@ -138,16 +140,8 @@ export function assembleAtomicScoreSnapshot({
 
   const detScores = analysis.scores || {};
   const resolvedConstraints = constraints || readProductionConstraints({ ownerId, scriptId, revisionHash: clientRevisionHash });
-  const hasBothProdInputs = (
-    resolvedConstraints?.shootDays !== null && resolvedConstraints?.shootDays !== undefined &&
-    resolvedConstraints?.budgetInr !== null && resolvedConstraints?.budgetInr !== undefined
-  );
-
-  // If user configured both Production inputs, Production calculation MUST succeed (never silently fall back to 9/9!)
-  const prodScore = hasBothProdInputs ? clampQualityScore(detScores.production) : null;
-  if (hasBothProdInputs && prodScore === null) {
-    return { ready: false, reason: 'incomplete_production', scores: null, overall: null, applicableCount: 0, totalMetrics: 10 };
-  }
+  const hasProdScore = typeof detScores.production === 'number' && Number.isFinite(detScores.production);
+  const prodScore = hasProdScore ? clampQualityScore(detScores.production) : null;
 
   const scores = {
     pacing: clampQualityScore(detScores.pacing),
@@ -173,7 +167,7 @@ export function assembleAtomicScoreSnapshot({
     return { ready: false, reason: 'incomplete_deterministic_metrics', scores: null, overall: null, applicableCount: 0, totalMetrics: 10 };
   }
 
-  const useTen = hasBothProdInputs && typeof scores.production === 'number' && Number.isFinite(scores.production);
+  const useTen = typeof scores.production === 'number' && Number.isFinite(scores.production);
   const included = useTen ? [...coreNine, scores.production] : coreNine;
   const overall = clampQualityScore(included.reduce((a, b) => a + b, 0) / included.length);
 

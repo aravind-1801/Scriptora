@@ -152,7 +152,7 @@ await test('5. awaitActiveLegacyMigration joins in-flight migration & Production
   assert.ok(ia.includes('api.fetchProductionConstraints(scriptId, revHashProd)'), 'Must call fetchProductionConstraints with exact scriptId + revHash');
   assert.ok(ia.includes('api.fetchDeletedProductionEvidence(scriptId, revHashProd)'), 'Must call fetchDeletedProductionEvidence with exact scriptId + revHash');
   assert.ok(ia.includes('!daysDirty && daysInput') && ia.includes('!budgetDirty && budgetInput'), 'Must never overwrite dirty user edits');
-  assert.ok(ia.includes("c.status === 'APPLIED' && c.lastAppliedFingerprint === expectedFp"), 'Must strictly distinguish SAVED from APPLIED');
+  assert.ok(ia.includes('recalculateProductionLive()'), 'Hydration must trigger live recalculation');
   assert.ok(ia.includes('localStorage.setItem(delKey, JSON.stringify(serverDeletedIds))'), 'Must replace local deletion cache with authoritative server IDs');
   assert.ok(ia.includes('window.__scriptoraProdMountToken'), 'Must guard against stale mount/script/account responses');
 });
@@ -168,11 +168,12 @@ await test('6. Production Analyze Again scope fix, dynamic suggestions, checkbox
   assert.ok(attachBody.includes('const currentSceneData = getSceneDetails('), 'currentSceneData must be declared inside attachIndividualAnalysisEvents');
   assert.ok(attachBody.includes('const currentCharData = getCharacterDetails('), 'currentCharData must be declared inside attachIndividualAnalysisEvents');
 
-  // 6b. Dynamic analytical Production Suggestions + constraintsOverride support
+  // 6b. Shared pure Production scoring suggestions + live recalculation on all 4 inputs
   assert.ok(ic.includes('constraintsOverride = null'), 'resolveAnalysisSync must accept constraintsOverride');
-  assert.ok(ia.includes('resolveAnalysisSync(script, screenplay, lastApplied)'), 'Analyze Again must pass newly applied constraints');
-  assert.ok(ia.includes('const liveCounts = { Cast: 0, Locations: 0, Props: 0, Vehicles: 0, Costumes: 0'), 'Suggestions must compute category counts live from active items');
-  assert.ok(ia.includes('Review queue: ${unconfirmedCnt} of ${allItems.length} active element(s)'), 'Suggestions review count must match active elements');
+  assert.ok(ia.includes('recalculateProductionLive()'), 'All 4 inputs and Analyze Again must recalculate live');
+  assert.ok(ia.includes('Array.isArray(pf?.suggestions)'), 'Suggestions must come from shared computeProductionScore()');
+  assert.ok(ia.includes('prod-est-required-days-input'), 'Must include optional Est. Required Days input');
+  assert.ok(ia.includes('prod-est-total-cost-input'), 'Must include optional Est. Total Cost input');
 
   // 6c. Per-card Delete button hidden by default and toggled ONLY when checkbox is checked
   assert.ok(ia.includes('btn-delete-single-evidence hidden'), 'Per-card Delete button must be hidden by default');
@@ -188,7 +189,7 @@ await test('6. Production Analyze Again scope fix, dynamic suggestions, checkbox
   assert.ok(rb.includes('scriptId: scopedScriptId'), 'restoreAllProductionRecycleBin must pass scriptId when script-scoped');
   assert.ok(rb.includes('grid grid-cols-2 gap-2 w-full'), 'Recycle Bin Restore/Delete buttons must align full-width in 2 equal columns');
   assert.ok(ia.includes('mountProductionRecycleBin({'), 'Must reuse existing mountProductionRecycleBin component');
-  assert.ok(ia.includes('getEffectiveConstraints'), 'Delete/Restore/Hydration must resolve effective constraints so Production score never disappears');
+  assert.ok(ia.includes('readCurrentInputConstraints'), 'Live recalculation must read current input fields directly');
 });
 
 console.log(`\nALL ${passed} LEGACY PRODUCTION MIGRATION TESTS PASSED.`);

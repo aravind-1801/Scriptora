@@ -42,9 +42,37 @@ export function analyzeIntelligence(scriptId, { screenplayOverride = null, force
   }
 
   const targetHash = computeScreenplayHashSync(activeScreenplay);
+
+  // Resolve persisted revision-scoped Production constraints & soft-deleted evidence IDs
+  const constraintsMap = script?.productionConstraintsByRevision && typeof script.productionConstraintsByRevision === 'object'
+    ? script.productionConstraintsByRevision
+    : {};
+  const persistedConstraints = constraintsMap[targetHash] || constraintsMap.latest || null;
+
+  // Check if Production Schedule provides actual assigned shooting days
+  const scheduleDays = Array.isArray(db.productionSchedule)
+    ? db.productionSchedule.filter(d => d.scriptId === scriptId && Array.isArray(d.sceneNumbers) && d.sceneNumbers.length > 0)
+    : [];
+  const scheduleRequiredDays = scheduleDays.length > 0 ? scheduleDays.length : null;
+
+  const deletedBinEntries = Array.isArray(db.productionRecycleBin)
+    ? db.productionRecycleBin.filter(entry =>
+        entry.scriptId === scriptId &&
+        entry.moduleType === 'extracted_evidence' &&
+        (!entry.revisionHash || entry.revisionHash === targetHash)
+      )
+    : [];
+  const deletedIdSet = new Set(deletedBinEntries.map(e => String(e.entityId || '')).filter(Boolean));
+  const deletedIdsKey = [...deletedIdSet].sort().join(',');
+
+  const constraintsKey = persistedConstraints
+    ? `${persistedConstraints.shootDays ?? 'n'}:${persistedConstraints.budgetInr ?? 'n'}:${persistedConstraints.estimatedRequiredDays ?? 'n'}:${persistedConstraints.estimatedTotalCostInr ?? 'n'}`
+    : 'none';
+  const cacheVariantKey = `${targetHash}|${constraintsKey}|${scheduleRequiredDays ?? 'n'}|${deletedIdsKey}`;
+
   if (!force && !screenplayOverride) {
     const cachedEntry = analysisCache.get(scriptId);
-    if (cachedEntry && cachedEntry.contentSha256 === targetHash) {
+    if (cachedEntry && cachedEntry.cacheVariantKey === cacheVariantKey) {
       return {
         ...cachedEntry.analysis,
         cached: true,
@@ -59,11 +87,38 @@ export function analyzeIntelligence(scriptId, { screenplayOverride = null, force
   let productionExtraction = null;
   try {
     const rawExt = extractProductionBreakdownDeterministic(activeScreenplay, scriptId || script?.id || null);
-    const extItems = Array.isArray(rawExt?.items) ? rawExt.items : [];
+    const allExtItems = Array.isArray(rawExt?.items) ? rawExt.items : [];
+    const activeItems = deletedIdSet.size > 0
+      ? allExtItems.filter(it => !deletedIdSet.has(it.id))
+      : allExtItems;
+    const byCategory = { Cast: 0, Locations: 0, Props: 0, Vehicles: 0, Costumes: 0, 'Practical FX': 0, Animals: 0 };
+    for (const it of activeItems) {
+      if (it?.category && Object.prototype.hasOwnProperty.call(byCategory, it.category)) {
+        byCategory[it.category]++;
+      }
+    }
+    const effectiveReqDays = persistedConstraints?.estimatedRequiredDays ?? scheduleRequiredDays ?? null;
+    const requiredDaysSource = persistedConstraints?.estimatedRequiredDays !== null && persistedConstraints?.estimatedRequiredDays !== undefined
+      ? 'user'
+      : (scheduleRequiredDays !== null ? 'schedule' : null);
+
     productionExtraction = {
       ...rawExt,
       status: 'completed',
-      items: extItems,
+      items: activeItems,
+      totalExtracted: activeItems.length,
+      byCategory,
+      deletedCount: deletedIdSet.size,
+      constraints: persistedConstraints
+        ? {
+            shootDays: persistedConstraints.shootDays ?? null,
+            budgetInr: persistedConstraints.budgetInr ?? null,
+            estimatedRequiredDays: effectiveReqDays,
+            requiredDaysSource,
+            estimatedTotalCostInr: persistedConstraints.estimatedTotalCostInr ?? null,
+            estimatedCostSource: (persistedConstraints.estimatedTotalCostInr !== null && persistedConstraints.estimatedTotalCostInr !== undefined) ? 'user' : null,
+          }
+        : (scheduleRequiredDays !== null ? { estimatedRequiredDays: scheduleRequiredDays, requiredDaysSource: 'schedule' } : null),
     };
   } catch (err) {
     productionExtraction = {
@@ -86,6 +141,7 @@ export function analyzeIntelligence(scriptId, { screenplayOverride = null, force
     }
     analysisCache.set(scriptId, {
       contentSha256: analysis.contentSha256,
+      cacheVariantKey,
       analysis
     });
 

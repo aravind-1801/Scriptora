@@ -706,71 +706,15 @@ function buildVectorFindings(type, analysis, extraction, currentSceneData, curre
 
     const allItems = (extraction?.items || []).filter(it => !deletedIds.has(it.id));
     const pf = analysis?.productionFeasibility;
-    const liveCounts = { Cast: 0, Locations: 0, Props: 0, Vehicles: 0, Costumes: 0, 'Practical FX': 0, Animals: 0 };
-    for (const it of allItems) {
-      if (it?.category && Object.prototype.hasOwnProperty.call(liveCounts, it.category)) {
-        liveCounts[it.category]++;
-      }
-    }
-    const totalScenes = analysis?.summary?.scenesCount || analysis?.metrics?.totalScenes || 0;
-    const uniqueLocs = Math.max(analysis?.metrics?.uniqueLocations || 0, liveCounts.Locations || 0);
-    const highCostCount = liveCounts.Vehicles + liveCounts['Practical FX'] + liveCounts.Animals;
-    const unconfirmedCnt = allItems.filter(it => String(it?.status || 'Needs Review').toLowerCase().includes('review')).length;
-    const deletedCnt = deletedIds.size;
-    const suggestionLines = [];
-    if (pf && pf.constraintsApplied) {
-      const days = Math.max(1, Number(pf.shootDays || 1));
-      const budget = Math.max(0, Number(pf.budgetInr || 0));
-      const scenesPerDay = Number((totalScenes / days).toFixed(1));
-      const locsPerDay = Number((uniqueLocs / days).toFixed(1));
-      const budgetPerDay = Math.round(budget / days);
-      const formatLabel = pf.formatLabel || 'Feature';
-
-      suggestionLines.push(`Scope (${formatLabel}): ${totalScenes} scene(s), ${uniqueLocs} location(s), ${allItems.length} active element(s)${deletedCnt > 0 ? ` (${deletedCnt} in Recycle Bin)` : ''}.`);
-
-      if (scenesPerDay > 5 || locsPerDay > 2) {
-        suggestionLines.push(`Schedule (${days} day(s) · ${scenesPerDay} scenes/day, ${locsPerDay} locations/day): Tight pace. Group scenes by location and minimize company moves, or add shoot days to protect coverage.`);
-      } else if (days >= 5 && scenesPerDay < 1.5) {
-        suggestionLines.push(`Schedule (${days} day(s) · ${scenesPerDay} scenes/day, ${locsPerDay} locations/day): Generous buffer. You can likely consolidate into ${Math.max(1, Math.ceil(totalScenes / 2))}–${Math.max(1, Math.ceil(totalScenes / 1.5))} day(s) to reduce crew and gear overhead.`);
-      } else {
-        suggestionLines.push(`Schedule (${days} day(s) · ${scenesPerDay} scenes/day, ${locsPerDay} locations/day): Balanced shooting pace for the current scene and location count.`);
-      }
-
-      const fmtKey = String(pf.formatProfile || formatLabel).toLowerCase();
-      const locBase = fmtKey.includes('short') ? 1000 : (fmtKey.includes('pilot') || fmtKey.includes('tv') ? 25000 : 50000);
-      const highCostUnit = fmtKey.includes('short') ? 1500 : (fmtKey.includes('pilot') || fmtKey.includes('tv') ? 40000 : 75000);
-      const itemUnit = fmtKey.includes('short') ? 200 : (fmtKey.includes('pilot') || fmtKey.includes('tv') ? 2500 : 5000);
-      const estBaseline = (uniqueLocs * locBase) + (highCostCount * highCostUnit) + (allItems.length * itemUnit);
-
-      if (budget === 0) {
-        suggestionLines.push(`Budget (₹0 · ₹0/day): Zero-budget plan. Rely on owned/borrowed locations, props, and volunteer crew; lock permits early.`);
-      } else if (pf.budgetAdjustment < 0 || (estBaseline > 0 && budget < estBaseline * 0.6)) {
-        const highCostParts = [
-          liveCounts.Vehicles > 0 ? `${liveCounts.Vehicles} vehicle(s)` : '',
-          liveCounts['Practical FX'] > 0 ? `${liveCounts['Practical FX']} practical FX` : '',
-          liveCounts.Animals > 0 ? `${liveCounts.Animals} animal(s)` : '',
-        ].filter(Boolean);
-        const driverNote = highCostParts.length > 0 ? ` Primary cost drivers: ${highCostParts.join(', ')}.` : '';
-        suggestionLines.push(`Budget (₹${budget.toLocaleString('en-IN')} · ₹${budgetPerDay.toLocaleString('en-IN')}/day): Tight for ${formatLabel} planning assumptions (~₹${estBaseline.toLocaleString('en-IN')} reference baseline).${driverNote} Consider practical alternatives or combining locations.`);
-      } else if (estBaseline > 0 && budget >= estBaseline) {
-        suggestionLines.push(`Budget (₹${budget.toLocaleString('en-IN')} · ₹${budgetPerDay.toLocaleString('en-IN')}/day): Healthy planning headroom relative to the current ${allItems.length}-element breakdown (~₹${estBaseline.toLocaleString('en-IN')} reference baseline).`);
-      } else {
-        suggestionLines.push(`Budget (₹${budget.toLocaleString('en-IN')} · ₹${budgetPerDay.toLocaleString('en-IN')}/day): Moderate fit for ${formatLabel} planning assumptions (guidance only — not a vendor quote).`);
-      }
-
-      if (unconfirmedCnt > 0) {
-        suggestionLines.push(`Review queue: ${unconfirmedCnt} of ${allItems.length} active element(s) remain Needs Review — confirm or delete unneeded items to sharpen this estimate.`);
-      } else if (allItems.length > 0) {
-        suggestionLines.push(`Review queue: All ${allItems.length} active element(s) are confirmed.`);
-      }
-    } else {
-      suggestionLines.push('Enter both Shoot Days and Budget (₹) and click Analyze Again to generate schedule and budget planning suggestions.');
-      if (totalScenes > 0) {
-        suggestionLines.push(`Currently detected: ${totalScenes} scene(s), ${uniqueLocs} location(s), ${allItems.length} active element(s)${deletedCnt > 0 ? ` (${deletedCnt} in Recycle Bin)` : ''}.`);
-      }
-    }
+    const suggestionLines = Array.isArray(pf?.suggestions) && pf.suggestions.length > 0
+      ? pf.suggestions
+      : [
+          'Breakdown readiness has not been assessed because screenplay extraction data is incomplete.',
+          'Schedule feasibility has not been assessed because required shooting days are not yet estimated.',
+          'Budget feasibility has not been assessed because estimated production costs are unavailable.',
+        ];
     const suggestionsCard = {
-      scene: 'Planning Guidance',
+      scene: pf?.coverageLabel || 'Not assessed',
       tag: 'Suggestions',
       tagClass: 'bg-blue-50 text-blue-700 border border-blue-200',
       title: 'Production Suggestions',
@@ -1393,6 +1337,11 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
       const ownerIdProd = getActiveOwnerScope(store);
       const revHashProd = analysis?.contentSha256 || 'default';
       const savedConstraints = readProductionConstraints({ ownerId: ownerIdProd, scriptId, revisionHash: revHashProd });
+      const pfInit = analysis?.productionFeasibility;
+      const bdDim = pfInit?.dimensions?.breakdown;
+      const scDim = pfInit?.dimensions?.schedule;
+      const bgDim = pfInit?.dimensions?.budget;
+      const fmtDim = (d) => (d?.assessed && typeof d.score === 'number') ? `${d.score}` : 'Not assessed';
       return `
         <section class="bg-white rounded-2xl p-5 shadow-xs border border-slate-200/80 flex flex-col gap-4">
           <div class="flex items-center justify-between">
@@ -1410,22 +1359,50 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
               </div>
             `).join('')}
           </div>
-          <div class="flex flex-col gap-2 bg-blue-50/70 border border-blue-200/80 rounded-2xl p-3.5" id="prod-constraints-box">
-            <label class="text-xs font-bold text-blue-900 uppercase tracking-wider">Production</label>
+          <div class="flex flex-col gap-2.5 bg-blue-50/70 border border-blue-200/80 rounded-2xl p-3.5" id="prod-constraints-box">
+            <div class="flex items-center justify-between gap-2">
+              <label class="text-xs font-bold text-blue-900 uppercase tracking-wider">Production</label>
+              <span id="prod-coverage-label" class="text-[10px] font-semibold text-blue-700">${escapeHtml(pfInit?.coverageLabel || 'Not assessed')}</span>
+            </div>
             <div class="grid grid-cols-2 gap-2.5 items-end">
               <label class="flex flex-col gap-1 min-w-0">
-                <span class="text-[11px] font-semibold text-blue-900/90 leading-tight truncate">Shoot Days</span>
-                <input id="prod-shoot-days-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="e.g. 5" value="${savedConstraints.shootDays ?? ''}" class="w-full h-9 min-w-0 px-3 rounded-lg bg-white border border-blue-200/90 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-500/30 transition-all shadow-2xs" aria-label="Planned Shoot Days" />
+                <span class="text-[11px] font-semibold text-blue-900/90 leading-tight truncate">Available Shoot Days</span>
+                <input id="prod-shoot-days-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="e.g. 5" value="${savedConstraints.shootDays ?? ''}" class="w-full h-9 min-w-0 px-3 rounded-lg bg-white border border-blue-200/90 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-500/30 transition-all shadow-2xs" aria-label="Available Shoot Days" />
               </label>
               <label class="flex flex-col gap-1 min-w-0">
-                <span class="text-[11px] font-semibold text-blue-900/90 leading-tight truncate">Budget (₹)</span>
+                <span class="text-[11px] font-semibold text-blue-900/90 leading-tight truncate">Available Budget (₹)</span>
                 <div class="relative flex items-center w-full min-w-0">
                   <span class="absolute left-3 text-xs font-semibold text-blue-700 pointer-events-none">₹</span>
-                  <input id="prod-budget-inr-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="e.g. 5000" value="${savedConstraints.budgetInr !== null && savedConstraints.budgetInr !== undefined ? savedConstraints.budgetInr : ''}" class="w-full h-9 min-w-0 pl-6 pr-3 rounded-lg bg-white border border-blue-200/90 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-500/30 transition-all shadow-2xs" aria-label="Estimated Production Budget in Indian Rupees" />
+                  <input id="prod-budget-inr-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="e.g. 5000" value="${savedConstraints.budgetInr !== null && savedConstraints.budgetInr !== undefined ? savedConstraints.budgetInr : ''}" class="w-full h-9 min-w-0 pl-6 pr-3 rounded-lg bg-white border border-blue-200/90 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-500/30 transition-all shadow-2xs" aria-label="Available Production Budget in Indian Rupees" />
+                </div>
+              </label>
+              <label class="flex flex-col gap-1 min-w-0">
+                <span class="text-[11px] font-semibold text-blue-900/80 leading-tight truncate">Est. Required Days</span>
+                <input id="prod-est-required-days-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="Optional" value="${savedConstraints.estimatedRequiredDays ?? ''}" class="w-full h-9 min-w-0 px-3 rounded-lg bg-white border border-blue-200/90 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-500/30 transition-all shadow-2xs" aria-label="Estimated Required Shoot Days (Optional)" />
+              </label>
+              <label class="flex flex-col gap-1 min-w-0">
+                <span class="text-[11px] font-semibold text-blue-900/80 leading-tight truncate">Est. Total Cost (₹)</span>
+                <div class="relative flex items-center w-full min-w-0">
+                  <span class="absolute left-3 text-xs font-semibold text-blue-700 pointer-events-none">₹</span>
+                  <input id="prod-est-total-cost-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="Optional" value="${savedConstraints.estimatedTotalCostInr !== null && savedConstraints.estimatedTotalCostInr !== undefined ? savedConstraints.estimatedTotalCostInr : ''}" class="w-full h-9 min-w-0 pl-6 pr-3 rounded-lg bg-white border border-blue-200/90 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-500/30 transition-all shadow-2xs" aria-label="Estimated Total Production Cost in Indian Rupees (Optional)" />
                 </div>
               </label>
             </div>
-            <button type="button" id="btn-prod-analyze-again" class="hidden w-full h-9 mt-1 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white text-xs font-semibold transition-all cursor-pointer">
+            <div class="grid grid-cols-3 gap-1.5 pt-1 text-[10px]">
+              <div class="bg-white/80 rounded-lg p-2 border border-blue-100">
+                <span class="text-slate-500 block font-semibold">Breakdown · 40%</span>
+                <span id="prod-dim-breakdown" class="font-bold text-slate-900">${escapeHtml(fmtDim(bdDim))}</span>
+              </div>
+              <div class="bg-white/80 rounded-lg p-2 border border-blue-100">
+                <span class="text-slate-500 block font-semibold">Schedule · 30%</span>
+                <span id="prod-dim-schedule" class="font-bold text-slate-900">${escapeHtml(fmtDim(scDim))}</span>
+              </div>
+              <div class="bg-white/80 rounded-lg p-2 border border-blue-100">
+                <span class="text-slate-500 block font-semibold">Budget · 30%</span>
+                <span id="prod-dim-budget" class="font-bold text-slate-900">${escapeHtml(fmtDim(bgDim))}</span>
+              </div>
+            </div>
+            <button type="button" id="btn-prod-analyze-again" class="hidden w-full h-9 mt-0.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-[0.99] text-white text-xs font-semibold transition-all cursor-pointer">
               Analyze Again
             </button>
           </div>
@@ -1952,14 +1929,10 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
   // Typing NEVER recalculates or publishes scores; only clicking Analyze Again validates, persists, recalculates, and emits atomic snapshot.
   const applyLiveProductionScore = (updatedAnalysis, constraintsObj = null) => {
     if (type !== 'production' || !updatedAnalysis) return;
+    const pf = updatedAnalysis?.productionFeasibility;
     const scoreEl = document.getElementById('analysis-main-score-value');
     const labelEl = document.getElementById('analysis-main-score-label');
-    const hasBothInputs = Boolean(
-      constraintsObj &&
-      constraintsObj.shootDays !== null && constraintsObj.shootDays !== undefined &&
-      constraintsObj.budgetInr !== null && constraintsObj.budgetInr !== undefined
-    );
-    const liveScore = (hasBothInputs && typeof updatedAnalysis?.scores?.production === 'number' && Number.isFinite(updatedAnalysis.scores.production))
+    const liveScore = (typeof updatedAnalysis?.scores?.production === 'number' && Number.isFinite(updatedAnalysis.scores.production))
       ? Math.max(0, Math.min(96, Math.round(updatedAnalysis.scores.production)))
       : null;
 
@@ -1975,12 +1948,33 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
       }
     }
 
+    const covEl = document.getElementById('prod-coverage-label');
+    if (covEl) covEl.textContent = pf?.coverageLabel || 'Not assessed';
+    const fmtDim = (d) => (d?.assessed && typeof d.score === 'number') ? `${d.score}` : 'Not assessed';
+    const bdEl = document.getElementById('prod-dim-breakdown');
+    const scEl = document.getElementById('prod-dim-schedule');
+    const bgEl = document.getElementById('prod-dim-budget');
+    if (bdEl) bdEl.textContent = fmtDim(pf?.dimensions?.breakdown);
+    if (scEl) scEl.textContent = fmtDim(pf?.dimensions?.schedule);
+    if (bgEl) bgEl.textContent = fmtDim(pf?.dimensions?.budget);
+
+    // Update the Production Suggestions card text & badge in place (preserves checked checkboxes!)
+    const suggestionsLines = Array.isArray(pf?.suggestions) ? pf.suggestions : [];
+    const findingsList = document.getElementById('findings-list');
+    const firstCard = findingsList?.firstElementChild;
+    if (firstCard && firstCard.querySelector('h3')?.textContent?.trim() === 'Production Suggestions') {
+      const descEl = firstCard.querySelector('p');
+      if (descEl && suggestionsLines.length > 0) descEl.textContent = suggestionsLines.join('\n');
+      const covBadge = firstCard.querySelector('span');
+      if (covBadge) covBadge.textContent = pf?.coverageLabel || 'Not assessed';
+    }
+
     const nextSnap = assembleAtomicScoreSnapshot({
       ownerId: getActiveOwnerScope(store),
       scriptId,
       clientRevisionHash: updatedAnalysis?.contentSha256 || 'default',
       analysis: updatedAnalysis,
-      constraints: hasBothInputs ? constraintsObj : null,
+      constraints: constraintsObj || null,
     });
     if (nextSnap.ready) {
       publishAtomicSnapshot(nextSnap);
@@ -1990,6 +1984,8 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
   if (type === 'production' && scriptId) {
     const daysInput = document.getElementById('prod-shoot-days-input');
     const budgetInput = document.getElementById('prod-budget-inr-input');
+    const reqDaysInput = document.getElementById('prod-est-required-days-input');
+    const estCostInput = document.getElementById('prod-est-total-cost-input');
     const analyzeAgainBtn = document.getElementById('btn-prod-analyze-again');
     const deleteBtn = document.getElementById('btn-delete-selected-production');
     const ownerIdProd = getActiveOwnerScope(store);
@@ -1997,18 +1993,35 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     const delKey = `scriptora_prod_deleted_v1:${ownerIdProd}:${scriptId}:${revHashProd}`;
 
     const initialSaved = readProductionConstraints({ ownerId: ownerIdProd, scriptId, revisionHash: revHashProd });
-    let lastApplied = (initialSaved?.shootDays !== null && initialSaved?.shootDays !== undefined && initialSaved?.budgetInr !== null && initialSaved?.budgetInr !== undefined)
-      ? { shootDays: initialSaved.shootDays, budgetInr: initialSaved.budgetInr }
-      : { shootDays: null, budgetInr: null };
-    const getEffectiveConstraints = () => {
-      if (lastApplied.shootDays !== null && lastApplied.budgetInr !== null) return lastApplied;
-      const curDays = sanitizePositiveInt(daysInput?.value, MAX_SHOOT_DAYS);
-      const curBudget = sanitizeBudgetInr(budgetInput?.value, MAX_BUDGET_INR);
-      if (curDays !== null && curBudget !== null) return { shootDays: curDays, budgetInr: curBudget };
-      return null;
+    // lastApplied is used ONLY to track whether changes need persistence — NEVER for live preview calculation!
+    let lastApplied = {
+      shootDays: initialSaved?.shootDays ?? null,
+      budgetInr: initialSaved?.budgetInr ?? null,
+      estimatedRequiredDays: initialSaved?.estimatedRequiredDays ?? null,
+      estimatedTotalCostInr: initialSaved?.estimatedTotalCostInr ?? null,
     };
     let daysDirty = false;
     let budgetDirty = false;
+    let reqDaysDirty = false;
+    let estCostDirty = false;
+    let liveRecalcSeq = 0;
+
+    const readCurrentInputConstraints = () => ({
+      shootDays: sanitizePositiveInt(daysInput?.value, MAX_SHOOT_DAYS),
+      budgetInr: sanitizeBudgetInr(budgetInput?.value, MAX_BUDGET_INR),
+      estimatedRequiredDays: sanitizePositiveInt(reqDaysInput?.value, MAX_SHOOT_DAYS),
+      estimatedTotalCostInr: sanitizeBudgetInr(estCostInput?.value, MAX_BUDGET_INR),
+    });
+
+    const recalculateProductionLive = () => {
+      const seq = ++liveRecalcSeq;
+      const liveConstraints = readCurrentInputConstraints();
+      const updatedAnalysis = resolveAnalysisSync(script, screenplay, liveConstraints);
+      if (seq !== liveRecalcSeq) return updatedAnalysis; // discard stale calculation
+      applyLiveProductionScore(updatedAnalysis, liveConstraints);
+      return updatedAnalysis;
+    };
+
     const mountToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     window.__scriptoraProdMountToken = mountToken;
     const isStillActiveProdMount = () => {
@@ -2020,18 +2033,21 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
 
     const syncAnalyzeAgainVisibility = () => {
       if (!analyzeAgainBtn) return;
-      const curDays = sanitizePositiveInt(daysInput?.value, MAX_SHOOT_DAYS);
-      const curBudget = sanitizeBudgetInr(budgetInput?.value, MAX_BUDGET_INR);
-      const bothPresent = curDays !== null && curBudget !== null;
-      const changed = curDays !== lastApplied.shootDays || curBudget !== lastApplied.budgetInr;
-      analyzeAgainBtn.classList.toggle('hidden', !(bothPresent && changed));
+      const cur = readCurrentInputConstraints();
+      const bothRequiredPresent = cur.shootDays !== null && cur.budgetInr !== null;
+      const changed = (
+        cur.shootDays !== lastApplied.shootDays ||
+        cur.budgetInr !== lastApplied.budgetInr ||
+        cur.estimatedRequiredDays !== lastApplied.estimatedRequiredDays ||
+        cur.estimatedTotalCostInr !== lastApplied.estimatedTotalCostInr
+      );
+      analyzeAgainBtn.classList.toggle('hidden', !(bothRequiredPresent && changed));
     };
 
-    const sanitizeField = (el, isBudget) => {
+    const sanitizeField = (el, isBudget, onDirty) => {
       if (!el) return;
       el.oninput = () => {
-        if (isBudget) budgetDirty = true;
-        else daysDirty = true;
+        onDirty();
         const digitsOnly = String(el.value || '').replace(/[^0-9]/g, '');
         if (isBudget) {
           const cleanVal = sanitizeBudgetInr(digitsOnly, MAX_BUDGET_INR);
@@ -2040,11 +2056,14 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
           const cleanVal = sanitizePositiveInt(digitsOnly, MAX_SHOOT_DAYS);
           el.value = cleanVal !== null ? String(cleanVal) : digitsOnly;
         }
+        recalculateProductionLive();
         syncAnalyzeAgainVisibility();
       };
     };
-    sanitizeField(daysInput, false);
-    sanitizeField(budgetInput, true);
+    sanitizeField(daysInput, false, () => { daysDirty = true; });
+    sanitizeField(budgetInput, true, () => { budgetDirty = true; });
+    sanitizeField(reqDaysInput, false, () => { reqDaysDirty = true; });
+    sanitizeField(estCostInput, true, () => { estCostDirty = true; });
     syncAnalyzeAgainVisibility();
 
     // Automatic non-blocking server hydration on Production mount (joins any active legacy migration first)
@@ -2063,6 +2082,8 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
             const c = constraintsRes.value.constraints;
             const srvDays = sanitizePositiveInt(c.shootDays, MAX_SHOOT_DAYS);
             const srvBudget = sanitizeBudgetInr(c.budgetInr, MAX_BUDGET_INR);
+            const srvReqDays = sanitizePositiveInt(c.estimatedRequiredDays, MAX_SHOOT_DAYS);
+            const srvEstCost = sanitizeBudgetInr(c.estimatedTotalCostInr, MAX_BUDGET_INR);
             if (srvDays !== null && srvBudget !== null) {
               writeProductionConstraints({
                 ownerId: ownerIdProd,
@@ -2070,22 +2091,20 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
                 revisionHash: revHashProd,
                 shootDays: srvDays,
                 budgetInr: srvBudget,
+                estimatedRequiredDays: srvReqDays,
+                estimatedTotalCostInr: srvEstCost,
               });
               if (!daysDirty && daysInput) daysInput.value = String(srvDays);
               if (!budgetDirty && budgetInput) budgetInput.value = String(srvBudget);
-              // Honor SAVED vs APPLIED strictly via lastAppliedFingerprint
-              const expectedFp = `${srvDays}:${srvBudget}`;
-              if (c.status === 'APPLIED' && c.lastAppliedFingerprint === expectedFp) {
-                lastApplied = { shootDays: srvDays, budgetInr: srvBudget };
-              } else if (typeof c.lastAppliedFingerprint === 'string' && c.lastAppliedFingerprint.includes(':')) {
-                const [ad, ab] = c.lastAppliedFingerprint.split(':');
-                lastApplied = {
-                  shootDays: sanitizePositiveInt(ad, MAX_SHOOT_DAYS),
-                  budgetInr: sanitizeBudgetInr(ab, MAX_BUDGET_INR),
-                };
-              } else {
-                lastApplied = { shootDays: null, budgetInr: null };
-              }
+              if (!reqDaysDirty && reqDaysInput) reqDaysInput.value = srvReqDays !== null ? String(srvReqDays) : '';
+              if (!estCostDirty && estCostInput) estCostInput.value = srvEstCost !== null ? String(srvEstCost) : '';
+              lastApplied = {
+                shootDays: srvDays,
+                budgetInr: srvBudget,
+                estimatedRequiredDays: srvReqDays,
+                estimatedTotalCostInr: srvEstCost,
+              };
+              recalculateProductionLive();
               syncAnalyzeAgainVisibility();
             }
           }
@@ -2097,11 +2116,9 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
                 localStorage.setItem(delKey, JSON.stringify(serverDeletedIds));
               }
             } catch (_) {}
-            const activeConstraints = getEffectiveConstraints();
-            const refreshedAnalysis = resolveAnalysisSync(script, screenplay, activeConstraints);
+            const refreshedAnalysis = recalculateProductionLive();
             const refreshedFindings = buildVectorFindings('production', refreshedAnalysis, extractionNow, currentSceneData, currentCharData, screenplay);
             renderFindingsList(refreshedFindings);
-            applyLiveProductionScore(refreshedAnalysis, activeConstraints);
           }
         } catch (_) {
           // Preserve existing local fallback values and findings without crashing
@@ -2111,19 +2128,21 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
 
     if (analyzeAgainBtn) {
       analyzeAgainBtn.onclick = async () => {
-        const cleanDays = sanitizePositiveInt(daysInput?.value, MAX_SHOOT_DAYS);
-        const cleanBudget = sanitizeBudgetInr(budgetInput?.value, MAX_BUDGET_INR);
-        if (cleanDays === null || cleanBudget === null) {
-          showToast('Enter valid Shoot Days (positive whole number) and Budget (₹0 or higher).', 'warning');
+        const cur = readCurrentInputConstraints();
+        if (cur.shootDays === null || cur.budgetInr === null) {
+          showToast('Enter valid Available Shoot Days (positive whole number) and Available Budget (₹0 or higher).', 'warning');
           return;
         }
         analyzeAgainBtn.disabled = true;
         try {
+          let remoteRes = null;
           if (!isLocalMode()) {
-            const remoteRes = await api.saveProductionConstraintsRemote(scriptId, {
+            remoteRes = await api.saveProductionConstraintsRemote(scriptId, {
               revisionHash: revHashProd,
-              shootDays: cleanDays,
-              budgetInr: cleanBudget,
+              shootDays: cur.shootDays,
+              budgetInr: cur.budgetInr,
+              estimatedRequiredDays: cur.estimatedRequiredDays,
+              estimatedTotalCostInr: cur.estimatedTotalCostInr,
               markApplied: true,
             });
             if (!remoteRes || !remoteRes.configured) {
@@ -2134,18 +2153,15 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
             ownerId: ownerIdProd,
             scriptId,
             revisionHash: revHashProd,
-            shootDays: cleanDays,
-            budgetInr: cleanBudget,
+            ...cur,
           });
-          lastApplied = { shootDays: cleanDays, budgetInr: cleanBudget };
-          const updatedAnalysis = resolveAnalysisSync(script, screenplay, lastApplied);
+          lastApplied = { ...cur };
+          const updatedAnalysis = recalculateProductionLive();
           const updatedFindings = buildVectorFindings('production', updatedAnalysis, extractionNow, currentSceneData, currentCharData, screenplay);
           renderFindingsList(updatedFindings);
-          applyLiveProductionScore(updatedAnalysis, lastApplied);
           syncAnalyzeAgainVisibility();
-          showToast('Production analysis updated.');
+          showToast('Production planning inputs saved.');
         } catch (err) {
-          // Keep previous applied constraints, previous snapshot, and Analyze Again visible!
           showToast(err?.message || 'Could not save Production constraints.', 'error');
         } finally {
           analyzeAgainBtn.disabled = false;
@@ -2190,11 +2206,9 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
             localStorage.setItem(delKey, JSON.stringify([...deleted]));
           }
         } catch (_) {}
-        const activeConstraints = getEffectiveConstraints();
-        const updatedAnalysis = resolveAnalysisSync(script, screenplay, activeConstraints);
+        const updatedAnalysis = recalculateProductionLive();
         const updatedFindings = buildVectorFindings('production', updatedAnalysis, extractionNow, currentSceneData, currentCharData, screenplay);
         renderFindingsList(updatedFindings);
-        applyLiveProductionScore(updatedAnalysis, activeConstraints);
         if (prodRecycleBinCtrl) prodRecycleBinCtrl.refreshBadge();
         showToast(`Deleted ${uniqueIds.length} extracted element(s) to Recycle Bin.`);
       } catch (err) {
@@ -2237,11 +2251,9 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
           }
         } catch (_) {}
         if (!isStillActiveProdMount()) return;
-        const activeConstraints = getEffectiveConstraints();
-        const refreshedAnalysis = resolveAnalysisSync(script, screenplay, activeConstraints);
+        const refreshedAnalysis = recalculateProductionLive();
         const refreshedFindings = buildVectorFindings('production', refreshedAnalysis, extractionNow, currentSceneData, currentCharData, screenplay);
         renderFindingsList(refreshedFindings);
-        applyLiveProductionScore(refreshedAnalysis, activeConstraints);
       }
     });
     if (!isLocalMode()) {
