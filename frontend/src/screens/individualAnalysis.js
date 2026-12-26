@@ -20,6 +20,8 @@ import { attachFormattingChecklistNavigation } from '../utils/formattingChecklis
 import { readProductionConstraints, writeProductionConstraints, sanitizePositiveInt, sanitizeBudgetInr, MAX_SHOOT_DAYS, MAX_BUDGET_INR } from '../utils/productionConstraints.js';
 import { assembleAtomicScoreSnapshot, emitAtomicSnapshot, publishAtomicSnapshot, subscribeAtomicSnapshot } from '../utils/atomicScoreSnapshot.js';
 import { awaitActiveLegacyMigration } from '../utils/productionLegacyMigration.js';
+import { mountProductionRecycleBin } from '../components/productionRecycleBinModal.js';
+import { renderRecycleBinIcon } from '../utils/recycleBinInteractions.js';
 export { computeImportToolbarState };
 
 function renderQuarterBarsHtml(qBars = [0, 0, 0, 0]) {
@@ -500,7 +502,7 @@ function renderFindingCardHtml(f, idx) {
     `;
   }
   return `
-    <div class="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs flex flex-col gap-2.5"${f.findingId ? ` data-finding-id="${escapeHtml(f.findingId)}"` : ''}${f.checkId ? ` data-check-id="${escapeHtml(f.checkId)}"` : ''}>
+    <div class="bg-white rounded-xl p-4 border border-slate-200/80 shadow-xs flex flex-col gap-2.5"${f.findingId ? ` data-finding-id="${escapeHtml(f.findingId)}"` : ''}${f.checkId ? ` data-check-id="${escapeHtml(f.checkId)}"` : ''}${f.productionImportable ? ` data-evidence-card="true" data-evidence-id="${escapeHtml(f.evidenceId || f.importItem?.evidenceId || '')}"` : ''}>
       <div class="flex items-center justify-between gap-2">
         <div class="flex items-center gap-2 min-w-0">
           ${f.productionImportable ? `<input type="checkbox" class="finding-import-cb rounded border-slate-300 text-blue-600 focus:ring-blue-500 shrink-0" data-import-idx="${idx}" data-evidence-id="${escapeHtml(f.evidenceId || f.importItem?.evidenceId || '')}" />` : ''}
@@ -512,12 +514,18 @@ function renderFindingCardHtml(f, idx) {
         <h3 class="text-xs sm:text-sm font-bold text-slate-900">${escapeHtml(f.title)}</h3>
         <p class="text-xs text-slate-600 mt-1 leading-relaxed whitespace-pre-line">${escapeHtml(f.desc)}</p>
       </div>
-      ${!f.hideEditorButton && f.targetScene ? `
-      <div class="pt-2 flex justify-end border-t border-slate-100">
+      ${((!f.hideEditorButton && f.targetScene) || f.productionImportable) ? `
+      <div class="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">
+        ${f.productionImportable ? `
+        <button type="button" class="btn-delete-single-evidence hidden px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 active:scale-95 text-rose-700 border border-rose-200 font-medium text-xs items-center gap-1 transition-all cursor-pointer" data-evidence-id="${escapeHtml(f.evidenceId || f.importItem?.evidenceId || '')}">
+          <span class="material-symbols-outlined text-[14px]">delete</span>
+          <span>Delete</span>
+        </button>` : ''}
+        ${(!f.hideEditorButton && f.targetScene) ? `
         <button type="button" class="btn-open-editor-scene px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-medium text-xs flex items-center gap-1.5 shadow-xs transition-all" data-scene="${f.targetScene}"${f.blockId ? ` data-block-id="${escapeHtml(f.blockId)}"` : ''}>
           <span class="material-symbols-outlined text-[15px]">edit_note</span>
           <span>Open in Editor (Scene ${f.targetScene})</span>
-        </button>
+        </button>` : ''}
       </div>` : ''}
     </div>
   `;
@@ -698,30 +706,67 @@ function buildVectorFindings(type, analysis, extraction, currentSceneData, curre
 
     const allItems = (extraction?.items || []).filter(it => !deletedIds.has(it.id));
     const pf = analysis?.productionFeasibility;
-    const bc = extraction?.byCategory || {};
+    const liveCounts = { Cast: 0, Locations: 0, Props: 0, Vehicles: 0, Costumes: 0, 'Practical FX': 0, Animals: 0 };
+    for (const it of allItems) {
+      if (it?.category && Object.prototype.hasOwnProperty.call(liveCounts, it.category)) {
+        liveCounts[it.category]++;
+      }
+    }
     const totalScenes = analysis?.summary?.scenesCount || analysis?.metrics?.totalScenes || 0;
-    const uniqueLocs = analysis?.metrics?.uniqueLocations || bc.Locations || 0;
+    const uniqueLocs = Math.max(analysis?.metrics?.uniqueLocations || 0, liveCounts.Locations || 0);
+    const highCostCount = liveCounts.Vehicles + liveCounts['Practical FX'] + liveCounts.Animals;
     const unconfirmedCnt = allItems.filter(it => String(it?.status || 'Needs Review').toLowerCase().includes('review')).length;
+    const deletedCnt = deletedIds.size;
     const suggestionLines = [];
     if (pf && pf.constraintsApplied) {
-      suggestionLines.push(`Format profile: ${pf.formatLabel || 'Feature'} · ${totalScenes} scene(s), ${uniqueLocs} location(s), ${allItems.length} extracted element(s).`);
-      suggestionLines.push(`Schedule pace: ${pf.scenesPerDay} scene(s)/day and ${pf.locationsPerDay} location(s)/day across ${pf.shootDays} shoot day(s).`);
-      if (pf.scenesPerDay > 5 || pf.locationsPerDay > 2) {
-        suggestionLines.push('Planned shoot days may be tight for the current scene/location count — consider grouping scenes at the same location or adding shoot days.');
-      } else if (pf.shootDays >= 5 && pf.scenesPerDay < 1.5) {
-        suggestionLines.push('Planned shoot days look generous relative to current scenes/locations — you may be able to consolidate the schedule.');
+      const days = Math.max(1, Number(pf.shootDays || 1));
+      const budget = Math.max(0, Number(pf.budgetInr || 0));
+      const scenesPerDay = Number((totalScenes / days).toFixed(1));
+      const locsPerDay = Number((uniqueLocs / days).toFixed(1));
+      const budgetPerDay = Math.round(budget / days);
+      const formatLabel = pf.formatLabel || 'Feature';
+
+      suggestionLines.push(`Scope (${formatLabel}): ${totalScenes} scene(s), ${uniqueLocs} location(s), ${allItems.length} active element(s)${deletedCnt > 0 ? ` (${deletedCnt} in Recycle Bin)` : ''}.`);
+
+      if (scenesPerDay > 5 || locsPerDay > 2) {
+        suggestionLines.push(`Schedule (${days} day(s) · ${scenesPerDay} scenes/day, ${locsPerDay} locations/day): Tight pace. Group scenes by location and minimize company moves, or add shoot days to protect coverage.`);
+      } else if (days >= 5 && scenesPerDay < 1.5) {
+        suggestionLines.push(`Schedule (${days} day(s) · ${scenesPerDay} scenes/day, ${locsPerDay} locations/day): Generous buffer. You can likely consolidate into ${Math.max(1, Math.ceil(totalScenes / 2))}–${Math.max(1, Math.ceil(totalScenes / 1.5))} day(s) to reduce crew and gear overhead.`);
+      } else {
+        suggestionLines.push(`Schedule (${days} day(s) · ${scenesPerDay} scenes/day, ${locsPerDay} locations/day): Balanced shooting pace for the current scene and location count.`);
       }
-      suggestionLines.push(`Entered budget: ₹${Number(pf.budgetInr).toLocaleString('en-IN')} (planning guidance only — not a vendor quote or exact cost estimate).`);
-      if (pf.budgetAdjustment < 0) {
-        suggestionLines.push('Budget appears tight relative to format-specific planning assumptions and identified high-complexity elements (vehicles, FX, animals).');
+
+      const fmtKey = String(pf.formatProfile || formatLabel).toLowerCase();
+      const locBase = fmtKey.includes('short') ? 1000 : (fmtKey.includes('pilot') || fmtKey.includes('tv') ? 25000 : 50000);
+      const highCostUnit = fmtKey.includes('short') ? 1500 : (fmtKey.includes('pilot') || fmtKey.includes('tv') ? 40000 : 75000);
+      const itemUnit = fmtKey.includes('short') ? 200 : (fmtKey.includes('pilot') || fmtKey.includes('tv') ? 2500 : 5000);
+      const estBaseline = (uniqueLocs * locBase) + (highCostCount * highCostUnit) + (allItems.length * itemUnit);
+
+      if (budget === 0) {
+        suggestionLines.push(`Budget (₹0 · ₹0/day): Zero-budget plan. Rely on owned/borrowed locations, props, and volunteer crew; lock permits early.`);
+      } else if (pf.budgetAdjustment < 0 || (estBaseline > 0 && budget < estBaseline * 0.6)) {
+        const highCostParts = [
+          liveCounts.Vehicles > 0 ? `${liveCounts.Vehicles} vehicle(s)` : '',
+          liveCounts['Practical FX'] > 0 ? `${liveCounts['Practical FX']} practical FX` : '',
+          liveCounts.Animals > 0 ? `${liveCounts.Animals} animal(s)` : '',
+        ].filter(Boolean);
+        const driverNote = highCostParts.length > 0 ? ` Primary cost drivers: ${highCostParts.join(', ')}.` : '';
+        suggestionLines.push(`Budget (₹${budget.toLocaleString('en-IN')} · ₹${budgetPerDay.toLocaleString('en-IN')}/day): Tight for ${formatLabel} planning assumptions (~₹${estBaseline.toLocaleString('en-IN')} reference baseline).${driverNote} Consider practical alternatives or combining locations.`);
+      } else if (estBaseline > 0 && budget >= estBaseline) {
+        suggestionLines.push(`Budget (₹${budget.toLocaleString('en-IN')} · ₹${budgetPerDay.toLocaleString('en-IN')}/day): Healthy planning headroom relative to the current ${allItems.length}-element breakdown (~₹${estBaseline.toLocaleString('en-IN')} reference baseline).`);
+      } else {
+        suggestionLines.push(`Budget (₹${budget.toLocaleString('en-IN')} · ₹${budgetPerDay.toLocaleString('en-IN')}/day): Moderate fit for ${formatLabel} planning assumptions (guidance only — not a vendor quote).`);
       }
+
       if (unconfirmedCnt > 0) {
-        suggestionLines.push(`${unconfirmedCnt} of ${allItems.length} extracted element(s) remain Needs Review — confirm items before finalizing scheduling and budget.`);
+        suggestionLines.push(`Review queue: ${unconfirmedCnt} of ${allItems.length} active element(s) remain Needs Review — confirm or delete unneeded items to sharpen this estimate.`);
+      } else if (allItems.length > 0) {
+        suggestionLines.push(`Review queue: All ${allItems.length} active element(s) are confirmed.`);
       }
     } else {
       suggestionLines.push('Enter both Shoot Days and Budget (₹) and click Analyze Again to generate schedule and budget planning suggestions.');
       if (totalScenes > 0) {
-        suggestionLines.push(`Currently detected: ${totalScenes} scene(s), ${uniqueLocs} location(s), ${allItems.length} extracted element(s).`);
+        suggestionLines.push(`Currently detected: ${totalScenes} scene(s), ${uniqueLocs} location(s), ${allItems.length} active element(s)${deletedCnt > 0 ? ` (${deletedCnt} in Recycle Bin)` : ''}.`);
       }
     }
     const suggestionsCard = {
@@ -1355,7 +1400,7 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
               <span class="material-symbols-outlined text-blue-600 text-[20px]">movie_creation</span>
               <h2 class="font-heading font-bold text-sm sm:text-base text-slate-900 tracking-tight">Deterministic Production Extraction Preview</h2>
             </div>
-            <span class="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold">${extraction?.totalExtracted || 0} Elements</span>
+            <span id="prod-extraction-count-badge" class="px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold">${extraction?.totalExtracted || 0} Elements</span>
           </div>
           <div class="grid grid-cols-3 sm:grid-cols-4 gap-2 text-xs">
             ${['Cast', 'Locations', 'Props', 'Vehicles', 'Costumes', 'Practical FX', 'Animals'].map(cat => `
@@ -1583,6 +1628,12 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
               <span class="text-xs font-bold uppercase tracking-wider text-slate-500 font-heading">Tracked Evidence &amp; Findings</span>
               <span id="findings-count-tag" class="text-[11px] text-slate-400 font-medium">${detail.findings.length} item${detail.findings.length === 1 ? '' : 's'}</span>
             </div>
+            ${type === 'production' ? `
+            <button type="button" id="btn-prod-evidence-recycle-bin" class="anim-trash-btn inline-flex items-center gap-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-[11px] px-2.5 py-1.5 rounded-xl font-semibold shadow-2xs transition-colors cursor-pointer shrink-0" title="Production Evidence Recycle Bin">
+              ${renderRecycleBinIcon('w-3.5 h-3.5', 'text-red-600')}
+              <span class="hidden sm:inline">Recycle Bin</span>
+              <span id="prod-evidence-recycle-bin-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
+            </button>` : ''}
           </div>
           <div id="findings-import-toolbar" class="hidden w-full flex items-center justify-start gap-2 flex-wrap py-2 px-3 rounded-xl bg-blue-50/60 border border-blue-100">
             <label class="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none">
@@ -1639,6 +1690,10 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
   const analysis = resolveAnalysisSync(script, screenplay);
   const availableScenes = getAvailableScenes(screenplay);
   const availableChars = getAvailableCharacters(screenplay, analysis);
+  const currentSceneData = getSceneDetails(Number(store.state.currentSceneId || availableScenes[0]?.number || 1), availableScenes, analysis);
+  const currentCharData = getCharacterDetails(availableChars[0]?.name || '', screenplay, analysis);
+  let prodRecycleBinCtrl = null;
+  let performEvidenceDelete = null;
 
   const backBtn = document.getElementById('analysis-back-btn');
   if (backBtn) {
@@ -1702,12 +1757,31 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     if (deleteBtn) {
       deleteBtn.disabled = selectedIds.length === 0;
     }
+    // Show per-card Delete button strictly ONLY when that card's checkbox is checked
+    cbs.forEach(cb => {
+      const card = cb.closest('[data-evidence-card]');
+      const singleDelBtn = card?.querySelector('.btn-delete-single-evidence');
+      if (!singleDelBtn) return;
+      singleDelBtn.classList.toggle('hidden', !cb.checked);
+      singleDelBtn.classList.toggle('inline-flex', Boolean(cb.checked));
+    });
+  }
+
+  function bindSingleDeleteButtons() {
+    document.querySelectorAll('.btn-delete-single-evidence').forEach(btn => {
+      btn.onclick = async () => {
+        const evidenceId = btn.getAttribute('data-evidence-id') || '';
+        if (!evidenceId || typeof performEvidenceDelete !== 'function') return;
+        await performEvidenceDelete([evidenceId], btn);
+      };
+    });
   }
 
   function bindImportCheckboxes() {
     document.querySelectorAll('.finding-import-cb').forEach(cb => {
       cb.onchange = syncImportSelectionState;
     });
+    bindSingleDeleteButtons();
     syncImportSelectionState();
   }
 
@@ -1716,6 +1790,13 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     const findingsContainer = document.getElementById('findings-list');
     const countTag = document.getElementById('findings-count-tag');
     if (countTag) countTag.textContent = `${currentFindings.length} item${currentFindings.length === 1 ? '' : 's'}`;
+    if (type === 'production') {
+      const prodBadge = document.getElementById('prod-extraction-count-badge');
+      if (prodBadge) {
+        const activeCount = currentFindings.filter(f => f.productionImportable).length;
+        prodBadge.textContent = `${activeCount} Element${activeCount === 1 ? '' : 's'}`;
+      }
+    }
     if (!findingsContainer) return;
     findingsContainer.innerHTML = currentFindings.length === 0
       ? `<div class="bg-white rounded-xl p-4 border border-slate-200/80 text-xs text-slate-500">${type === 'dialogue' ? 'No verified Dialogue findings.' : (type === 'continuity' ? 'No verified Continuity issues found.' : 'No items recorded for this view.')}</div>`
@@ -1975,7 +2056,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
             budgetInr: cleanBudget,
           });
           lastApplied = { shootDays: cleanDays, budgetInr: cleanBudget };
-          const updatedAnalysis = resolveAnalysisSync(script, screenplay);
+          const updatedAnalysis = resolveAnalysisSync(script, screenplay, lastApplied);
           const updatedFindings = buildVectorFindings('production', updatedAnalysis, extractionNow, currentSceneData, currentCharData, screenplay);
           renderFindingsList(updatedFindings);
 
@@ -2007,56 +2088,92 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
       };
     }
 
+    performEvidenceDelete = async (targetIds, triggerBtn = null) => {
+      const uniqueIds = [...new Set((targetIds || []).map(x => String(x || '').trim()).filter(Boolean))];
+      if (uniqueIds.length === 0) return;
+      const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
+        ? window.confirm(`Delete ${uniqueIds.length} selected extracted element(s)? Your screenplay text will not be modified.`)
+        : true;
+      if (!ok) return;
+      if (triggerBtn) triggerBtn.disabled = true;
+      try {
+        if (!isLocalMode()) {
+          const elementsById = {};
+          for (const it of (extractionNow?.items || [])) {
+            if (uniqueIds.includes(it.id)) {
+              elementsById[it.id] = { name: it.name, category: it.category, sceneNumber: it.sceneNumber, sourceSnippet: it.sourceSnippet };
+            }
+          }
+          const delRes = await api.deleteProductionEvidenceRemote(scriptId, uniqueIds, {
+            revisionHash: revHashProd,
+            elementsById,
+          });
+          if (!delRes || typeof delRes.deletedCount !== 'number') {
+            throw new Error('Could not persist deletion on server.');
+          }
+        }
+        let deleted = new Set();
+        try {
+          if (typeof localStorage !== 'undefined') {
+            const raw = localStorage.getItem(delKey);
+            if (raw) deleted = new Set(JSON.parse(raw));
+          }
+        } catch (_) {}
+        for (const id of uniqueIds) deleted.add(id);
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(delKey, JSON.stringify([...deleted]));
+          }
+        } catch (_) {}
+        const updatedFindings = buildVectorFindings('production', resolveAnalysisSync(script, screenplay, lastApplied.shootDays !== null && lastApplied.budgetInr !== null ? lastApplied : null), extractionNow, currentSceneData, currentCharData, screenplay);
+        renderFindingsList(updatedFindings);
+        if (prodRecycleBinCtrl) prodRecycleBinCtrl.refreshBadge();
+        showToast(`Deleted ${uniqueIds.length} extracted element(s) to Recycle Bin.`);
+      } catch (err) {
+        showToast(err?.message || 'Could not delete selected element(s).', 'error');
+      } finally {
+        if (triggerBtn) triggerBtn.disabled = false;
+      }
+    };
+
     if (deleteBtn) {
       deleteBtn.onclick = async () => {
         const selectedIds = [...document.querySelectorAll('.finding-import-cb')]
           .filter(cb => cb.checked)
           .map(cb => cb.getAttribute('data-evidence-id') || '')
           .filter(Boolean);
-        if (selectedIds.length === 0) return;
-        const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
-          ? window.confirm(`Delete ${selectedIds.length} selected extracted element(s)? Your screenplay text will not be modified.`)
-          : true;
-        if (!ok) return;
-        deleteBtn.disabled = true;
+        await performEvidenceDelete(selectedIds, deleteBtn);
+      };
+    }
+
+    bindSingleDeleteButtons();
+
+    prodRecycleBinCtrl = mountProductionRecycleBin({
+      buttonId: 'btn-prod-evidence-recycle-bin',
+      badgeId: 'prod-evidence-recycle-bin-badge',
+      scriptId,
+      moduleType: 'extracted_evidence',
+      title: 'Production Evidence Recycle Bin',
+      emptyLabel: 'No deleted extracted elements in this recycle bin.',
+      onRestored: async () => {
         try {
-          if (!isLocalMode()) {
-            const elementsById = {};
-            for (const it of (extractionNow?.items || [])) {
-              if (selectedIds.includes(it.id)) {
-                elementsById[it.id] = { name: it.name, category: it.category, sceneNumber: it.sceneNumber, sourceSnippet: it.sourceSnippet };
+          if (!isLocalMode() && revHashProd && revHashProd !== 'default') {
+            const deletedRes = await api.fetchDeletedProductionEvidence(scriptId, revHashProd);
+            if (Array.isArray(deletedRes?.deletedIds)) {
+              const serverDeletedIds = [...new Set(deletedRes.deletedIds.map(x => String(x || '').trim()).filter(Boolean))];
+              if (typeof localStorage !== 'undefined') {
+                localStorage.setItem(delKey, JSON.stringify(serverDeletedIds));
               }
             }
-            const delRes = await api.deleteProductionEvidenceRemote(scriptId, selectedIds, {
-              revisionHash: revHashProd,
-              elementsById,
-            });
-            if (!delRes || typeof delRes.deletedCount !== 'number') {
-              throw new Error('Could not persist deletion on server.');
-            }
           }
-          let deleted = new Set();
-          try {
-            if (typeof localStorage !== 'undefined') {
-              const raw = localStorage.getItem(delKey);
-              if (raw) deleted = new Set(JSON.parse(raw));
-            }
-          } catch (_) {}
-          for (const id of selectedIds) deleted.add(id);
-          try {
-            if (typeof localStorage !== 'undefined') {
-              localStorage.setItem(delKey, JSON.stringify([...deleted]));
-            }
-          } catch (_) {}
-          const updatedFindings = buildVectorFindings('production', resolveAnalysisSync(script, screenplay), extractionNow, currentSceneData, currentCharData, screenplay);
-          renderFindingsList(updatedFindings);
-          showToast(`Deleted ${selectedIds.length} extracted element(s) to Recycle Bin.`);
-        } catch (err) {
-          showToast(err?.message || 'Could not delete selected element(s).', 'error');
-        } finally {
-          deleteBtn.disabled = false;
-        }
-      };
+        } catch (_) {}
+        if (!isStillActiveProdMount()) return;
+        const refreshedFindings = buildVectorFindings('production', resolveAnalysisSync(script, screenplay, lastApplied.shootDays !== null && lastApplied.budgetInr !== null ? lastApplied : null), extractionNow, currentSceneData, currentCharData, screenplay);
+        renderFindingsList(refreshedFindings);
+      }
+    });
+    if (!isLocalMode()) {
+      prodRecycleBinCtrl.refreshBadge();
     }
   }
 

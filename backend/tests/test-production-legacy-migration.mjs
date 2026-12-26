@@ -157,4 +157,32 @@ await test('5. awaitActiveLegacyMigration joins in-flight migration & Production
   assert.ok(ia.includes('window.__scriptoraProdMountToken'), 'Must guard against stale mount/script/account responses');
 });
 
+await test('6. Production Analyze Again scope fix, dynamic suggestions, checkbox-gated single delete, and Recycle Bin wiring', () => {
+  const ia = fs.readFileSync(path.join(repoRoot, 'frontend/src/screens/individualAnalysis.js'), 'utf8');
+  const ic = fs.readFileSync(path.join(repoRoot, 'frontend/src/utils/intelligenceClient.js'), 'utf8');
+
+  // 6a. currentSceneData & currentCharData declared inside attachIndividualAnalysisEvents
+  const attachStart = ia.indexOf('export function attachIndividualAnalysisEvents(');
+  assert.ok(attachStart !== -1, 'attachIndividualAnalysisEvents must exist');
+  const attachBody = ia.slice(attachStart);
+  assert.ok(attachBody.includes('const currentSceneData = getSceneDetails('), 'currentSceneData must be declared inside attachIndividualAnalysisEvents');
+  assert.ok(attachBody.includes('const currentCharData = getCharacterDetails('), 'currentCharData must be declared inside attachIndividualAnalysisEvents');
+
+  // 6b. Dynamic analytical Production Suggestions + constraintsOverride support
+  assert.ok(ic.includes('constraintsOverride = null'), 'resolveAnalysisSync must accept constraintsOverride');
+  assert.ok(ia.includes('resolveAnalysisSync(script, screenplay, lastApplied)'), 'Analyze Again must pass newly applied constraints');
+  assert.ok(ia.includes('const liveCounts = { Cast: 0, Locations: 0, Props: 0, Vehicles: 0, Costumes: 0'), 'Suggestions must compute category counts live from active items');
+  assert.ok(ia.includes('Review queue: ${unconfirmedCnt} of ${allItems.length} active element(s)'), 'Suggestions review count must match active elements');
+
+  // 6c. Per-card Delete button hidden by default and toggled ONLY when checkbox is checked
+  assert.ok(ia.includes('btn-delete-single-evidence hidden'), 'Per-card Delete button must be hidden by default');
+  assert.ok(ia.includes("singleDelBtn.classList.toggle('hidden', !cb.checked)"), 'Per-card Delete visibility must be strictly controlled by card checkbox');
+  assert.ok(ia.includes('data-evidence-card="true"'), 'Finding card must expose data-evidence-card for scoped toggle');
+
+  // 6d. Production Evidence Recycle Bin mounted via existing mountProductionRecycleBin
+  assert.ok(ia.includes('id="btn-prod-evidence-recycle-bin"'), 'Production screen must render Recycle Bin button');
+  assert.ok(ia.includes("moduleType: 'extracted_evidence'"), 'Production Recycle Bin must use moduleType extracted_evidence');
+  assert.ok(ia.includes('mountProductionRecycleBin({'), 'Must reuse existing mountProductionRecycleBin component');
+});
+
 console.log(`\nALL ${passed} LEGACY PRODUCTION MIGRATION TESTS PASSED.`);

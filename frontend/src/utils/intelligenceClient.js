@@ -31,7 +31,7 @@ export function resolveScreenplaySync(scriptId) {
   return null;
 }
 
-export function resolveAnalysisSync(script, screenplay = null) {
+export function resolveAnalysisSync(script, screenplay = null, constraintsOverride = null) {
   if (!script && !screenplay) return null;
   const scriptId = script?.id || screenplay?.id || null;
   const sp = screenplay || resolveScreenplaySync(scriptId);
@@ -42,7 +42,9 @@ export function resolveAnalysisSync(script, screenplay = null) {
     const revHash = (() => {
       try { return computeScreenplayHashSync(sp); } catch (_) { return 'default'; }
     })();
-    const constraints = readProductionConstraints({ ownerId, scriptId, revisionHash: revHash });
+    const constraints = (constraintsOverride && typeof constraintsOverride === 'object')
+      ? constraintsOverride
+      : readProductionConstraints({ ownerId, scriptId, revisionHash: revHash });
     try {
       const rawExt = extractProductionBreakdownDeterministic(sp, scriptId);
       extraction = {
