@@ -8,8 +8,14 @@ import { sanitizeCharacterList, cleanCharacterName } from '../utils/characters.j
 import {
   resolveScreenplaySync,
   resolveAnalysisSync,
-  resolveProductionExtractionSync
+  resolveProductionExtractionSync,
+  resolveProductionResourcesSync
 } from '../utils/intelligenceClient.js';
+import {
+  computeLineItemTotal,
+  aggregateProductionResourceCosts,
+  normalizeResourceCosting
+} from '../../../shared/screenplay-core/src/resourceCosting.js';
 import { sendAiChatMessage } from '../services/aiChatClient.js';
 import { ensureUnifiedAiConsent, getAccountAiConsent, revokeAccountAiConsent, getRagConsent, revokeRagConsent } from '../services/intelligenceRagClient.js';
 import { computeImportToolbarState } from '../utils/importToolbarState.js';
@@ -1406,6 +1412,86 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
               Analyze Again
             </button>
           </div>
+
+          <div class="flex flex-col gap-2.5 bg-slate-50/70 border border-slate-200/80 rounded-2xl p-3.5" id="prod-resources-cost-box">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <div class="flex items-center gap-2 min-w-0">
+                <span class="text-xs font-bold text-slate-800 uppercase tracking-wider">Budget Line Items</span>
+                <span id="prod-res-cost-summary" class="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600">No priced items</span>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <button type="button" id="btn-prod-resources-recycle-bin" class="h-7 px-2 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer" title="Resources Recycle Bin">
+                  ${renderRecycleBinIcon('w-3.5 h-3.5', 'text-red-600')}
+                  <span id="prod-resources-recycle-bin-badge" class="hidden px-1 rounded-full bg-rose-100 text-rose-700 text-[9px] font-bold">0</span>
+                </button>
+                <button type="button" id="btn-prod-res-add" class="h-7 px-2.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer">
+                  <span class="material-symbols-outlined text-[14px]">add</span>
+                  <span>Add Cost</span>
+                </button>
+              </div>
+            </div>
+
+            <div id="prod-res-cost-form" class="hidden bg-white rounded-xl p-3 border border-blue-200/80 flex flex-col gap-2.5">
+              <input type="hidden" id="prod-res-edit-id" value="" />
+              <div class="grid grid-cols-2 gap-2">
+                <label class="flex flex-col gap-1 min-w-0">
+                  <span class="text-[10px] font-semibold text-slate-600">Resource Name</span>
+                  <input id="prod-res-name" type="text" placeholder="e.g. Camera package" class="w-full h-8 px-2.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-blue-600" />
+                </label>
+                <label class="flex flex-col gap-1 min-w-0">
+                  <span class="text-[10px] font-semibold text-slate-600">Category</span>
+                  <select id="prod-res-category" class="w-full h-8 px-2 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-blue-600">
+                    <option value="Crew">Crew</option>
+                    <option value="Equipment">Equipment</option>
+                    <option value="Location">Location</option>
+                    <option value="Transport">Transport</option>
+                    <option value="Props">Props</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </label>
+              </div>
+              <label class="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none">
+                <input id="prod-res-included" type="checkbox" class="rounded border-slate-300 text-blue-600 focus:ring-blue-500" checked />
+                <span>Include in budget</span>
+              </label>
+              <div class="grid grid-cols-2 gap-2">
+                <label class="flex flex-col gap-1 min-w-0">
+                  <span class="text-[10px] font-semibold text-slate-600">Basis</span>
+                  <select id="prod-res-basis" class="w-full h-8 px-2 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-blue-600">
+                    <option value="fixed">Fixed</option>
+                    <option value="per_unit">Per Unit</option>
+                    <option value="per_day">Per Day</option>
+                  </select>
+                </label>
+                <label class="flex flex-col gap-1 min-w-0">
+                  <span class="text-[10px] font-semibold text-slate-600">Amount (₹)</span>
+                  <div class="relative flex items-center w-full min-w-0">
+                    <span class="absolute left-2.5 text-[11px] font-semibold text-slate-500 pointer-events-none">₹</span>
+                    <input id="prod-res-amount" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="Enter amount" class="w-full h-8 pl-5 pr-2 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-blue-600" />
+                  </div>
+                </label>
+                <label id="prod-res-qty-wrap" class="hidden flex-col gap-1 min-w-0">
+                  <span class="text-[10px] font-semibold text-slate-600">Quantity</span>
+                  <input id="prod-res-qty" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="1" value="1" class="w-full h-8 px-2.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-blue-600" />
+                </label>
+                <label id="prod-res-days-wrap" class="hidden flex-col gap-1 min-w-0">
+                  <span class="text-[10px] font-semibold text-slate-600">Days</span>
+                  <input id="prod-res-days" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="1" value="1" class="w-full h-8 px-2.5 rounded-lg bg-white border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-blue-600" />
+                </label>
+              </div>
+              <div class="flex items-center justify-between gap-2 pt-1 border-t border-slate-100">
+                <span id="prod-res-line-preview" class="text-[11px] font-bold text-blue-700">Total: —</span>
+                <div class="flex items-center gap-1.5">
+                  <button type="button" id="btn-prod-res-cancel" class="h-7 px-2.5 rounded-lg bg-white border border-slate-200 text-slate-700 text-[11px] font-semibold cursor-pointer">Cancel</button>
+                  <button type="button" id="btn-prod-res-save" class="h-7 px-3 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold cursor-pointer">Save</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="prod-res-cost-list" class="flex flex-col gap-1.5 text-xs">
+              <p class="text-[11px] text-slate-500">No resource costs added yet. Manual Est. Total Cost (₹) is used if entered.</p>
+            </div>
+          </div>
         </section>
       `;
     }
@@ -2004,6 +2090,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     let budgetDirty = false;
     let reqDaysDirty = false;
     let estCostDirty = false;
+    let liveResources = resolveProductionResourcesSync(scriptId);
     let liveRecalcSeq = 0;
 
     const readCurrentInputConstraints = () => ({
@@ -2016,7 +2103,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     const recalculateProductionLive = () => {
       const seq = ++liveRecalcSeq;
       const liveConstraints = readCurrentInputConstraints();
-      const updatedAnalysis = resolveAnalysisSync(script, screenplay, liveConstraints);
+      const updatedAnalysis = resolveAnalysisSync(script, screenplay, liveConstraints, liveResources);
       if (seq !== liveRecalcSeq) return updatedAnalysis; // discard stale calculation
       applyLiveProductionScore(updatedAnalysis, liveConstraints);
       return updatedAnalysis;
@@ -2229,6 +2316,266 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     }
 
     bindSingleDeleteButtons();
+
+    const resRbCtrl = mountProductionRecycleBin({
+      buttonId: 'btn-prod-resources-recycle-bin',
+      badgeId: 'prod-resources-recycle-bin-badge',
+      scriptId,
+      moduleType: 'resources',
+      scope: 'script',
+      title: 'Resources Recycle Bin',
+      emptyLabel: 'No deleted resources in this recycle bin.',
+      onRestored: async () => {
+        if (!isStillActiveProdMount()) return;
+        const fresh = await api.getProductionResources(scriptId).catch(() => liveResources);
+        liveResources = Array.isArray(fresh) ? fresh : [];
+        renderResourceCostList();
+        recalculateProductionLive();
+      }
+    });
+
+    const resSummaryEl = document.getElementById('prod-res-cost-summary');
+    const resListEl = document.getElementById('prod-res-cost-list');
+    const resFormEl = document.getElementById('prod-res-cost-form');
+    const resAddBtn = document.getElementById('btn-prod-res-add');
+    const resCancelBtn = document.getElementById('btn-prod-res-cancel');
+    const resSaveBtn = document.getElementById('btn-prod-res-save');
+    const resEditIdEl = document.getElementById('prod-res-edit-id');
+    const resNameEl = document.getElementById('prod-res-name');
+    const resCatEl = document.getElementById('prod-res-category');
+    const resIncludedEl = document.getElementById('prod-res-included');
+    const resBasisEl = document.getElementById('prod-res-basis');
+    const resAmtEl = document.getElementById('prod-res-amount');
+    const resQtyWrap = document.getElementById('prod-res-qty-wrap');
+    const resQtyEl = document.getElementById('prod-res-qty');
+    const resDaysWrap = document.getElementById('prod-res-days-wrap');
+    const resDaysEl = document.getElementById('prod-res-days');
+    const resPreviewEl = document.getElementById('prod-res-line-preview');
+    let resOpSeq = 0;
+
+    const syncResBasisFields = () => {
+      const basis = resBasisEl?.value || 'fixed';
+      if (resQtyWrap) resQtyWrap.classList.toggle('hidden', basis === 'fixed');
+      if (resQtyWrap) resQtyWrap.classList.toggle('flex', basis !== 'fixed');
+      if (resDaysWrap) resDaysWrap.classList.toggle('hidden', basis !== 'per_day');
+      if (resDaysWrap) resDaysWrap.classList.toggle('flex', basis === 'per_day');
+      const rawAmt = String(resAmtEl?.value || '').trim();
+      const total = rawAmt !== ''
+        ? computeLineItemTotal({
+            amountInr: rawAmt,
+            basis,
+            quantity: basis === 'fixed' ? 1 : (resQtyEl?.value || ''),
+            days: basis === 'per_day' ? (resDaysEl?.value || '') : null,
+          })
+        : null;
+      if (resPreviewEl) resPreviewEl.textContent = total !== null ? `Total: ₹${total.toLocaleString('en-IN')}` : 'Total: —';
+    };
+
+    const resetResForm = () => {
+      if (resEditIdEl) resEditIdEl.value = '';
+      if (resNameEl) resNameEl.value = '';
+      if (resCatEl) resCatEl.value = 'Crew';
+      if (resIncludedEl) resIncludedEl.checked = true;
+      if (resBasisEl) resBasisEl.value = 'fixed';
+      if (resAmtEl) resAmtEl.value = '';
+      if (resQtyEl) resQtyEl.value = '1';
+      if (resDaysEl) resDaysEl.value = '1';
+      syncResBasisFields();
+    };
+
+    const renderResourceCostList = () => {
+      const summary = aggregateProductionResourceCosts(liveResources, scriptId);
+      if (resSummaryEl) {
+        if (summary.calculationSource === 'line_items' && summary.estimatedTotalCostInr !== null) {
+          resSummaryEl.textContent = `₹${summary.estimatedTotalCostInr.toLocaleString('en-IN')} (${summary.includedLineItemCount} item${summary.includedLineItemCount === 1 ? '' : 's'})`;
+          resSummaryEl.className = 'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700';
+        } else {
+          resSummaryEl.textContent = 'No priced items';
+          resSummaryEl.className = 'text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-600';
+        }
+      }
+      if (!resListEl) return;
+      if (!Array.isArray(liveResources) || liveResources.length === 0) {
+        resListEl.innerHTML = `<p class="text-[11px] text-slate-500">No resource costs added yet. Manual Est. Total Cost (₹) is used if entered.</p>`;
+        return;
+      }
+      resListEl.innerHTML = liveResources.map(r => {
+        const c = r.costing;
+        const total = c ? computeLineItemTotal(c) : null;
+        const isInc = Boolean(c?.includedInBudget);
+        const basisText = !c
+          ? 'Unpriced'
+          : (c.basis === 'fixed'
+              ? `Fixed · ₹${Number(c.amountInr ?? 0).toLocaleString('en-IN')}`
+              : (c.basis === 'per_unit'
+                  ? `₹${Number(c.amountInr ?? 0).toLocaleString('en-IN')} × ${c.quantity || 1}`
+                  : `₹${Number(c.amountInr ?? 0).toLocaleString('en-IN')} × ${c.quantity || 1} × ${c.days || 1}d`));
+        return `
+          <div class="bg-white rounded-xl p-2.5 border border-slate-200/80 flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0 flex-1">
+              <input type="checkbox" class="prod-res-toggle rounded border-slate-300 text-blue-600 shrink-0 cursor-pointer" data-res-id="${escapeHtml(r.id)}" ${isInc ? 'checked' : ''} ${total === null ? 'disabled' : ''} title="Include in budget" />
+              <div class="min-w-0 flex-1">
+                <p class="font-semibold text-slate-900 text-xs truncate">${escapeHtml(r.name || 'Resource')}</p>
+                <p class="text-[10px] text-slate-500 truncate">${escapeHtml(r.category || 'Resource')} · ${escapeHtml(basisText)}</p>
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <span class="text-[11px] font-bold ${isInc && total !== null ? 'text-blue-700' : 'text-slate-400'}">${total !== null ? `₹${total.toLocaleString('en-IN')}` : '—'}</span>
+              <button type="button" class="prod-res-edit text-[10px] font-semibold text-slate-600 hover:text-blue-700 px-1.5 py-0.5 rounded border border-slate-200 cursor-pointer" data-res-id="${escapeHtml(r.id)}">Edit</button>
+              <button type="button" class="prod-res-del text-[10px] font-semibold text-rose-600 hover:bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200 cursor-pointer" data-res-id="${escapeHtml(r.id)}">Delete</button>
+            </div>
+          </div>`;
+      }).join('');
+
+      resListEl.querySelectorAll('.prod-res-toggle').forEach(cb => {
+        cb.onchange = async () => {
+          const rid = cb.getAttribute('data-res-id');
+          const target = liveResources.find(x => x.id === rid);
+          if (!target || !target.costing) return;
+          const nextCosting = { ...target.costing, includedInBudget: Boolean(cb.checked) };
+          const seq = ++resOpSeq;
+          target.costing = nextCosting;
+          renderResourceCostList();
+          recalculateProductionLive();
+          try {
+            const saved = await api.updateProductionResource(scriptId, rid, { costing: nextCosting });
+            if (seq !== resOpSeq || !isStillActiveProdMount()) return;
+            const idx = liveResources.findIndex(x => x.id === rid);
+            if (idx !== -1 && saved?.id) liveResources[idx] = saved;
+            renderResourceCostList();
+            recalculateProductionLive();
+          } catch (err) {
+            showToast(err?.message || 'Could not update resource inclusion.', 'error');
+          }
+        };
+      });
+
+      resListEl.querySelectorAll('.prod-res-edit').forEach(btn => {
+        btn.onclick = () => {
+          const rid = btn.getAttribute('data-res-id');
+          const r = liveResources.find(x => x.id === rid);
+          if (!r || !resFormEl) return;
+          if (resEditIdEl) resEditIdEl.value = r.id;
+          if (resNameEl) resNameEl.value = r.name || '';
+          if (resCatEl) resCatEl.value = r.category || 'Crew';
+          if (resIncludedEl) resIncludedEl.checked = r.costing ? Boolean(r.costing.includedInBudget) : true;
+          if (resBasisEl) resBasisEl.value = r.costing?.basis || 'fixed';
+          if (resAmtEl) resAmtEl.value = r.costing?.amountInr !== null && r.costing?.amountInr !== undefined ? String(r.costing.amountInr) : '';
+          if (resQtyEl) resQtyEl.value = String(r.costing?.quantity || 1);
+          if (resDaysEl) resDaysEl.value = String(r.costing?.days || 1);
+          syncResBasisFields();
+          resFormEl.classList.remove('hidden');
+        };
+      });
+
+      resListEl.querySelectorAll('.prod-res-del').forEach(btn => {
+        btn.onclick = async () => {
+          const rid = btn.getAttribute('data-res-id');
+          if (!rid) return;
+          const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
+            ? window.confirm('Move this resource to the Resources Recycle Bin?')
+            : true;
+          if (!ok) return;
+          btn.disabled = true;
+          try {
+            await api.deleteProductionResource(scriptId, rid);
+            liveResources = liveResources.filter(x => x.id !== rid);
+            renderResourceCostList();
+            recalculateProductionLive();
+            resRbCtrl.refreshBadge();
+            showToast('Resource moved to Recycle Bin.');
+          } catch (err) {
+            showToast(err?.message || 'Could not delete resource.', 'error');
+            btn.disabled = false;
+          }
+        };
+      });
+    };
+
+    if (resAddBtn && resFormEl) {
+      resAddBtn.onclick = () => {
+        resetResForm();
+        resFormEl.classList.remove('hidden');
+      };
+    }
+    if (resCancelBtn && resFormEl) {
+      resCancelBtn.onclick = () => {
+        resetResForm();
+        resFormEl.classList.add('hidden');
+      };
+    }
+    [resBasisEl, resAmtEl, resQtyEl, resDaysEl].forEach(el => {
+      if (!el) return;
+      el.oninput = syncResBasisFields;
+      el.onchange = syncResBasisFields;
+    });
+    if (resSaveBtn && resFormEl) {
+      resSaveBtn.onclick = async () => {
+        const name = String(resNameEl?.value || '').trim();
+        if (!name) {
+          showToast('Enter a resource name.', 'warning');
+          return;
+        }
+        const basis = resBasisEl?.value || 'fixed';
+        const rawAmt = String(resAmtEl?.value || '').trim();
+        const costingInput = rawAmt === '' && !resIncludedEl?.checked
+          ? null
+          : {
+              includedInBudget: Boolean(resIncludedEl?.checked),
+              amountInr: rawAmt,
+              basis,
+              quantity: basis === 'fixed' ? 1 : (resQtyEl?.value || ''),
+              days: basis === 'per_day' ? (resDaysEl?.value || '') : null,
+            };
+        const check = normalizeResourceCosting(costingInput, { strict: false });
+        if (!check.valid) {
+          showToast(check.error || 'Enter valid costing values.', 'warning');
+          return;
+        }
+        const payload = {
+          name,
+          category: resCatEl?.value || 'Crew',
+          costing: check.costing,
+        };
+        const editId = String(resEditIdEl?.value || '').trim();
+        const seq = ++resOpSeq;
+        resSaveBtn.disabled = true;
+        try {
+          let saved;
+          if (editId) {
+            saved = await api.updateProductionResource(scriptId, editId, payload);
+            if (seq !== resOpSeq || !isStillActiveProdMount()) return;
+            const idx = liveResources.findIndex(x => x.id === editId);
+            if (idx !== -1) liveResources[idx] = saved;
+            else if (saved?.id) liveResources.push(saved);
+          } else {
+            saved = await api.createProductionResource(scriptId, payload);
+            if (seq !== resOpSeq || !isStillActiveProdMount()) return;
+            liveResources = [...liveResources.filter(x => x.id !== saved?.id), saved];
+          }
+          resetResForm();
+          resFormEl.classList.add('hidden');
+          renderResourceCostList();
+          recalculateProductionLive();
+          showToast(editId ? 'Resource cost updated.' : 'Resource cost added.');
+        } catch (err) {
+          showToast(err?.message || 'Could not save resource cost.', 'error');
+        } finally {
+          resSaveBtn.disabled = false;
+        }
+      };
+    }
+
+    renderResourceCostList();
+    if (!isLocalMode()) {
+      resRbCtrl.refreshBadge();
+      api.getProductionResources(scriptId).then(remoteList => {
+        if (!isStillActiveProdMount() || !Array.isArray(remoteList)) return;
+        liveResources = remoteList;
+        renderResourceCostList();
+        recalculateProductionLive();
+      }).catch(() => {});
+    }
 
     prodRecycleBinCtrl = mountProductionRecycleBin({
       buttonId: 'btn-prod-evidence-recycle-bin',

@@ -9,6 +9,7 @@ import {
   screenplayToFountainText
 } from './deterministic/screenplayParser.js';
 import { extractProductionBreakdownDeterministic } from './deterministic/productionExtractor.js';
+import { aggregateProductionResourceCosts, buildResourceCostCacheKey } from '../../../shared/screenplay-core/src/resourceCosting.js';
 import {
   answerQueryDeterministic,
   buildDeterministicBrief
@@ -49,11 +50,12 @@ export function analyzeIntelligence(scriptId, { screenplayOverride = null, force
     : {};
   const persistedConstraints = constraintsMap[targetHash] || constraintsMap.latest || null;
 
-  // Check if Production Schedule provides actual assigned shooting days
-  const scheduleDays = Array.isArray(db.productionSchedule)
-    ? db.productionSchedule.filter(d => d.scriptId === scriptId && Array.isArray(d.sceneNumbers) && d.sceneNumbers.length > 0)
+  // Aggregate active script-scoped Production Resources costing (NEVER invent schedule row counts as required days)
+  const scriptResources = Array.isArray(db.productionResources)
+    ? db.productionResources.filter(r => r.scriptId === scriptId)
     : [];
-  const scheduleRequiredDays = scheduleDays.length > 0 ? scheduleDays.length : null;
+  const costSummary = aggregateProductionResourceCosts(scriptResources, scriptId);
+  const resourceCostKey = buildResourceCostCacheKey(scriptResources, scriptId);
 
   const deletedBinEntries = Array.isArray(db.productionRecycleBin)
     ? db.productionRecycleBin.filter(entry =>
@@ -68,7 +70,7 @@ export function analyzeIntelligence(scriptId, { screenplayOverride = null, force
   const constraintsKey = persistedConstraints
     ? `${persistedConstraints.shootDays ?? 'n'}:${persistedConstraints.budgetInr ?? 'n'}:${persistedConstraints.estimatedRequiredDays ?? 'n'}:${persistedConstraints.estimatedTotalCostInr ?? 'n'}`
     : 'none';
-  const cacheVariantKey = `${targetHash}|${constraintsKey}|${scheduleRequiredDays ?? 'n'}|${deletedIdsKey}`;
+  const cacheVariantKey = `${targetHash}|${constraintsKey}|${resourceCostKey}|${deletedIdsKey}`;
 
   if (!force && !screenplayOverride) {
     const cachedEntry = analysisCache.get(scriptId);
@@ -97,10 +99,12 @@ export function analyzeIntelligence(scriptId, { screenplayOverride = null, force
         byCategory[it.category]++;
       }
     }
-    const effectiveReqDays = persistedConstraints?.estimatedRequiredDays ?? scheduleRequiredDays ?? null;
-    const requiredDaysSource = persistedConstraints?.estimatedRequiredDays !== null && persistedConstraints?.estimatedRequiredDays !== undefined
-      ? 'user'
-      : (scheduleRequiredDays !== null ? 'schedule' : null);
+    const effectiveReqDays = persistedConstraints?.estimatedRequiredDays ?? null;
+    const requiredDaysSource = effectiveReqDays !== null ? 'user' : null;
+    const hasLineItems = costSummary.calculationSource === 'line_items' && typeof costSummary.estimatedTotalCostInr === 'number';
+    const manualCost = persistedConstraints?.estimatedTotalCostInr ?? null;
+    const resolvedEstCost = hasLineItems ? costSummary.estimatedTotalCostInr : manualCost;
+    const resolvedCostSource = hasLineItems ? 'line_items' : (manualCost !== null ? 'user_estimate' : null);
 
     productionExtraction = {
       ...rawExt,
@@ -109,16 +113,22 @@ export function analyzeIntelligence(scriptId, { screenplayOverride = null, force
       totalExtracted: activeItems.length,
       byCategory,
       deletedCount: deletedIdSet.size,
+      costSummary,
       constraints: persistedConstraints
         ? {
             shootDays: persistedConstraints.shootDays ?? null,
             budgetInr: persistedConstraints.budgetInr ?? null,
             estimatedRequiredDays: effectiveReqDays,
             requiredDaysSource,
-            estimatedTotalCostInr: persistedConstraints.estimatedTotalCostInr ?? null,
-            estimatedCostSource: (persistedConstraints.estimatedTotalCostInr !== null && persistedConstraints.estimatedTotalCostInr !== undefined) ? 'user' : null,
+            estimatedTotalCostInr: resolvedEstCost,
+            estimatedCostSource: resolvedCostSource,
           }
-        : (scheduleRequiredDays !== null ? { estimatedRequiredDays: scheduleRequiredDays, requiredDaysSource: 'schedule' } : null),
+        : (hasLineItems
+            ? {
+                estimatedTotalCostInr: costSummary.estimatedTotalCostInr,
+                estimatedCostSource: 'line_items',
+              }
+            : null),
     };
   } catch (err) {
     productionExtraction = {

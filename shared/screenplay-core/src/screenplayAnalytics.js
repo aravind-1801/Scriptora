@@ -942,6 +942,15 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     ? Math.max(0, Number(productionExtraction.deletedCount))
     : 0;
 
+  // Budget cost precedence: 1) verified structured resource line items, 2) explicit manual estimate, 3) null (NOT_ASSESSED)
+  const costSummary = productionExtraction?.costSummary || null;
+  const hasLineItemsCost = costSummary && costSummary.calculationSource === 'line_items' && typeof costSummary.estimatedTotalCostInr === 'number' && Number.isFinite(costSummary.estimatedTotalCostInr);
+  const manualEstCost = prodConstraints?.estimatedTotalCostInr ?? productionExtraction?.estimatedTotalCostInr ?? null;
+  const resolvedEstCost = hasLineItemsCost ? costSummary.estimatedTotalCostInr : manualEstCost;
+  const resolvedCostSource = hasLineItemsCost
+    ? 'line_items'
+    : (manualEstCost !== null && manualEstCost !== undefined ? 'user_estimate' : null);
+
   const productionFeasibility = computeProductionScore({
     totalScenes,
     headingCoverage,
@@ -951,8 +960,8 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     estimatedRequiredDays: prodConstraints?.estimatedRequiredDays ?? productionExtraction?.estimatedRequiredDays ?? null,
     requiredDaysSource: prodConstraints?.requiredDaysSource ?? productionExtraction?.requiredDaysSource ?? null,
     availableBudgetInr: prodConstraints?.budgetInr ?? null,
-    estimatedTotalCostInr: prodConstraints?.estimatedTotalCostInr ?? productionExtraction?.estimatedTotalCostInr ?? null,
-    estimatedCostSource: prodConstraints?.estimatedCostSource ?? productionExtraction?.estimatedCostSource ?? null,
+    estimatedTotalCostInr: resolvedEstCost,
+    estimatedCostSource: resolvedCostSource,
     activeElementCount: prodItemsCount,
     unconfirmedElementCount: prodUnconfirmedCount,
     deletedElementCount: prodDeletedCount,

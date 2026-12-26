@@ -186,8 +186,11 @@ export function computeProductionScore({
     suggestions.push('Schedule feasibility has not been assessed because required shooting days are not yet estimated.');
   }
 
+  const resolvedCostSource = estCost !== null
+    ? (estimatedCostSource === 'line_items' ? 'line_items' : 'user_estimate')
+    : null;
   if (budgetAssessed) {
-    const srcLabel = estimatedCostSource === 'line_items' ? 'verified production cost line items' : 'your estimated production cost';
+    const srcLabel = resolvedCostSource === 'line_items' ? 'structured resource line items' : 'your estimated production cost';
     if (estCost === 0) {
       suggestions.push(`Available budget: ₹${availBudget.toLocaleString('en-IN')}. Estimated production cost: ₹0 (${srcLabel}). Your plan covers the estimated cost.`);
     } else if (availBudget < estCost) {
@@ -249,7 +252,7 @@ export function computeProductionScore({
         weight: PRODUCTION_SCORE_WEIGHTS.budget,
         availableBudgetInr: availBudget,
         estimatedTotalCostInr: estCost,
-        estimatedCostSource: estCost !== null ? (estimatedCostSource || 'user') : null,
+        estimatedCostSource: resolvedCostSource,
         fitPct: budgetRatioPct,
       },
     },

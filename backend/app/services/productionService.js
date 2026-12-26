@@ -1,6 +1,7 @@
 import { db, persistScriptState } from '../models/db.js';
 import { restorePlanningBeatFromBin } from './planningService.js';
 import { extractProductionBreakdownDeterministic } from './deterministic/productionExtractor.js';
+import { normalizeResourceCosting, aggregateProductionResourceCosts } from '../../../shared/screenplay-core/src/resourceCosting.js';
 
 // Pre-Production Service: Foundational Data Architecture & Operations
 // Supports standalone screenplay production workspaces as well as multi-screenplay projects.
@@ -723,21 +724,30 @@ export function deleteProductionScheduleDay(scriptId, dayNumber) {
 }
 
 // 9. RESOURCES / DIRECTORY CRUD
+export function getProductionResourceCostSummary(scriptId) {
+  const resources = (db.productionResources || []).filter(r => r.scriptId === scriptId);
+  return aggregateProductionResourceCosts(resources, scriptId);
+}
+
 export function createProductionResource(scriptId, resData) {
+  const { costing } = normalizeResourceCosting(resData?.costing, { strict: true });
   const newRes = {
-    id: `res-${Date.now()}`,
+    id: `res-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     scriptId,
     category: resData.category || "Crew",
-    name: resData.name,
+    name: String(resData.name || '').trim() || 'Resource',
     role: resData.role || "",
     department: resData.department || resData.category || "Production",
     scenes: resData.scenes || [],
     status: resData.status || "Confirmed",
     contactRestricted: resData.contactRestricted || false,
     contact: resData.contact || "",
-    notes: resData.notes || ""
+    notes: resData.notes || "",
+    costing,
   };
   db.productionResources.push(newRes);
+  notifyIntelligenceCacheInvalidated(scriptId);
+  persistScriptState(scriptId);
   logProductionAudit(scriptId, {
     action: "ADD_RESOURCE",
     category: "DIRECTORY",
@@ -749,8 +759,21 @@ export function createProductionResource(scriptId, resData) {
 
 export function updateProductionResource(scriptId, resId, updates) {
   const res = db.productionResources.find(r => r.scriptId === scriptId && r.id === resId);
-  if (!res) throw new Error("Resource not found");
-  Object.assign(res, updates);
+  if (!res) throw Object.assign(new Error("Resource not found"), { status: 404 });
+  const nextUpdates = { ...(updates || {}) };
+  // Never trust client-computed totals
+  delete nextUpdates.totalInr;
+  delete nextUpdates.estimatedTotalCostInr;
+  delete nextUpdates.costSummary;
+  delete nextUpdates.scriptId;
+  delete nextUpdates.id;
+  if (Object.prototype.hasOwnProperty.call(updates || {}, 'costing')) {
+    const { costing } = normalizeResourceCosting(updates.costing, { strict: true });
+    nextUpdates.costing = costing;
+  }
+  Object.assign(res, nextUpdates);
+  notifyIntelligenceCacheInvalidated(scriptId);
+  persistScriptState(scriptId);
   logProductionAudit(scriptId, {
     action: "UPDATE_RESOURCE",
     category: "DIRECTORY",
@@ -762,7 +785,7 @@ export function updateProductionResource(scriptId, resId, updates) {
 
 export function deleteProductionResource(scriptId, resId) {
   const idx = db.productionResources.findIndex(r => r.scriptId === scriptId && r.id === resId);
-  if (idx === -1) throw new Error("Resource not found");
+  if (idx === -1) throw Object.assign(new Error("Resource not found"), { status: 404 });
   const removed = db.productionResources.splice(idx, 1)[0];
   const binItem = pushToProductionRecycleBin(scriptId, 'resources', {
     entityId: removed.id,
@@ -770,6 +793,8 @@ export function deleteProductionResource(scriptId, resId) {
     subtitle: `${removed.category || 'Resource'} · ${removed.role || ''}`.replace(/\s*·\s*$/, ''),
     snapshot: removed
   });
+  notifyIntelligenceCacheInvalidated(scriptId);
+  persistScriptState(scriptId);
   logProductionAudit(scriptId, {
     action: "DELETE_RESOURCE",
     category: "DIRECTORY",
@@ -994,7 +1019,7 @@ export async function restoreProductionRecycleBinItem(scriptId, binId, { restore
     sourceVersion: "Draft 1.0"
   });
   await persistScriptState(scriptId, { throwOnError: true });
-  if (entry.moduleType === 'extracted_evidence') notifyIntelligenceCacheInvalidated(scriptId);
+  if (entry.moduleType === 'extracted_evidence' || entry.moduleType === 'resources') notifyIntelligenceCacheInvalidated(scriptId);
   return {
     success: true,
     moduleType: entry.moduleType,
@@ -1084,7 +1109,7 @@ export async function restoreAllProductionRecycleBin({ user = null, scriptId = n
   db.productionRecycleBin = remaining;
   for (const sid of touchedScripts) {
     await persistScriptState(sid, { throwOnError: true });
-    if (moduleType === 'extracted_evidence') notifyIntelligenceCacheInvalidated(sid);
+    if (moduleType === 'extracted_evidence' || moduleType === 'resources') notifyIntelligenceCacheInvalidated(sid);
   }
   return { success: true, moduleType, restoredCount, restoredParents, failures };
 }
@@ -1145,7 +1170,7 @@ export async function permanentlyDeleteProductionRecycleBinItem(scriptId, binId,
     sourceVersion: "Draft 1.0"
   });
   await persistScriptState(scriptId, { throwOnError: true });
-  if (entry.moduleType === 'extracted_evidence') notifyIntelligenceCacheInvalidated(scriptId);
+  if (entry.moduleType === 'extracted_evidence' || entry.moduleType === 'resources') notifyIntelligenceCacheInvalidated(scriptId);
   return { success: true, removedId: binId, moduleType: removed.moduleType };
 }
 

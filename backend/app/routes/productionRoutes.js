@@ -47,12 +47,23 @@ export async function handleProductionRoutes({ req, res, url, pathname, method }
     const scriptId = prodResMatch[1];
     if (method === 'GET') {
       const category = url.searchParams.get('category');
-      sendJson(res, 200, { resources: productionService.getProductionResources(scriptId, category) });
+      sendJson(res, 200, {
+        resources: productionService.getProductionResources(scriptId, category),
+        costSummary: productionService.getProductionResourceCostSummary(scriptId),
+      });
       return true;
     }
     if (method === 'POST') {
       const body = await readBody(req);
-      sendJson(res, 201, { resource: productionService.createProductionResource(scriptId, body) });
+      try {
+        const resource = productionService.createProductionResource(scriptId, body);
+        sendJson(res, 201, {
+          resource,
+          costSummary: productionService.getProductionResourceCostSummary(scriptId),
+        });
+      } catch (err) {
+        sendJson(res, err.status || 400, { error: err.message });
+      }
       return true;
     }
   }
@@ -63,11 +74,27 @@ export async function handleProductionRoutes({ req, res, url, pathname, method }
     const resId = prodResDetailMatch[2];
     if (method === 'PUT') {
       const body = await readBody(req);
-      sendJson(res, 200, { resource: productionService.updateProductionResource(scriptId, resId, body) });
+      try {
+        const resource = productionService.updateProductionResource(scriptId, resId, body);
+        sendJson(res, 200, {
+          resource,
+          costSummary: productionService.getProductionResourceCostSummary(scriptId),
+        });
+      } catch (err) {
+        sendJson(res, err.status || 400, { error: err.message });
+      }
       return true;
     }
     if (method === 'DELETE') {
-      sendJson(res, 200, productionService.deleteProductionResource(scriptId, resId));
+      try {
+        const deleted = productionService.deleteProductionResource(scriptId, resId);
+        sendJson(res, 200, {
+          ...deleted,
+          costSummary: productionService.getProductionResourceCostSummary(scriptId),
+        });
+      } catch (err) {
+        sendJson(res, err.status || 400, { error: err.message });
+      }
       return true;
     }
   }

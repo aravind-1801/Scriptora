@@ -4148,16 +4148,19 @@ export async function createProductionResource(scriptId, resData) {
     });
     if (res?.resource) {
       const list = await getProductionResources(scriptId);
-      list.push(res.resource);
-      localStorage.setItem(getUserStorageKey(`prod_res_${scriptId}`), JSON.stringify(list));
-      localStorage.setItem(getUserStorageKey(`prod_resources_${scriptId}`), JSON.stringify(list));
+      const deduped = list.filter(r => r.id !== res.resource.id);
+      deduped.push(res.resource);
+      localStorage.setItem(getUserStorageKey(`prod_res_${scriptId}`), JSON.stringify(deduped));
+      localStorage.setItem(getUserStorageKey(`prod_resources_${scriptId}`), JSON.stringify(deduped));
       return res.resource;
     }
-  } catch (e) {}
+  } catch (e) {
+    if (e?.status && e.status < 500) throw e;
+  }
 
   const list = await getProductionResources(scriptId);
   const newRes = {
-    id: `res-${Date.now()}`,
+    id: `res-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     scriptId,
     category: resData.category || "Crew",
     name: resData.name,
@@ -4167,7 +4170,8 @@ export async function createProductionResource(scriptId, resData) {
     status: resData.status || "Confirmed",
     contactRestricted: resData.contactRestricted || false,
     contact: resData.contact || "",
-    notes: resData.notes || ""
+    notes: resData.notes || "",
+    costing: resData.costing ?? null,
   };
   list.push(newRes);
   if (isLocalMode()) {
@@ -4189,11 +4193,14 @@ export async function updateProductionResource(scriptId, resId, updates) {
       const list = await getProductionResources(scriptId);
       const idx = list.findIndex(r => r.id === resId);
       if (idx !== -1) list[idx] = res.resource;
+      else list.push(res.resource);
       localStorage.setItem(getUserStorageKey(`prod_res_${scriptId}`), JSON.stringify(list));
       localStorage.setItem(getUserStorageKey(`prod_resources_${scriptId}`), JSON.stringify(list));
       return res.resource;
     }
-  } catch (e) {}
+  } catch (e) {
+    if (e?.status && e.status < 500) throw e;
+  }
 
   const list = await getProductionResources(scriptId);
   const item = list.find(r => r.id === resId);

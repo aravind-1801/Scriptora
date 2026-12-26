@@ -10,6 +10,22 @@ import { analyzeScreenplayDeterministic, computeScreenplayHashSync } from '../en
 import { extractProductionBreakdownDeterministic } from '../engine/productionExtractor.js';
 import { readProductionConstraints } from './productionConstraints.js';
 import { getActiveOwnerScope } from './aiInsightCache.js';
+import { aggregateProductionResourceCosts } from '../../../shared/screenplay-core/src/resourceCosting.js';
+
+export function resolveProductionResourcesSync(scriptId) {
+  if (!scriptId) return [];
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(api.getUserStorageKey(`prod_res_${scriptId}`))
+        || localStorage.getItem(api.getUserStorageKey(`prod_resources_${scriptId}`));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    }
+  } catch (_) {}
+  return [];
+}
 
 export function resolveScreenplaySync(scriptId) {
   if (!scriptId) return null;
@@ -31,7 +47,7 @@ export function resolveScreenplaySync(scriptId) {
   return null;
 }
 
-export function resolveAnalysisSync(script, screenplay = null, constraintsOverride = null) {
+export function resolveAnalysisSync(script, screenplay = null, constraintsOverride = null, resourcesOverride = null) {
   if (!script && !screenplay) return null;
   const scriptId = script?.id || screenplay?.id || null;
   const sp = screenplay || resolveScreenplaySync(scriptId);
@@ -70,6 +86,10 @@ export function resolveAnalysisSync(script, screenplay = null, constraintsOverri
           byCategory[it.category]++;
         }
       }
+      const resources = Array.isArray(resourcesOverride)
+        ? resourcesOverride
+        : resolveProductionResourcesSync(scriptId);
+      const costSummary = aggregateProductionResourceCosts(resources, scriptId);
       extraction = {
         ...rawExt,
         status: 'completed',
@@ -77,6 +97,7 @@ export function resolveAnalysisSync(script, screenplay = null, constraintsOverri
         totalExtracted: items.length,
         byCategory,
         deletedCount,
+        costSummary,
         constraints,
       };
     } catch (_) {
