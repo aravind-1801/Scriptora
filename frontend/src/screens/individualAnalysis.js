@@ -1406,7 +1406,7 @@ function renderMainVisualContent(type, analysis, extraction, screenplayContext =
             ${['Cast', 'Locations', 'Props', 'Vehicles', 'Costumes', 'Practical FX', 'Animals'].map(cat => `
               <div class="bg-slate-50 rounded-xl p-2.5 border border-slate-200/70">
                 <span class="text-[10px] font-bold uppercase text-slate-400 block">${cat}</span>
-                <span class="font-heading text-base font-bold text-slate-900">${bc[cat] || 0}</span>
+                <span class="font-heading text-base font-bold text-slate-900" data-prod-cat-count="${cat}">${bc[cat] || 0}</span>
               </div>
             `).join('')}
           </div>
@@ -1563,9 +1563,14 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
   const initSnap = hasContent
     ? assembleAtomicScoreSnapshot({ ownerId: getActiveOwnerScope(store), scriptId, clientRevisionHash: analysis?.contentSha256 || 'default', analysis })
     : { ready: false, scores: null };
-  const rawScore = (type === 'scene' || !initSnap.ready)
+  const hasProdSavedInputs = type === 'production' && typeof analysis?.scores?.production === 'number' && Number.isFinite(analysis.scores.production);
+  const rawScore = (type === 'scene')
     ? null
-    : (scoreKeyMap[type] ? (initSnap.scores?.[scoreKeyMap[type]] ?? null) : null);
+    : (hasProdSavedInputs
+        ? Math.max(0, Math.min(96, Math.round(analysis.scores.production)))
+        : (!initSnap.ready
+            ? null
+            : (scoreKeyMap[type] ? (initSnap.scores?.[scoreKeyMap[type]] ?? null) : null)));
   const displayScore = rawScore === null ? '—' : (hasContent ? rawScore : 0);
 
   detail.findings = buildVectorFindings(type, analysis, extraction, currentSceneData, currentCharData, screenplay);
@@ -1636,21 +1641,21 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
             </button>` : ''}
           </div>
           <div id="findings-import-toolbar" class="hidden w-full flex flex-col gap-2 py-2.5 px-3 rounded-xl bg-blue-50/60 border border-blue-100">
-            <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center justify-start gap-2.5 flex-wrap">
               <label class="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none">
                 <input type="checkbox" id="findings-select-all" class="rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
                 <span>Select all</span>
               </label>
-              <button type="button" id="btn-import-selected-breakdown" disabled class="px-3 py-1.5 rounded-lg bg-blue-600 disabled:bg-slate-200 disabled:text-slate-400 hover:bg-blue-700 text-white text-[11px] font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed">
+              <button type="button" id="btn-import-selected-breakdown" disabled class="px-3.5 py-1.5 rounded-xl bg-blue-600 disabled:bg-slate-200 disabled:text-slate-400 hover:bg-blue-700 text-white text-xs font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed">
                 Add 0 to Script Breakdown
               </button>
             </div>
-            <div class="flex items-center gap-2 w-full">
-              <button type="button" id="btn-delete-selected-production" disabled class="flex-1 h-9 px-3.5 rounded-xl bg-rose-600 disabled:bg-rose-200 disabled:text-rose-50 hover:bg-rose-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed shadow-xs">
+            <div class="flex items-center justify-start gap-2 flex-wrap">
+              <button type="button" id="btn-delete-selected-production" disabled class="h-9 px-4 rounded-xl bg-rose-600 disabled:bg-rose-200 disabled:text-rose-50 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed shadow-xs">
                 <span class="material-symbols-outlined text-[16px]">delete_forever</span>
                 <span>Delete Selected (<span id="prod-bulk-delete-count">0</span>)</span>
               </button>
-              <button type="button" id="btn-cancel-selection-production" class="h-9 px-4 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 text-xs font-semibold transition-colors cursor-pointer shrink-0">
+              <button type="button" id="btn-cancel-selection-production" class="h-9 px-4 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 text-xs font-semibold inline-flex items-center justify-center transition-colors cursor-pointer shrink-0">
                 Cancel
               </button>
             </div>
@@ -1808,11 +1813,22 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     const countTag = document.getElementById('findings-count-tag');
     if (countTag) countTag.textContent = `${currentFindings.length} item${currentFindings.length === 1 ? '' : 's'}`;
     if (type === 'production') {
+      const activeItems = currentFindings.filter(f => f.productionImportable);
       const prodBadge = document.getElementById('prod-extraction-count-badge');
       if (prodBadge) {
-        const activeCount = currentFindings.filter(f => f.productionImportable).length;
-        prodBadge.textContent = `${activeCount} Element${activeCount === 1 ? '' : 's'}`;
+        prodBadge.textContent = `${activeItems.length} Element${activeItems.length === 1 ? '' : 's'}`;
       }
+      const liveCatCounts = { Cast: 0, Locations: 0, Props: 0, Vehicles: 0, Costumes: 0, 'Practical FX': 0, Animals: 0 };
+      for (const f of activeItems) {
+        const cat = f.category || f.importItem?.category;
+        if (cat && Object.prototype.hasOwnProperty.call(liveCatCounts, cat)) {
+          liveCatCounts[cat]++;
+        }
+      }
+      Object.entries(liveCatCounts).forEach(([cat, cnt]) => {
+        const el = document.querySelector(`[data-prod-cat-count="${cat}"]`);
+        if (el) el.textContent = String(cnt);
+      });
     }
     if (!findingsContainer) return;
     findingsContainer.innerHTML = currentFindings.length === 0
@@ -1981,7 +1997,16 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
     const delKey = `scriptora_prod_deleted_v1:${ownerIdProd}:${scriptId}:${revHashProd}`;
 
     const initialSaved = readProductionConstraints({ ownerId: ownerIdProd, scriptId, revisionHash: revHashProd });
-    let lastApplied = { shootDays: null, budgetInr: null };
+    let lastApplied = (initialSaved?.shootDays !== null && initialSaved?.shootDays !== undefined && initialSaved?.budgetInr !== null && initialSaved?.budgetInr !== undefined)
+      ? { shootDays: initialSaved.shootDays, budgetInr: initialSaved.budgetInr }
+      : { shootDays: null, budgetInr: null };
+    const getEffectiveConstraints = () => {
+      if (lastApplied.shootDays !== null && lastApplied.budgetInr !== null) return lastApplied;
+      const curDays = sanitizePositiveInt(daysInput?.value, MAX_SHOOT_DAYS);
+      const curBudget = sanitizeBudgetInr(budgetInput?.value, MAX_BUDGET_INR);
+      if (curDays !== null && curBudget !== null) return { shootDays: curDays, budgetInr: curBudget };
+      return null;
+    };
     let daysDirty = false;
     let budgetDirty = false;
     const mountToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -2072,7 +2097,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
                 localStorage.setItem(delKey, JSON.stringify(serverDeletedIds));
               }
             } catch (_) {}
-            const activeConstraints = lastApplied.shootDays !== null && lastApplied.budgetInr !== null ? lastApplied : null;
+            const activeConstraints = getEffectiveConstraints();
             const refreshedAnalysis = resolveAnalysisSync(script, screenplay, activeConstraints);
             const refreshedFindings = buildVectorFindings('production', refreshedAnalysis, extractionNow, currentSceneData, currentCharData, screenplay);
             renderFindingsList(refreshedFindings);
@@ -2165,7 +2190,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
             localStorage.setItem(delKey, JSON.stringify([...deleted]));
           }
         } catch (_) {}
-        const activeConstraints = lastApplied.shootDays !== null && lastApplied.budgetInr !== null ? lastApplied : null;
+        const activeConstraints = getEffectiveConstraints();
         const updatedAnalysis = resolveAnalysisSync(script, screenplay, activeConstraints);
         const updatedFindings = buildVectorFindings('production', updatedAnalysis, extractionNow, currentSceneData, currentCharData, screenplay);
         renderFindingsList(updatedFindings);
@@ -2196,6 +2221,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
       badgeId: 'prod-evidence-recycle-bin-badge',
       scriptId,
       moduleType: 'extracted_evidence',
+      scope: 'script',
       title: 'Evidence Recycle Bin',
       emptyLabel: 'No deleted extracted elements in this recycle bin.',
       onRestored: async () => {
@@ -2211,7 +2237,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
           }
         } catch (_) {}
         if (!isStillActiveProdMount()) return;
-        const activeConstraints = lastApplied.shootDays !== null && lastApplied.budgetInr !== null ? lastApplied : null;
+        const activeConstraints = getEffectiveConstraints();
         const refreshedAnalysis = resolveAnalysisSync(script, screenplay, activeConstraints);
         const refreshedFindings = buildVectorFindings('production', refreshedAnalysis, extractionNow, currentSceneData, currentCharData, screenplay);
         renderFindingsList(refreshedFindings);

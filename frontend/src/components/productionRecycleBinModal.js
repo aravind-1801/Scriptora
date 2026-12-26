@@ -41,11 +41,14 @@ export function mountProductionRecycleBin({
   badgeId,
   scriptId = null,
   moduleType,
+  scope = null,
   title = 'Recycle Bin',
   subtitle,
   emptyLabel = 'No deleted items in this recycle bin.',
   onRestored = null
 }) {
+  const effectiveScope = scope || (scriptId ? 'script' : 'user');
+  const scopedScriptId = effectiveScope === 'script' ? scriptId : null;
   const openBtn = document.getElementById(buttonId);
   const badgeEl = badgeId ? document.getElementById(badgeId) : null;
   if (!openBtn || !moduleType) {
@@ -176,7 +179,7 @@ export function mountProductionRecycleBin({
 
   async function refreshBadge() {
     try {
-      const items = await api.getProductionRecycleBin(scriptId, moduleType, { scope: 'user' });
+      const items = await api.getProductionRecycleBin(scriptId, moduleType, { scope: effectiveScope });
       updateBadge(items.length);
     } catch {}
   }
@@ -184,7 +187,7 @@ export function mountProductionRecycleBin({
   async function loadAndRender() {
     listEl.innerHTML = `<div class="p-8 text-center text-xs text-slate-400">Loading deleted items...</div>`;
     try {
-      const items = await api.getProductionRecycleBin(scriptId, moduleType, { scope: 'user' });
+      const items = await api.getProductionRecycleBin(scriptId, moduleType, { scope: effectiveScope });
       currentItems = items;
       for (const k of [...selectedKeys]) {
         if (!items.some(it => makeKey(it) === k)) selectedKeys.delete(k);
@@ -232,13 +235,13 @@ export function mountProductionRecycleBin({
                 <p class="text-[11px] text-slate-500 mt-0.5 leading-snug">${esc(displaySubtitle ? `${displaySubtitle} · ` : '')}Deleted ${esc(formatDeletedAt(item.deletedAt))}</p>
               </div>
             </div>
-            <div class="flex items-center justify-end gap-2 pl-6">
-              <button type="button" class="prod-rb-restore h-8 px-3 rounded-lg bg-blue-50 hover:bg-blue-100 active:scale-95 text-blue-700 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer border border-blue-200 transition-all" data-script-id="${esc(itemSid)}" data-bin-id="${esc(item.id)}">
-                <span class="material-symbols-outlined text-[14px]">restore_from_trash</span>
+            <div class="grid grid-cols-2 gap-2 w-full">
+              <button type="button" class="prod-rb-restore w-full h-9 px-3 rounded-lg bg-blue-50 hover:bg-blue-100 active:scale-95 text-blue-700 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer border border-blue-200 transition-all" data-script-id="${esc(itemSid)}" data-bin-id="${esc(item.id)}">
+                <span class="material-symbols-outlined text-[15px]">restore_from_trash</span>
                 <span>Restore</span>
               </button>
-              <button type="button" class="prod-rb-perm h-8 px-3 rounded-lg bg-rose-50 hover:bg-rose-100 active:scale-95 text-rose-600 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer border border-rose-200 transition-all" data-script-id="${esc(itemSid)}" data-bin-id="${esc(item.id)}">
-                <span class="material-symbols-outlined text-[14px]">delete_forever</span>
+              <button type="button" class="prod-rb-perm w-full h-9 px-3 rounded-lg bg-rose-50 hover:bg-rose-100 active:scale-95 text-rose-600 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer border border-rose-200 transition-all" data-script-id="${esc(itemSid)}" data-bin-id="${esc(item.id)}">
+                <span class="material-symbols-outlined text-[15px]">delete_forever</span>
                 <span>Delete</span>
               </button>
             </div>
@@ -374,10 +377,10 @@ export function mountProductionRecycleBin({
       try {
         let res;
         try {
-          res = await api.restoreAllProductionRecycleBin({ moduleType, restoreParent: false });
+          res = await api.restoreAllProductionRecycleBin({ scriptId: scopedScriptId, moduleType, restoreParent: false });
         } catch (err) {
           if (isParentInRecycleBinError(err) && confirmRestoreWithParent(err, { isBulk: true })) {
-            res = await api.restoreAllProductionRecycleBin({ moduleType, restoreParent: true });
+            res = await api.restoreAllProductionRecycleBin({ scriptId: scopedScriptId, moduleType, restoreParent: true });
             await store.refreshScripts().catch(() => {});
           } else {
             throw err;
@@ -423,7 +426,7 @@ export function mountProductionRecycleBin({
       }
       emptyBtn.disabled = true;
       try {
-        await api.emptyProductionRecycleBin(null, moduleType, { scope: 'user' });
+        await api.emptyProductionRecycleBin(scopedScriptId, moduleType, { scope: effectiveScope });
         selectedKeys.clear();
         forceSelectionMode = false;
         showToast('Recycle Bin emptied');

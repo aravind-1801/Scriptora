@@ -957,8 +957,8 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
 
   let productionFeasibility = null;
   if (totalScenes > 0 && prodExtractionCompleted && hasBothProdInputs) {
-    const uniqueLocsCount = Math.max(1, locationCounts.size);
     const byCat = productionExtraction?.byCategory || {};
+    const uniqueLocsCount = Math.max(1, Number(byCat.Locations || locationCounts.size || 1));
     const highCostCount = (byCat.Vehicles || 0) + (byCat['Practical FX'] || 0) + (byCat.Animals || 0);
     const scenesPerDay = totalScenes / userShootDays;
     const locsPerDay = uniqueLocsCount / userShootDays;
@@ -969,20 +969,26 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     if (locsPerDay > 3) scheduleAdj -= 14;
     else if (locsPerDay > 2) scheduleAdj -= 8;
 
-    let budgetAdj = 0;
     const estBaseline = Math.max(
       budgetProfile.minFloor,
       (uniqueLocsCount * budgetProfile.locBase) + (highCostCount * budgetProfile.highCostUnit) + (prodItemsCount * budgetProfile.itemUnit)
     );
-    if (budgetProfile.key === 'short' && userBudgetInr <= 5000) {
-      // Short Film ₹0–₹5,000 minimum-budget planning range: feasible for simple 1–2 loc scripts, tighter with high-cost items
-      if (highCostCount > 0) budgetAdj -= Math.min(18, highCostCount * 6);
-      if (uniqueLocsCount > 3) budgetAdj -= 8;
-    } else if (estBaseline > 0 && userBudgetInr < estBaseline * 0.5) {
-      budgetAdj -= 20;
-    } else if (estBaseline > 0 && userBudgetInr < estBaseline) {
-      budgetAdj -= 10;
+    const budgetRatio = estBaseline > 0 ? userBudgetInr / estBaseline : 1;
+    let budgetAdj = 0;
+    if (budgetRatio >= 1.0) {
+      budgetAdj = 0;
+    } else if (budgetRatio >= 0.7) {
+      budgetAdj = -4;
+    } else if (budgetRatio >= 0.4) {
+      budgetAdj = -10;
+    } else if (budgetRatio >= 0.15) {
+      budgetAdj = -16;
+    } else {
+      budgetAdj = -22;
     }
+    // High-complexity & active element load adjustment (reflects deleting/restoring elements immediately)
+    const highCostPenalty = Math.min(12, highCostCount * 3);
+    const elementLoadPenalty = Math.min(8, Math.max(0, Math.floor((prodItemsCount - 8) / 4)));
 
     productionFeasibility = {
       formatProfile: budgetProfile.key,
@@ -994,8 +1000,12 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
       locationsPerDay: Number(locsPerDay.toFixed(1)),
       unconfirmedItemsCount: prodUnconfirmedCount,
       totalExtractedItems: prodItemsCount,
+      estimatedBaseline: estBaseline,
+      budgetRatio: Number(budgetRatio.toFixed(2)),
       scheduleAdjustment: scheduleAdj,
       budgetAdjustment: budgetAdj,
+      highCostPenalty,
+      elementLoadPenalty,
       reviewPenalty: prodReviewPenalty,
       constraintsApplied: true,
     };
@@ -1005,6 +1015,8 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
         (headingCoverage * 48 + locClarityRatio * 48)
         + (productionFeasibility?.scheduleAdjustment || 0)
         + (productionFeasibility?.budgetAdjustment || 0)
+        - (productionFeasibility?.highCostPenalty || 0)
+        - (productionFeasibility?.elementLoadPenalty || 0)
         - (productionFeasibility?.reviewPenalty || 0)
       )))
     : null;

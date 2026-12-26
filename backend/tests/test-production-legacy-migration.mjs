@@ -179,10 +179,16 @@ await test('6. Production Analyze Again scope fix, dynamic suggestions, checkbox
   assert.ok(ia.includes("singleDelBtn.classList.toggle('hidden', !cb.checked)"), 'Per-card Delete visibility must be strictly controlled by card checkbox');
   assert.ok(ia.includes('data-evidence-card="true"'), 'Finding card must expose data-evidence-card for scoped toggle');
 
-  // 6d. Production Evidence Recycle Bin mounted via existing mountProductionRecycleBin
+  // 6d. Production Evidence Recycle Bin mounted via existing mountProductionRecycleBin scoped per script
+  const rb = fs.readFileSync(path.join(repoRoot, 'frontend/src/components/productionRecycleBinModal.js'), 'utf8');
   assert.ok(ia.includes('id="btn-prod-evidence-recycle-bin"'), 'Production screen must render Recycle Bin button');
   assert.ok(ia.includes("moduleType: 'extracted_evidence'"), 'Production Recycle Bin must use moduleType extracted_evidence');
+  assert.ok(ia.includes("scope: 'script'"), 'Production Recycle Bin must be strictly scoped per script');
+  assert.ok(rb.includes("const effectiveScope = scope || (scriptId ? 'script' : 'user')"), 'Recycle Bin modal must default to script scope when scriptId is provided');
+  assert.ok(rb.includes('scriptId: scopedScriptId'), 'restoreAllProductionRecycleBin must pass scriptId when script-scoped');
+  assert.ok(rb.includes('grid grid-cols-2 gap-2 w-full'), 'Recycle Bin Restore/Delete buttons must align full-width in 2 equal columns');
   assert.ok(ia.includes('mountProductionRecycleBin({'), 'Must reuse existing mountProductionRecycleBin component');
+  assert.ok(ia.includes('getEffectiveConstraints'), 'Delete/Restore/Hydration must resolve effective constraints so Production score never disappears');
 });
 
 console.log(`\nALL ${passed} LEGACY PRODUCTION MIGRATION TESTS PASSED.`);
