@@ -1641,21 +1641,21 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
             </button>` : ''}
           </div>
           <div id="findings-import-toolbar" class="hidden w-full flex flex-col gap-2 py-2.5 px-3 rounded-xl bg-blue-50/60 border border-blue-100">
-            <div class="flex items-center justify-start gap-2.5 flex-wrap">
-              <label class="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none">
+            <div class="flex items-center justify-start gap-2 flex-wrap">
+              <label class="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none h-7">
                 <input type="checkbox" id="findings-select-all" class="rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
                 <span>Select all</span>
               </label>
-              <button type="button" id="btn-import-selected-breakdown" disabled class="px-3.5 py-1.5 rounded-xl bg-blue-600 disabled:bg-slate-200 disabled:text-slate-400 hover:bg-blue-700 text-white text-xs font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed">
+              <button type="button" id="btn-import-selected-breakdown" disabled class="h-7 px-3 rounded-lg bg-blue-600 disabled:bg-slate-200 disabled:text-slate-400 hover:bg-blue-700 text-white text-[11px] font-semibold inline-flex items-center justify-center transition-colors cursor-pointer disabled:cursor-not-allowed">
                 Add 0 to Script Breakdown
               </button>
             </div>
             <div class="flex items-center justify-start gap-2 flex-wrap">
-              <button type="button" id="btn-delete-selected-production" disabled class="h-9 px-4 rounded-xl bg-rose-600 disabled:bg-rose-200 disabled:text-rose-50 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed shadow-xs">
-                <span class="material-symbols-outlined text-[16px]">delete_forever</span>
+              <button type="button" id="btn-delete-selected-production" disabled class="h-7 px-3 rounded-lg bg-rose-600 disabled:bg-rose-200 disabled:text-rose-50 hover:bg-rose-700 text-white text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-colors cursor-pointer disabled:cursor-not-allowed shadow-2xs">
+                <span class="material-symbols-outlined text-[14px]">delete_forever</span>
                 <span>Delete Selected (<span id="prod-bulk-delete-count">0</span>)</span>
               </button>
-              <button type="button" id="btn-cancel-selection-production" class="h-9 px-4 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 text-xs font-semibold inline-flex items-center justify-center transition-colors cursor-pointer shrink-0">
+              <button type="button" id="btn-cancel-selection-production" class="h-7 px-3 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-[11px] font-semibold inline-flex items-center justify-center transition-colors cursor-pointer shrink-0">
                 Cancel
               </button>
             </div>
