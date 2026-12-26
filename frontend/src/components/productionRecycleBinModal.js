@@ -213,29 +213,31 @@ export function mountProductionRecycleBin({
         const key = makeKey(item);
         const itemSid = item.scriptId || scriptId;
         const checked = selectedKeys.has(key);
+        const displayTitle = item.title || item.payload?.name || item.entityId || 'Deleted item';
+        const displaySubtitle = item.subtitle || (item.payload?.category ? `${item.payload.category}${item.payload.sceneNumber ? ` · Scene ${item.payload.sceneNumber}` : ''}` : '');
         const parentBadge = item.parentInRecycleBin
           ? `<span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 text-[9px] font-semibold border border-amber-200">Parent deleted: ${esc(item.parentScriptTitle || 'Screenplay')}</span>`
           : (item.parentScriptTitle && itemSid !== scriptId
             ? `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-semibold">${esc(item.parentScriptTitle)}</span>`
             : '');
         return `
-          <div class="prod-rb-row p-3 ${checked ? 'bg-blue-50/70 ring-1 ring-blue-300' : 'bg-white'} flex items-start sm:items-center justify-between gap-2.5 select-none transition-colors" data-rb-key="${esc(key)}" data-script-id="${esc(itemSid)}" data-bin-id="${esc(item.id)}">
-            <div class="flex items-start gap-2.5 min-w-0 flex-1">
-              <input type="checkbox" class="rb-row-checkbox mt-0.5 sm:mt-0 w-4 h-4 rounded border-slate-300 accent-blue-600 shrink-0 cursor-pointer" ${checked ? 'checked' : ''} aria-label="Select ${esc(item.title)}" />
+          <div class="prod-rb-row p-3 ${checked ? 'bg-blue-50/70 ring-1 ring-blue-300' : 'bg-white'} flex flex-col gap-2.5 select-none transition-colors" data-rb-key="${esc(key)}" data-script-id="${esc(itemSid)}" data-bin-id="${esc(item.id)}">
+            <div class="flex items-start gap-2.5 min-w-0 w-full">
+              <input type="checkbox" class="rb-row-checkbox mt-0.5 w-4 h-4 rounded border-slate-300 accent-blue-600 shrink-0 cursor-pointer" ${checked ? 'checked' : ''} aria-label="Select ${esc(displayTitle)}" />
               <div class="min-w-0 flex-1">
                 <div class="flex items-center gap-1.5 flex-wrap">
-                  <p class="text-xs font-bold text-slate-900 truncate">${esc(item.title)}</p>
+                  <p class="text-xs font-bold text-slate-900 break-words leading-snug">${esc(displayTitle)}</p>
                   ${parentBadge}
                 </div>
-                <p class="text-[11px] text-slate-500 mt-0.5 truncate">${esc(item.subtitle ? `${item.subtitle} · ` : '')}Deleted ${esc(formatDeletedAt(item.deletedAt))}</p>
+                <p class="text-[11px] text-slate-500 mt-0.5 leading-snug">${esc(displaySubtitle ? `${displaySubtitle} · ` : '')}Deleted ${esc(formatDeletedAt(item.deletedAt))}</p>
               </div>
             </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-              <button type="button" class="prod-rb-restore h-8 px-2.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer border border-blue-200" data-script-id="${esc(itemSid)}" data-bin-id="${esc(item.id)}">
+            <div class="flex items-center justify-end gap-2 pl-6">
+              <button type="button" class="prod-rb-restore h-8 px-3 rounded-lg bg-blue-50 hover:bg-blue-100 active:scale-95 text-blue-700 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer border border-blue-200 transition-all" data-script-id="${esc(itemSid)}" data-bin-id="${esc(item.id)}">
                 <span class="material-symbols-outlined text-[14px]">restore_from_trash</span>
                 <span>Restore</span>
               </button>
-              <button type="button" class="prod-rb-perm h-8 px-2.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-semibold flex items-center gap-1 cursor-pointer border border-rose-200" data-script-id="${esc(itemSid)}" data-bin-id="${esc(item.id)}">
+              <button type="button" class="prod-rb-perm h-8 px-3 rounded-lg bg-rose-50 hover:bg-rose-100 active:scale-95 text-rose-600 text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer border border-rose-200 transition-all" data-script-id="${esc(itemSid)}" data-bin-id="${esc(item.id)}">
                 <span class="material-symbols-outlined text-[14px]">delete_forever</span>
                 <span>Delete</span>
               </button>
@@ -288,26 +290,23 @@ export function mountProductionRecycleBin({
       });
 
       listEl.querySelectorAll('.prod-rb-perm').forEach(btn => {
-        attachHoldToConfirm(btn, {
-          durationMs: 1200,
-          onConfirm: async () => {
-            const itemSid = btn.getAttribute('data-script-id') || scriptId;
-            const binId = btn.getAttribute('data-bin-id');
-            if (!confirm('Permanently delete this item from the Recycle Bin? This cannot be undone.')) {
-              return;
-            }
-            btn.disabled = true;
-            try {
-              await api.permanentlyDeleteProductionRecycleBinItem(itemSid, binId);
-              selectedKeys.delete(`${itemSid}::${binId}`);
-              showToast('Item permanently deleted');
-              await loadAndRender();
-            } catch (err) {
-              showToast(err?.message || 'Unable to delete item permanently', 'error');
-              btn.disabled = false;
-            }
+        btn.onclick = async () => {
+          const itemSid = btn.getAttribute('data-script-id') || scriptId;
+          const binId = btn.getAttribute('data-bin-id');
+          if (!confirm('Permanently delete this item from the Recycle Bin? This cannot be undone.')) {
+            return;
           }
-        });
+          btn.disabled = true;
+          try {
+            await api.permanentlyDeleteProductionRecycleBinItem(itemSid, binId);
+            selectedKeys.delete(`${itemSid}::${binId}`);
+            showToast('Item permanently deleted');
+            await loadAndRender();
+          } catch (err) {
+            showToast(err?.message || 'Unable to delete item permanently', 'error');
+            btn.disabled = false;
+          }
+        };
       });
 
       syncSelectionUI();
@@ -416,25 +415,24 @@ export function mountProductionRecycleBin({
     if (e.target === modalEl) closeModal(modalEl);
   };
   if (emptyBtn) {
-    emptyBtn.title = 'Hold for 1.2s to permanently empty Recycle Bin';
-    attachHoldToConfirm(emptyBtn, {
-      durationMs: 1200,
-      onConfirm: async () => {
-        if (!confirm(`Empty this Recycle Bin? All ${currentItems.length} item(s) inside it will be permanently deleted. Your parent screenplay(s) will not be deleted.`)) {
-          return;
-        }
-        emptyBtn.disabled = true;
-        try {
-          await api.emptyProductionRecycleBin(null, moduleType, { scope: 'user' });
-          selectedKeys.clear();
-          forceSelectionMode = false;
-          showToast('Recycle Bin emptied');
-          await loadAndRender();
-        } catch (err) {
-          showToast(err?.message || 'Failed to empty recycle bin', 'error');
-        }
+    emptyBtn.title = 'Permanently empty Recycle Bin';
+    emptyBtn.onclick = async () => {
+      if (currentItems.length === 0) return;
+      if (!confirm(`Empty this Recycle Bin? All ${currentItems.length} item(s) inside it will be permanently deleted. Your parent screenplay(s) will not be deleted.`)) {
+        return;
       }
-    });
+      emptyBtn.disabled = true;
+      try {
+        await api.emptyProductionRecycleBin(null, moduleType, { scope: 'user' });
+        selectedKeys.clear();
+        forceSelectionMode = false;
+        showToast('Recycle Bin emptied');
+        await loadAndRender();
+      } catch (err) {
+        showToast(err?.message || 'Failed to empty recycle bin', 'error');
+        emptyBtn.disabled = false;
+      }
+    };
   }
 
   refreshBadge();

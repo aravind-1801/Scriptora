@@ -517,12 +517,12 @@ function renderFindingCardHtml(f, idx) {
       ${((!f.hideEditorButton && f.targetScene) || f.productionImportable) ? `
       <div class="pt-2 flex items-center justify-end gap-2 border-t border-slate-100">
         ${f.productionImportable ? `
-        <button type="button" class="btn-delete-single-evidence hidden px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 active:scale-95 text-rose-700 border border-rose-200 font-medium text-xs items-center gap-1 transition-all cursor-pointer" data-evidence-id="${escapeHtml(f.evidenceId || f.importItem?.evidenceId || '')}">
-          <span class="material-symbols-outlined text-[14px]">delete</span>
+        <button type="button" class="btn-delete-single-evidence hidden flex-1 sm:flex-initial sm:min-w-[116px] h-8 px-3.5 rounded-lg bg-rose-50 hover:bg-rose-100 active:scale-95 text-rose-700 border border-rose-200 font-semibold text-xs items-center justify-center gap-1.5 transition-all cursor-pointer" data-evidence-id="${escapeHtml(f.evidenceId || f.importItem?.evidenceId || '')}">
+          <span class="material-symbols-outlined text-[15px]">delete</span>
           <span>Delete</span>
         </button>` : ''}
         ${(!f.hideEditorButton && f.targetScene) ? `
-        <button type="button" class="btn-open-editor-scene px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-medium text-xs flex items-center gap-1.5 shadow-xs transition-all" data-scene="${f.targetScene}"${f.blockId ? ` data-block-id="${escapeHtml(f.blockId)}"` : ''}>
+        <button type="button" class="btn-open-editor-scene h-8 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 active:scale-95 text-white font-medium text-xs flex items-center justify-center gap-1.5 shadow-xs transition-all" data-scene="${f.targetScene}"${f.blockId ? ` data-block-id="${escapeHtml(f.blockId)}"` : ''}>
           <span class="material-symbols-outlined text-[15px]">edit_note</span>
           <span>Open in Editor (Scene ${f.targetScene})</span>
         </button>` : ''}
@@ -1635,17 +1635,25 @@ export function renderIndividualAnalysisScreen(type = 'pacing', from = null, ret
               <span id="prod-evidence-recycle-bin-badge" class="hidden px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold">0</span>
             </button>` : ''}
           </div>
-          <div id="findings-import-toolbar" class="hidden w-full flex items-center justify-start gap-2 flex-wrap py-2 px-3 rounded-xl bg-blue-50/60 border border-blue-100">
-            <label class="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none">
-              <input type="checkbox" id="findings-select-all" class="rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
-              <span>Select all</span>
-            </label>
-            <button type="button" id="btn-import-selected-breakdown" disabled class="px-3 py-1.5 rounded-lg bg-blue-600 disabled:bg-slate-200 disabled:text-slate-400 hover:bg-blue-700 text-white text-[11px] font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed">
-              Add 0 to Script Breakdown
-            </button>
-            <button type="button" id="btn-delete-selected-production" disabled class="px-3 py-1.5 rounded-lg bg-rose-50 disabled:bg-slate-100 disabled:text-slate-400 hover:bg-rose-100 text-rose-700 border border-rose-200 disabled:border-slate-200 text-[11px] font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed">
-              Delete
-            </button>
+          <div id="findings-import-toolbar" class="hidden w-full flex flex-col gap-2 py-2.5 px-3 rounded-xl bg-blue-50/60 border border-blue-100">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <label class="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none">
+                <input type="checkbox" id="findings-select-all" class="rounded border-slate-300 text-blue-600 focus:ring-blue-500" />
+                <span>Select all</span>
+              </label>
+              <button type="button" id="btn-import-selected-breakdown" disabled class="px-3 py-1.5 rounded-lg bg-blue-600 disabled:bg-slate-200 disabled:text-slate-400 hover:bg-blue-700 text-white text-[11px] font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed">
+                Add 0 to Script Breakdown
+              </button>
+            </div>
+            <div class="flex items-center gap-2 w-full">
+              <button type="button" id="btn-delete-selected-production" disabled class="flex-1 h-9 px-3.5 rounded-xl bg-rose-600 disabled:bg-rose-200 disabled:text-rose-50 hover:bg-rose-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed shadow-xs">
+                <span class="material-symbols-outlined text-[16px]">delete_forever</span>
+                <span>Delete Selected (<span id="prod-bulk-delete-count">0</span>)</span>
+              </button>
+              <button type="button" id="btn-cancel-selection-production" class="h-9 px-4 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 text-xs font-semibold transition-colors cursor-pointer shrink-0">
+                Cancel
+              </button>
+            </div>
           </div>
           <div id="findings-list" class="flex flex-col gap-3">
             ${detail.findings.length === 0
@@ -1754,8 +1762,17 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
       selectAllCb.disabled = !state.visible;
     }
     const deleteBtn = document.getElementById('btn-delete-selected-production');
+    const deleteCountEl = document.getElementById('prod-bulk-delete-count');
+    if (deleteCountEl) deleteCountEl.textContent = String(selectedIds.length);
     if (deleteBtn) {
       deleteBtn.disabled = selectedIds.length === 0;
+    }
+    const cancelSelBtn = document.getElementById('btn-cancel-selection-production');
+    if (cancelSelBtn) {
+      cancelSelBtn.onclick = () => {
+        document.querySelectorAll('.finding-import-cb').forEach(cb => { cb.checked = false; });
+        syncImportSelectionState();
+      };
     }
     // Show per-card Delete button strictly ONLY when that card's checkbox is checked
     cbs.forEach(cb => {
@@ -1917,6 +1934,43 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
 
   // Production Shoot Days & Budget (INR) inputs — Analyze Again button appears ONLY when dirty/unapplied.
   // Typing NEVER recalculates or publishes scores; only clicking Analyze Again validates, persists, recalculates, and emits atomic snapshot.
+  const applyLiveProductionScore = (updatedAnalysis, constraintsObj = null) => {
+    if (type !== 'production' || !updatedAnalysis) return;
+    const scoreEl = document.getElementById('analysis-main-score-value');
+    const labelEl = document.getElementById('analysis-main-score-label');
+    const hasBothInputs = Boolean(
+      constraintsObj &&
+      constraintsObj.shootDays !== null && constraintsObj.shootDays !== undefined &&
+      constraintsObj.budgetInr !== null && constraintsObj.budgetInr !== undefined
+    );
+    const liveScore = (hasBothInputs && typeof updatedAnalysis?.scores?.production === 'number' && Number.isFinite(updatedAnalysis.scores.production))
+      ? Math.max(0, Math.min(96, Math.round(updatedAnalysis.scores.production)))
+      : null;
+
+    if (scoreEl) {
+      if (liveScore !== null) {
+        scoreEl.textContent = String(liveScore);
+        scoreEl.className = 'font-heading font-extrabold text-3xl sm:text-4xl text-blue-600 tracking-tight';
+        if (labelEl) labelEl.textContent = '/ 100';
+      } else {
+        scoreEl.textContent = '—';
+        scoreEl.className = 'font-heading font-extrabold text-3xl sm:text-4xl text-slate-400 tracking-tight';
+        if (labelEl) labelEl.textContent = 'Not evaluated';
+      }
+    }
+
+    const nextSnap = assembleAtomicScoreSnapshot({
+      ownerId: getActiveOwnerScope(store),
+      scriptId,
+      clientRevisionHash: updatedAnalysis?.contentSha256 || 'default',
+      analysis: updatedAnalysis,
+      constraints: hasBothInputs ? constraintsObj : null,
+    });
+    if (nextSnap.ready) {
+      publishAtomicSnapshot(nextSnap);
+    }
+  };
+
   if (type === 'production' && scriptId) {
     const daysInput = document.getElementById('prod-shoot-days-input');
     const budgetInput = document.getElementById('prod-budget-inr-input');
@@ -2018,8 +2072,11 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
                 localStorage.setItem(delKey, JSON.stringify(serverDeletedIds));
               }
             } catch (_) {}
-            const refreshedFindings = buildVectorFindings('production', resolveAnalysisSync(script, screenplay), extractionNow, currentSceneData, currentCharData, screenplay);
+            const activeConstraints = lastApplied.shootDays !== null && lastApplied.budgetInr !== null ? lastApplied : null;
+            const refreshedAnalysis = resolveAnalysisSync(script, screenplay, activeConstraints);
+            const refreshedFindings = buildVectorFindings('production', refreshedAnalysis, extractionNow, currentSceneData, currentCharData, screenplay);
             renderFindingsList(refreshedFindings);
+            applyLiveProductionScore(refreshedAnalysis, activeConstraints);
           }
         } catch (_) {
           // Preserve existing local fallback values and findings without crashing
@@ -2059,24 +2116,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
           const updatedAnalysis = resolveAnalysisSync(script, screenplay, lastApplied);
           const updatedFindings = buildVectorFindings('production', updatedAnalysis, extractionNow, currentSceneData, currentCharData, screenplay);
           renderFindingsList(updatedFindings);
-
-          const nextSnap = assembleAtomicScoreSnapshot({
-            ownerId: ownerIdProd,
-            scriptId,
-            clientRevisionHash: revHashProd,
-            analysis: updatedAnalysis,
-            constraints: lastApplied,
-          });
-          if (nextSnap.ready) {
-            publishAtomicSnapshot(nextSnap);
-            const scoreEl = document.getElementById('analysis-main-score-value');
-            const labelEl = document.getElementById('analysis-main-score-label');
-            if (scoreEl && typeof nextSnap.scores?.production === 'number') {
-              scoreEl.textContent = String(nextSnap.scores.production);
-              scoreEl.className = 'font-heading font-extrabold text-3xl sm:text-4xl text-blue-600 tracking-tight';
-              if (labelEl) labelEl.textContent = '/ 100';
-            }
-          }
+          applyLiveProductionScore(updatedAnalysis, lastApplied);
           syncAnalyzeAgainVisibility();
           showToast('Production analysis updated.');
         } catch (err) {
@@ -2125,8 +2165,11 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
             localStorage.setItem(delKey, JSON.stringify([...deleted]));
           }
         } catch (_) {}
-        const updatedFindings = buildVectorFindings('production', resolveAnalysisSync(script, screenplay, lastApplied.shootDays !== null && lastApplied.budgetInr !== null ? lastApplied : null), extractionNow, currentSceneData, currentCharData, screenplay);
+        const activeConstraints = lastApplied.shootDays !== null && lastApplied.budgetInr !== null ? lastApplied : null;
+        const updatedAnalysis = resolveAnalysisSync(script, screenplay, activeConstraints);
+        const updatedFindings = buildVectorFindings('production', updatedAnalysis, extractionNow, currentSceneData, currentCharData, screenplay);
         renderFindingsList(updatedFindings);
+        applyLiveProductionScore(updatedAnalysis, activeConstraints);
         if (prodRecycleBinCtrl) prodRecycleBinCtrl.refreshBadge();
         showToast(`Deleted ${uniqueIds.length} extracted element(s) to Recycle Bin.`);
       } catch (err) {
@@ -2153,7 +2196,7 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
       badgeId: 'prod-evidence-recycle-bin-badge',
       scriptId,
       moduleType: 'extracted_evidence',
-      title: 'Production Evidence Recycle Bin',
+      title: 'Evidence Recycle Bin',
       emptyLabel: 'No deleted extracted elements in this recycle bin.',
       onRestored: async () => {
         try {
@@ -2168,8 +2211,11 @@ export function attachIndividualAnalysisEvents(type, navigate, from = null, retu
           }
         } catch (_) {}
         if (!isStillActiveProdMount()) return;
-        const refreshedFindings = buildVectorFindings('production', resolveAnalysisSync(script, screenplay, lastApplied.shootDays !== null && lastApplied.budgetInr !== null ? lastApplied : null), extractionNow, currentSceneData, currentCharData, screenplay);
+        const activeConstraints = lastApplied.shootDays !== null && lastApplied.budgetInr !== null ? lastApplied : null;
+        const refreshedAnalysis = resolveAnalysisSync(script, screenplay, activeConstraints);
+        const refreshedFindings = buildVectorFindings('production', refreshedAnalysis, extractionNow, currentSceneData, currentCharData, screenplay);
         renderFindingsList(refreshedFindings);
+        applyLiveProductionScore(refreshedAnalysis, activeConstraints);
       }
     });
     if (!isLocalMode()) {

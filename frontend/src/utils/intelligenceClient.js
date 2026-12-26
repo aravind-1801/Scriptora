@@ -47,10 +47,32 @@ export function resolveAnalysisSync(script, screenplay = null, constraintsOverri
       : readProductionConstraints({ ownerId, scriptId, revisionHash: revHash });
     try {
       const rawExt = extractProductionBreakdownDeterministic(sp, scriptId);
+      let items = Array.isArray(rawExt?.items) ? rawExt.items : [];
+      // Filter out soft-deleted extracted evidence IDs so Production score & feasibility reflect active elements
+      try {
+        if (typeof localStorage !== 'undefined' && scriptId) {
+          const delKey = `scriptora_prod_deleted_v1:${ownerId}:${scriptId}:${revHash}`;
+          const rawDel = localStorage.getItem(delKey);
+          if (rawDel) {
+            const delSet = new Set(JSON.parse(rawDel));
+            if (delSet.size > 0) {
+              items = items.filter(it => !delSet.has(it.id));
+            }
+          }
+        }
+      } catch (_) {}
+      const byCategory = { Cast: 0, Locations: 0, Props: 0, Vehicles: 0, Costumes: 0, 'Practical FX': 0, Animals: 0 };
+      for (const it of items) {
+        if (it?.category && Object.prototype.hasOwnProperty.call(byCategory, it.category)) {
+          byCategory[it.category]++;
+        }
+      }
       extraction = {
         ...rawExt,
         status: 'completed',
-        items: Array.isArray(rawExt?.items) ? rawExt.items : [],
+        items,
+        totalExtracted: items.length,
+        byCategory,
         constraints,
       };
     } catch (_) {

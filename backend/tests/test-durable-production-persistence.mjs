@@ -90,16 +90,37 @@ try {
     assert.equal(del2.deletedCount, 0);
     assert.equal(del2.alreadyDeletedCount, 1);
 
-    // Query returns both deleted IDs and screenplay text is completely untouched
+    // Query returns both deleted IDs with readable title/subtitle and screenplay text is completely untouched
     const list = getDeletedProductionEvidence(SCRIPT_ID, REV_A);
     assert.deepEqual(list.deletedIds.sort(), ['ev_car_1', 'ev_prop_2']);
     assert.equal(db.screenplays[SCRIPT_ID].scenes[0].blocks[0].content, beforeSceneText);
+    const carBinEntry = list.items.find(i => i.entityId === 'ev_car_1');
+    assert.equal(carBinEntry.title, 'Red Car');
+    assert.ok(carBinEntry.subtitle.includes('Vehicles') && carBinEntry.subtitle.includes('Scene 1'));
 
     // Restore one item via existing Recycle Bin service
-    const binItem = list.items.find(i => i.entityId === 'ev_car_1');
-    await restoreProductionRecycleBinItem(SCRIPT_ID, binItem.id);
+    await restoreProductionRecycleBinItem(SCRIPT_ID, carBinEntry.id);
     const afterRestore = getDeletedProductionEvidence(SCRIPT_ID, REV_A);
     assert.deepEqual(afterRestore.deletedIds, ['ev_prop_2']);
+
+    // Restore All & Empty Bin must accept moduleType 'extracted_evidence'
+    const { restoreAllProductionRecycleBin, emptyProductionRecycleBin, getProductionRecycleBin } = await import('../app/services/productionService.js');
+    // Simulate legacy entry without title/subtitle
+    const propBinEntry = db.productionRecycleBin.find(i => i.scriptId === SCRIPT_ID && i.entityId === 'ev_prop_2');
+    delete propBinEntry.title;
+    delete propBinEntry.subtitle;
+    const annotated = getProductionRecycleBin(SCRIPT_ID, 'extracted_evidence');
+    assert.equal(annotated[0].title, 'Watch', 'Legacy entries without title must backfill from payload.name');
+    assert.ok(annotated[0].subtitle.includes('Props'), 'Legacy entries without subtitle must backfill from payload.category');
+
+    const ra = await restoreAllProductionRecycleBin({ scriptId: SCRIPT_ID, moduleType: 'extracted_evidence' });
+    assert.equal(ra.restoredCount, 1);
+    assert.deepEqual(getDeletedProductionEvidence(SCRIPT_ID, REV_A).deletedIds, []);
+
+    deleteProductionEvidence(SCRIPT_ID, ['ev_car_1'], { revisionHash: REV_A, userId: OWNER_ID, elementsById: { ev_car_1: { name: 'Red Car', category: 'Vehicles', sceneNumber: 1 } } });
+    const emp = await emptyProductionRecycleBin(SCRIPT_ID, 'extracted_evidence');
+    assert.equal(emp.removedCount, 1);
+    assert.deepEqual(getDeletedProductionEvidence(SCRIPT_ID, REV_A).deletedIds, []);
   });
 } finally {
   db.scripts = db.scripts.filter(s => s.id !== SCRIPT_ID);

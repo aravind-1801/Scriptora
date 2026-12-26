@@ -826,7 +826,7 @@ export function deleteProductionDocument(scriptId, docId) {
 }
 
 // 11. INDEPENDENT PRE-PRODUCTION RECYCLE BINS (Per-Module Isolation)
-const VALID_PRODUCTION_BIN_MODULES = new Set(['breakdown', 'schedule', 'call-sheets', 'resources', 'documents', 'planning']);
+const VALID_PRODUCTION_BIN_MODULES = new Set(['breakdown', 'schedule', 'call-sheets', 'resources', 'documents', 'planning', 'extracted_evidence']);
 
 function pushToProductionRecycleBin(scriptId, moduleType, { entityId, title, subtitle, snapshot }) {
   if (!db.productionRecycleBin) db.productionRecycleBin = [];
@@ -846,8 +846,17 @@ function pushToProductionRecycleBin(scriptId, moduleType, { entityId, title, sub
 
 function annotateProductionBinEntry(item) {
   const parent = db.scripts.find(s => s.id === item.scriptId);
+  const payload = item?.payload || {};
+  const fallbackTitle = item.moduleType === 'extracted_evidence'
+    ? (payload.name || item.entityId || 'Extracted Element')
+    : 'Deleted Record';
+  const fallbackSubtitle = item.moduleType === 'extracted_evidence'
+    ? [payload.category || 'Extracted Element', payload.sceneNumber ? `Scene ${payload.sceneNumber}` : ''].filter(Boolean).join(' · ')
+    : '';
   return {
     ...item,
+    title: item.title || fallbackTitle,
+    subtitle: item.subtitle || fallbackSubtitle,
     parentScriptId: item.scriptId,
     parentScriptTitle: parent?.title || item.parentScriptTitle || 'Untitled Screenplay',
     parentInRecycleBin: Boolean(parent && (parent.inRecycleBin || parent.deletedAt))
@@ -1383,19 +1392,23 @@ export function deleteProductionEvidence(scriptId, evidenceIds = [], { revisionH
       continue;
     }
     const meta = elementsById && elementsById[evId] ? elementsById[evId] : null;
+    const itemTitle = meta?.name || evId;
+    const itemSubtitle = [meta?.category || 'Extracted Element', meta?.sceneNumber ? `Scene ${meta.sceneNumber}` : ''].filter(Boolean).join(' · ');
     db.productionRecycleBin.push({
       id: `bin-ev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       scriptId,
       ownerId: script.ownerId || userId || null,
       moduleType: 'extracted_evidence',
       entityId: evId,
+      title: itemTitle,
+      subtitle: itemSubtitle,
       revisionHash: revKey,
       deletedBy: userName || userId || 'User',
       deletedAt: nowIso,
       payload: {
         id: evId,
         evidenceId: evId,
-        name: meta?.name || evId,
+        name: itemTitle,
         category: meta?.category || 'Extracted Element',
         sceneNumber: meta?.sceneNumber || null,
         sourceSnippet: meta?.sourceSnippet || '',
