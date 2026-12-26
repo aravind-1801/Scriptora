@@ -51,9 +51,16 @@ try {
     assert.equal(revB.constraints, null);
   });
 
-  await test('3. Invalid Shoot Days (0/negative/blank) and negative Budget are rejected', () => {
-    assert.throws(() => saveProductionConstraints(SCRIPT_ID, { revisionHash: REV_A, shootDays: 0, budgetInr: 1000 }), /Valid Shoot Days/);
-    assert.throws(() => saveProductionConstraints(SCRIPT_ID, { revisionHash: REV_A, shootDays: '', budgetInr: 1000 }), /Valid Shoot Days/);
+  await test('3. Negative/invalid Shoot Days and Budget are rejected while 0 and null are preserved', () => {
+    assert.throws(() => saveProductionConstraints(SCRIPT_ID, { revisionHash: REV_A, shootDays: -1, budgetInr: 1000 }), /Shoot Days/);
+    assert.throws(() => saveProductionConstraints(SCRIPT_ID, { revisionHash: REV_A, shootDays: 'abc', budgetInr: 1000 }), /Shoot Days/);
+    assert.throws(() => saveProductionConstraints(SCRIPT_ID, { revisionHash: REV_A, shootDays: 1, budgetInr: -50 }), /Budget/);
+    const zeroDays = saveProductionConstraints(SCRIPT_ID, { revisionHash: REV_A, shootDays: 0, budgetInr: 0 });
+    assert.equal(zeroDays.constraints.shootDays, 0);
+    assert.equal(zeroDays.constraints.budgetInr, 0);
+    const cleared = saveProductionConstraints(SCRIPT_ID, { revisionHash: REV_A, shootDays: null, budgetInr: null });
+    assert.equal(cleared.constraints.shootDays, null);
+    assert.equal(cleared.constraints.budgetInr, null);
   });
 
   await test('4. Optimistic concurrency check rejects stale expectedUpdatedAt with status 409', () => {

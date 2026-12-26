@@ -951,11 +951,28 @@ export function analyzeScreenplayDeterministic(screenplay, { script = null, cont
     ? 'line_items'
     : (manualEstCost !== null && manualEstCost !== undefined ? 'user_estimate' : null);
 
+  const byCat = productionExtraction?.byCategory || {};
+  const prodFeasItems = Array.isArray(prodItemsArr) ? prodItemsArr : [];
+  const groundedCnt = prodFeasItems.filter(it => Boolean(it?.sourceSnippet || it?.evidence)).length;
+  const linkedCnt = prodFeasItems.filter(it => Number(it?.sceneNumber || 0) > 0 || (Array.isArray(it?.scenes) && it.scenes.length > 0)).length;
+
+  const dnSpecified = (dayNightCounts.DAY || 0) + (dayNightCounts.NIGHT || 0) + (dayNightCounts.DAWN_DUSK_TWILIGHT || 0) + (dayNightCounts.CONTINUOUS_OR_LATER || 0);
   const productionFeasibility = computeProductionScore({
     totalScenes,
     headingCoverage,
     locationClarityRatio: locClarityRatio,
     extractionCompleted: prodExtractionCompleted,
+    intExtCoverage: totalScenes > 0 ? (standardHeadings / totalScenes) : null,
+    dayNightCoverage: totalScenes > 0 ? (dnSpecified / totalScenes) : null,
+    uniqueLocations: locationCounts.size,
+    speakingCharacters: speakingCharCount,
+    extScenes: (intExtCounts.EXT || 0) + (intExtCounts.INT_EXT || 0),
+    nightScenes: dayNightCounts.NIGHT || 0,
+    vehiclesCount: Number(byCat.Vehicles || 0),
+    practicalFxCount: Number(byCat['Practical FX'] || 0),
+    animalsCount: Number(byCat.Animals || 0),
+    groundedElementRatio: prodFeasItems.length > 0 ? (groundedCnt / prodFeasItems.length) : null,
+    linkedSceneRatio: prodFeasItems.length > 0 ? (linkedCnt / prodFeasItems.length) : null,
     availableShootDays: prodConstraints?.shootDays ?? null,
     estimatedRequiredDays: prodConstraints?.estimatedRequiredDays ?? productionExtraction?.estimatedRequiredDays ?? null,
     requiredDaysSource: prodConstraints?.requiredDaysSource ?? productionExtraction?.requiredDaysSource ?? null,

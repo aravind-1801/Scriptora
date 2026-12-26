@@ -6,7 +6,8 @@ import { showToast } from '../components/toast.js';
 import { resolveScreenplaySync, resolveAnalysisSync } from '../utils/intelligenceClient.js';
 import { computeScreenplayHashSync } from '../engine/screenplayAnalytics.js';
 import { startAutoAiModuleAnalysis, ALL_AI_AUDIT_MODULES } from '../utils/autoAiAnalysisRunner.js';
-import { readProductionConstraints, writeProductionConstraints, sanitizePositiveInt, sanitizeBudgetInr, MAX_SHOOT_DAYS, MAX_BUDGET_INR } from '../utils/productionConstraints.js';
+import { readProductionConstraints, writeProductionConstraints, subscribeProductionConstraints, sanitizeShootDays, sanitizeBudgetInr, MAX_SHOOT_DAYS, MAX_BUDGET_INR } from '../utils/productionConstraints.js';
+import { isLocalMode } from '../services/dataMode.js';
 import { getActiveOwnerScope } from '../utils/aiInsightCache.js';
 import { getCanonicalAuthToken } from '../services/aiChatClient.js';
 
@@ -158,26 +159,27 @@ export function renderIntelligenceContextScreen() {
         <!-- Section 4: Production Planning Constraints (compact blue section, horizontally aligned) -->
         <section class="flex flex-col gap-2 bg-blue-50/70 border border-blue-200/80 rounded-2xl p-3.5" id="ctx-production-section">
           <label class="text-xs font-bold text-blue-900 uppercase tracking-wider">Production</label>
+          <p class="text-[11px] text-blue-900/75 leading-snug">Leave these fields blank to automatically assess production planning using screenplay details and extracted production elements. Enter your actual values to include schedule and budget feasibility.</p>
           <div class="grid grid-cols-2 gap-2.5 items-end">
             <label class="flex flex-col gap-1 min-w-0">
-              <span class="text-[11px] font-semibold text-blue-900/90 leading-tight truncate">Shoot Days</span>
-              <input id="ctx-shoot-days-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="e.g. 5" value="${(() => {
+              <span class="text-[11px] font-semibold text-blue-900/90 leading-tight truncate">Shoot Days (Optional)</span>
+              <input id="ctx-shoot-days-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="Optional" value="${(() => {
                 const spInit = resolveScreenplaySync(scriptId);
                 const revInit = spInit && Array.isArray(spInit.scenes) ? computeScreenplayHashSync(spInit) : 'default';
                 const c = readProductionConstraints({ ownerId: getActiveOwnerScope(store), scriptId, revisionHash: revInit });
-                return c.shootDays ?? '';
-              })()}" class="w-full h-9 min-w-0 px-3 rounded-lg bg-white border border-blue-200/90 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-500/30 transition-all shadow-2xs" aria-label="Planned Shoot Days" />
+                return c.shootDays !== null && c.shootDays !== undefined ? String(c.shootDays) : '';
+              })()}" class="w-full h-9 min-w-0 px-3 rounded-lg bg-white border border-blue-200/90 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-500/30 transition-all shadow-2xs" aria-label="Shoot Days (Optional)" />
             </label>
             <label class="flex flex-col gap-1 min-w-0">
-              <span class="text-[11px] font-semibold text-blue-900/90 leading-tight truncate">Budget (₹)</span>
+              <span class="text-[11px] font-semibold text-blue-900/90 leading-tight truncate">Available Budget (₹) (Optional)</span>
               <div class="relative flex items-center w-full min-w-0">
                 <span class="absolute left-3 text-xs font-semibold text-blue-700 pointer-events-none">₹</span>
-                <input id="ctx-budget-inr-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="e.g. 5000" value="${(() => {
+                <input id="ctx-budget-inr-input" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="Optional" value="${(() => {
                   const spInit = resolveScreenplaySync(scriptId);
                   const revInit = spInit && Array.isArray(spInit.scenes) ? computeScreenplayHashSync(spInit) : 'default';
                   const c = readProductionConstraints({ ownerId: getActiveOwnerScope(store), scriptId, revisionHash: revInit });
-                  return c.budgetInr !== null && c.budgetInr !== undefined ? c.budgetInr : '';
-                })()}" class="w-full h-9 min-w-0 pl-6 pr-3 rounded-lg bg-white border border-blue-200/90 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-500/30 transition-all shadow-2xs" aria-label="Estimated Production Budget in Indian Rupees" />
+                  return c.budgetInr !== null && c.budgetInr !== undefined ? String(c.budgetInr) : '';
+                })()}" class="w-full h-9 min-w-0 pl-6 pr-3 rounded-lg bg-white border border-blue-200/90 text-xs font-medium text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-500/30 transition-all shadow-2xs" aria-label="Available Budget (₹) (Optional)" />
               </div>
             </label>
           </div>
@@ -322,6 +324,126 @@ export function attachIntelligenceContextEvents(navigate) {
     };
   });
 
+  // Bidirectional Calibration <-> Production live synchronization
+  const ctxDaysInput = document.getElementById('ctx-shoot-days-input');
+  const ctxBudgetInput = document.getElementById('ctx-budget-inr-input');
+  const ctxOwnerId = getActiveOwnerScope(store);
+  const ctxSpNow = resolveScreenplaySync(scriptId);
+  const ctxRevHash = ctxSpNow && Array.isArray(ctxSpNow.scenes) ? computeScreenplayHashSync(ctxSpNow) : 'default';
+  let ctxDaysDirty = false;
+  let ctxBudgetDirty = false;
+  let ctxSaveSeq = 0;
+  const ctxMountToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  window.__scriptoraCtxMountToken = ctxMountToken;
+  const isCtxStillActive = () => (
+    window.__scriptoraCtxMountToken === ctxMountToken &&
+    Boolean(document.getElementById('ctx-production-section'))
+  );
+
+  const syncCtxFieldFromStore = (c) => {
+    if (!c) return;
+    if (!ctxDaysDirty && ctxDaysInput) {
+      ctxDaysInput.value = c.shootDays !== null && c.shootDays !== undefined ? String(c.shootDays) : '';
+    }
+    if (!ctxBudgetDirty && ctxBudgetInput) {
+      ctxBudgetInput.value = c.budgetInr !== null && c.budgetInr !== undefined ? String(c.budgetInr) : '';
+    }
+  };
+
+  // Subscribe to updates originating from Production screen
+  if (window.__scriptoraCtxConstraintsUnsub) {
+    try { window.__scriptoraCtxConstraintsUnsub(); } catch (_) {}
+  }
+  window.__scriptoraCtxConstraintsUnsub = subscribeProductionConstraints((detail) => {
+    if (!isCtxStillActive()) return;
+    if (detail.source === 'calibration') return;
+    if (detail.scriptId !== scriptId || detail.revisionHash !== ctxRevHash || detail.ownerId !== ctxOwnerId) return;
+    ctxDaysDirty = false;
+    ctxBudgetDirty = false;
+    syncCtxFieldFromStore(detail.constraints);
+  });
+
+  // Hydrate latest canonical constraints from backend on Calibration mount
+  if (!isLocalMode() && ctxRevHash && ctxRevHash !== 'default') {
+    api.fetchProductionConstraints(scriptId, ctxRevHash).then((res) => {
+      if (!isCtxStillActive() || !res?.constraints) return;
+      const c = res.constraints;
+      const srvDays = sanitizeShootDays(c.shootDays, MAX_SHOOT_DAYS);
+      const srvBudget = sanitizeBudgetInr(c.budgetInr, MAX_BUDGET_INR);
+      writeProductionConstraints({
+        ownerId: ctxOwnerId,
+        scriptId,
+        revisionHash: ctxRevHash,
+        shootDays: srvDays,
+        budgetInr: srvBudget,
+        estimatedRequiredDays: c.estimatedRequiredDays ?? null,
+        estimatedTotalCostInr: c.estimatedTotalCostInr ?? null,
+        updatedAt: c.updatedAt || undefined,
+        status: c.status || 'SAVED',
+        source: 'hydration',
+        emitEvent: false,
+      });
+      syncCtxFieldFromStore({ shootDays: srvDays, budgetInr: srvBudget });
+    }).catch(() => {});
+  }
+
+  const persistCtxLive = (patch) => {
+    if (!ctxRevHash || ctxRevHash === 'default') return;
+    const saved = writeProductionConstraints({
+      ownerId: ctxOwnerId,
+      scriptId,
+      revisionHash: ctxRevHash,
+      ...patch,
+      source: 'calibration',
+      emitEvent: true,
+    });
+    if (!isLocalMode()) {
+      const seq = ++ctxSaveSeq;
+      api.saveProductionConstraintsRemote(scriptId, {
+        revisionHash: ctxRevHash,
+        ...patch,
+        markApplied: false,
+      }).then((remote) => {
+        if (seq !== ctxSaveSeq || !isCtxStillActive() || !remote?.constraints) return;
+        writeProductionConstraints({
+          ownerId: ctxOwnerId,
+          scriptId,
+          revisionHash: ctxRevHash,
+          shootDays: remote.constraints.shootDays,
+          budgetInr: remote.constraints.budgetInr,
+          estimatedRequiredDays: remote.constraints.estimatedRequiredDays,
+          estimatedTotalCostInr: remote.constraints.estimatedTotalCostInr,
+          updatedAt: remote.constraints.updatedAt,
+          status: remote.constraints.status,
+          source: 'calibration',
+          emitEvent: false,
+        });
+      }).catch(() => {
+        // Keep local user input intact on transient save error
+      });
+    }
+    return saved;
+  };
+
+  if (ctxDaysInput) {
+    ctxDaysInput.oninput = () => {
+      ctxDaysDirty = true;
+      const digitsOnly = String(ctxDaysInput.value || '').replace(/[^0-9]/g, '');
+      const cleanVal = sanitizeShootDays(digitsOnly, MAX_SHOOT_DAYS);
+      ctxDaysInput.value = digitsOnly === '' ? '' : (cleanVal !== null ? String(cleanVal) : digitsOnly);
+      persistCtxLive({ shootDays: cleanVal });
+    };
+  }
+  if (ctxBudgetInput) {
+    ctxBudgetInput.oninput = () => {
+      ctxBudgetDirty = true;
+      const digitsOnly = String(ctxBudgetInput.value || '').replace(/[^0-9]/g, '');
+      const cleanVal = sanitizeBudgetInr(digitsOnly, MAX_BUDGET_INR);
+      ctxBudgetInput.value = digitsOnly === '' ? '' : (cleanVal !== null ? String(cleanVal) : digitsOnly);
+      persistCtxLive({ budgetInr: cleanVal });
+    };
+  }
+
   // Submit
   const submitBtn = document.getElementById('btn-submit-context');
   if (submitBtn) {
@@ -341,14 +463,14 @@ export function attachIntelligenceContextEvents(navigate) {
       };
 
       await api.updateIntelligenceContext(scriptId, contextData);
-      // Persist Production constraints & kick off sequential AI pipeline using the real screenplay revision fingerprint
+      // Persist Production constraints (preserving 0 and null, never wiping existing optional estimates) & kick off sequential AI pipeline
       try {
         const spNow = resolveScreenplaySync(scriptId);
         const scrNow = store.state.scripts?.find(s => s.id === scriptId) || null;
         const computedHash = spNow && Array.isArray(spNow.scenes) ? computeScreenplayHashSync(spNow) : null;
         const rawDays = document.getElementById('ctx-shoot-days-input')?.value;
         const rawBudget = document.getElementById('ctx-budget-inr-input')?.value;
-        const cleanDays = sanitizePositiveInt(rawDays, MAX_SHOOT_DAYS);
+        const cleanDays = sanitizeShootDays(rawDays, MAX_SHOOT_DAYS);
         const cleanBudget = sanitizeBudgetInr(rawBudget, MAX_BUDGET_INR);
         if (computedHash && computedHash !== 'default') {
           writeProductionConstraints({
@@ -357,7 +479,17 @@ export function attachIntelligenceContextEvents(navigate) {
             revisionHash: computedHash,
             shootDays: cleanDays,
             budgetInr: cleanBudget,
+            source: 'calibration',
+            emitEvent: true,
           });
+          if (!isLocalMode()) {
+            await api.saveProductionConstraintsRemote(scriptId, {
+              revisionHash: computedHash,
+              shootDays: cleanDays,
+              budgetInr: cleanBudget,
+              markApplied: false,
+            }).catch(() => {});
+          }
           startAutoAiModuleAnalysis({
             store,
             scriptId,

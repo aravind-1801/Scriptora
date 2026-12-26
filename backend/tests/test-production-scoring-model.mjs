@@ -58,9 +58,9 @@ await test('A1. 5 scenes, 3 locations, 14 active elements, 100% Needs Review pro
   const joined = base.suggestions.join('\n');
   assert.ok(!joined.includes('5,800'), 'Must not mention arbitrary ₹5,800 baseline');
   assert.ok(!joined.toLowerCase().includes('tight pace'), 'Must not claim tight pace from scene count alone');
-  assert.ok(joined.includes('Schedule feasibility has not been assessed'), 'Must disclose unassessed schedule');
-  assert.ok(joined.includes('Budget feasibility has not been assessed'), 'Must disclose unassessed budget');
-  assert.ok(joined.includes('14 of 14 active elements await review'), 'Review queue must be neutral metadata');
+  assert.ok(joined.includes('Schedule feasibility cannot be assessed'), 'Must disclose unassessed schedule');
+  assert.ok(joined.includes('Budget feasibility cannot be assessed'), 'Must disclose unassessed budget');
+  assert.ok(joined.includes('14 of 14 extracted elements still await confirmation'), 'Review queue must be neutral metadata');
 });
 
 await test('A2. Changing active element count or review percentage never changes score', () => {
@@ -166,19 +166,19 @@ await test('C1. Budget Fit scales proportionally, caps at 100, and handles ₹0 
   assert.equal(surplus.dimensions.budget.score, 100, 'Surplus budget must not exceed 100');
 });
 
-await test('C2. Normalized weights across all 3 dimensions sum accurately', () => {
+await test('C2. Normalized weights across all 3 dimensions sum accurately (60/20/20)', () => {
   const full = computeProductionScore({
     totalScenes: 5, headingCoverage: 0.8, locationClarityRatio: 0.8, extractionCompleted: true,
     availableShootDays: 2, estimatedRequiredDays: 4, // 50
     availableBudgetInr: 5000, estimatedTotalCostInr: 10000, // 50
     applyGlobalCap: false,
   });
-  // Expected: 80*0.4 + 50*0.3 + 50*0.3 = 32 + 15 + 15 = 62
-  assert.equal(full.score, 62);
+  // Expected: 80*0.6 + 50*0.2 + 50*0.2 = 48 + 10 + 10 = 68
+  assert.equal(full.score, 68);
   assert.equal(full.assessedDimensionsCount, 3);
   assert.equal(full.coverageLabel, '3 of 3 dimensions assessed');
   assert.equal(
-    Number((PRODUCTION_SCORE_WEIGHTS.breakdown + PRODUCTION_SCORE_WEIGHTS.schedule + PRODUCTION_SCORE_WEIGHTS.budget).toFixed(2)),
+    Number((PRODUCTION_SCORE_WEIGHTS.automaticReadiness + PRODUCTION_SCORE_WEIGHTS.schedule + PRODUCTION_SCORE_WEIGHTS.budget).toFixed(2)),
     1
   );
 });
@@ -201,7 +201,7 @@ try {
   db.scripts.push({ id: TEST_SID, ownerId: TEST_OWNER, title: 'Test Scoring Script', draft: 'Draft 1.0' });
   db.screenplays[TEST_SID] = JSON.parse(JSON.stringify(TEST_SP));
 
-  await test('F1. Backend persistence supports optional estimates, validates bounds, and matches shared scoring', () => {
+  await test('F1. Backend persistence supports optional estimates, validates bounds, and matches shared scoring', async () => {
     const first = analyzeIntelligence(TEST_SID, { force: true });
     const rev = first.contentSha256;
 
@@ -229,12 +229,15 @@ try {
     assert.equal(updated.productionFeasibility.dimensions.schedule.score, 50);
     assert.equal(updated.productionFeasibility.dimensions.budget.score, 50);
 
-    // Direct call to shared deterministic analyzer must produce identical score
+    // Direct call to shared deterministic analyzer with identical extracted items must produce identical score
+    const { extractProductionBreakdownDeterministic } = await import('../../shared/screenplay-core/src/productionExtractor.js');
+    const rawExt = extractProductionBreakdownDeterministic(TEST_SP, TEST_SID);
     const direct = analyzeScreenplayDeterministic(TEST_SP, {
       script: { id: TEST_SID, title: 'Test Scoring Script' },
       productionExtraction: {
+        ...rawExt,
         status: 'completed',
-        items: [],
+        items: rawExt.items || [],
         constraints: {
           shootDays: 1,
           budgetInr: 5000,

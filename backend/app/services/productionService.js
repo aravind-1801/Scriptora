@@ -1332,7 +1332,9 @@ function parseOptionalNonNegativeInt(raw, maxVal = MAX_BUDGET_INR) {
 }
 
 function sanitizeConstraints(raw = {}) {
-  const days = parseOptionalPositiveInt(raw?.shootDays, MAX_SHOOT_DAYS);
+  // Available Shoot Days and Available Budget both explicitly allow 0 and null (optional).
+  // Negative numbers and non-integer strings are strictly rejected.
+  const days = parseOptionalNonNegativeInt(raw?.shootDays, MAX_SHOOT_DAYS);
   const budget = parseOptionalNonNegativeInt(raw?.budgetInr, MAX_BUDGET_INR);
   const reqDays = parseOptionalPositiveInt(raw?.estimatedRequiredDays, MAX_SHOOT_DAYS);
   const estCost = parseOptionalNonNegativeInt(raw?.estimatedTotalCostInr, MAX_BUDGET_INR);
@@ -1341,6 +1343,8 @@ function sanitizeConstraints(raw = {}) {
     budgetInr: budget.valid ? budget.value : null,
     estimatedRequiredDays: reqDays.valid ? reqDays.value : null,
     estimatedTotalCostInr: estCost.valid ? estCost.value : null,
+    invalidShootDays: days.present && !days.valid,
+    invalidBudgetInr: budget.present && !budget.valid,
     invalidEstimatedRequiredDays: reqDays.present && !reqDays.valid,
     invalidEstimatedTotalCostInr: estCost.present && !estCost.valid,
   };
@@ -1366,10 +1370,22 @@ export function getProductionConstraints(scriptId, revisionHash = null) {
   const key = revisionHash ? String(revisionHash) : 'latest';
   const rec = map[key] || null;
   if (!rec) return { configured: false, revisionHash: key, constraints: null };
+  const hasAny = (
+    (rec.shootDays !== null && rec.shootDays !== undefined) ||
+    (rec.budgetInr !== null && rec.budgetInr !== undefined) ||
+    (rec.estimatedRequiredDays !== null && rec.estimatedRequiredDays !== undefined) ||
+    (rec.estimatedTotalCostInr !== null && rec.estimatedTotalCostInr !== undefined)
+  );
   return {
-    configured: rec.shootDays !== null && rec.budgetInr !== null,
+    configured: hasAny,
     revisionHash: key,
-    constraints: { ...rec },
+    constraints: {
+      ...rec,
+      shootDays: rec.shootDays !== null && rec.shootDays !== undefined ? rec.shootDays : null,
+      budgetInr: rec.budgetInr !== null && rec.budgetInr !== undefined ? rec.budgetInr : null,
+      estimatedRequiredDays: rec.estimatedRequiredDays !== null && rec.estimatedRequiredDays !== undefined ? rec.estimatedRequiredDays : null,
+      estimatedTotalCostInr: rec.estimatedTotalCostInr !== null && rec.estimatedTotalCostInr !== undefined ? rec.estimatedTotalCostInr : null,
+    },
   };
 }
 
@@ -1382,11 +1398,16 @@ export function saveProductionConstraints(scriptId, payload = {}, { userId = nul
     budgetInr,
     estimatedRequiredDays,
     estimatedTotalCostInr,
+    invalidShootDays,
+    invalidBudgetInr,
     invalidEstimatedRequiredDays,
     invalidEstimatedTotalCostInr,
   } = sanitizeConstraints(payload);
-  if (shootDays === null || budgetInr === null) {
-    throw Object.assign(new Error('Valid Shoot Days (positive integer) and Budget (₹0 or higher) are required.'), { status: 400 });
+  if (invalidShootDays) {
+    throw Object.assign(new Error('Available Shoot Days must be a whole number (0 or higher).'), { status: 400 });
+  }
+  if (invalidBudgetInr) {
+    throw Object.assign(new Error('Available Budget (₹) must be a whole number (₹0 or higher).'), { status: 400 });
   }
   if (invalidEstimatedRequiredDays) {
     throw Object.assign(new Error('Estimated Required Shoot Days must be a positive whole number.'), { status: 400 });
@@ -1401,22 +1422,29 @@ export function saveProductionConstraints(scriptId, payload = {}, { userId = nul
   if (payload?.expectedUpdatedAt && existing?.updatedAt && existing.updatedAt !== payload.expectedUpdatedAt) {
     throw Object.assign(new Error('Production constraints were updated in another session. Please refresh.'), { status: 409, current: existing });
   }
+  const hasDaysField = Object.prototype.hasOwnProperty.call(payload || {}, 'shootDays');
+  const hasBudgetField = Object.prototype.hasOwnProperty.call(payload || {}, 'budgetInr');
   const hasReqDaysField = Object.prototype.hasOwnProperty.call(payload || {}, 'estimatedRequiredDays');
   const hasEstCostField = Object.prototype.hasOwnProperty.call(payload || {}, 'estimatedTotalCostInr');
+
+  const nextDays = hasDaysField ? shootDays : (existing?.shootDays ?? null);
+  const nextBudget = hasBudgetField ? budgetInr : (existing?.budgetInr ?? null);
   const nextReqDays = hasReqDaysField ? estimatedRequiredDays : (existing?.estimatedRequiredDays ?? null);
   const nextEstCost = hasEstCostField ? estimatedTotalCostInr : (existing?.estimatedTotalCostInr ?? null);
 
   const nowIso = new Date().toISOString();
+  const fpDays = nextDays !== null && nextDays !== undefined ? String(nextDays) : '';
+  const fpBudget = nextBudget !== null && nextBudget !== undefined ? String(nextBudget) : '';
   const fingerprint = (nextReqDays !== null || nextEstCost !== null)
-    ? `${shootDays}:${budgetInr}:${nextReqDays ?? ''}:${nextEstCost ?? ''}`
-    : `${shootDays}:${budgetInr}`;
+    ? `${fpDays}:${fpBudget}:${nextReqDays ?? ''}:${nextEstCost ?? ''}`
+    : `${fpDays}:${fpBudget}`;
   const isApplied = Boolean(payload?.markApplied);
   const record = {
     scriptId,
     ownerId: script.ownerId || userId || null,
     revisionHash: revKey,
-    shootDays,
-    budgetInr,
+    shootDays: nextDays,
+    budgetInr: nextBudget,
     estimatedRequiredDays: nextReqDays,
     estimatedTotalCostInr: nextEstCost,
     constraintsFingerprint: fingerprint,
